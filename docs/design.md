@@ -534,14 +534,26 @@ semantics.
    definition, which every step's `simp` must reduce over the body's roots; a per-body table of
    the temporaries each value has would keep the step small.
 
+### On the EVM host: the bytecode refines the interpreter
+
+In the proofs repository (branch `spec-capstone`, worktree `~/code/fe-equivm-proofs-capstone`,
+whose fe-spec path dependency is this branch): `FeProofs/ScalarStore/SpecBytes.lean` relates
+fe-spec's `bytesNat`/`natBytes` and the EVM host's `readWithPadding` to EVMLean's
+`fromByteArrayBigEndian`, `UInt256.toByteArray` and `readBytes`;
+`FeProofs/ScalarStore/SpecCorrect.lean` instantiates `runtime_spec` at `specHost 0 []` and proves
+`runtime_endsAs` (the interpreter's runtime entry, from reserved memory, ends as the hand-written
+model's `Model.runtime` does: same exit, return data, accounts, logs and calls; memory differs) for
+every call with calldata below `2 ^ 64` bytes, then `feScalarStoreRefinesSpec : RefinesOn .P0
+feScalarStoreBytecode contract CalldataFits`, where `contract` is the model's with the
+interpreter as its runtime entry.  `runtime_endsAs` uses only Lean's standard axioms; the
+certificate inherits the bytecode proof's `native_decide` steps, as `feScalarStoreRefinesExported`
+does.  `simp` cannot unfold `specHost` (its `messageCall` matches array literals), so the host's
+operations are stated as `rfl` lemmas there.  Deployment is not covered: the contract keeps the
+model's `init`.
+
 ### Not proved yet
 
-* FeScalarStore's `set` arm entry.  Its decode of the argument word runs the calldata size
-  through `usize`/`u64` conversions (`downcast_saturate`, `sign_extend`, `from_word` of `i256`),
-  so the conditions on it are nested casts and masks of `size % 2 ^ 256`; each needs a
-  normalization lemma (`(n % 2^256 : Int) % 2^256 = …`, `n &&& (2^64 - 1) = n % 2^64`, …) before
-  the case split on `size < 36` reads plainly.  Routine, a few hours at the current cost.
-  With it, `runtime_spec`'s `set` branch becomes a shallow function too.
+* FeScalarStore's `init` entry (and so deployment on the EVM host).
 * `LawfulStorage` is an equation of host computations; `Fe/Sem/Theory/HostCodec.lean`
   (interpreter owner) states `StorageLaws` on runs.  One form should be chosen.
 * `ints` `Signed`/`Mixed` (signed bit-level operations: the shallow side needs lemmas relating
