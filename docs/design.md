@@ -403,8 +403,8 @@ passes `Program.check`, and the checked runner finds no ill-typed machine in any
 
 * Weaker than `verify.rs`: a `StructuralRepack` is checked for types of one shape (`sameShape`),
   not against its mapping (`verify_repack`); a call's effect argument is not checked against its
-  `provider_target_ty` (the IR does not give `provider_semantics`); a call result and a constant
-  are compared with `boundaryCompatible` (equal, or capabilities of one kind of compatible
+  `provider_target_ty` (the IR does not give `provider_semantics`); a constant is compared with
+  `boundaryCompatible` (equal, or capabilities of one kind of compatible
   targets, a capability's target where a value is expected), not
   `structural_types_are_boundary_compatible`, which also relates distinct type ids of one
   structure; `ArrayRepeat` is not checked for a `Copy` element (the IR gives no `ty_is_copy`);
@@ -420,7 +420,8 @@ passes `Program.check`, and the checked runner finds no ill-typed machine in any
   gives no type for it); a `MatchEnum` without a default need not list every variant
   (`execTerminator` fails on a variant it lists no case for); no `Const` of a type with a
   capability but a `DynString` literal (`is_literal_allocation`); `GetEnumTag`'s result is
-  `enum_tag_ty`; a call result is a capability exactly when the callee's is; `CodeRegionOffset`
+  `enum_tag_ty`; a call result is of the callee's result type exactly (no coercion at `Return`;
+  `verify.rs`'s structural compatibility is not followed); `CodeRegionOffset`
   and `CodeRegionLen` are `u256` and indices `usize` by kind, not by name; description and
   evidence constants are checked; byte constants are lowercase hex (as `hexBytes` reads them);
   a temporary's value and a capability representation's carrier are uses of a place rooted
@@ -495,7 +496,7 @@ its storage keys and words are reduced modulo `2 ^ 256`, as the EVM's.
 | Area | Theorems |
 | --- | --- |
 | Integers in range (`Int.lean`) | `arith_fits` (every `BinOp` on an operand that fits, at least 2 bits), `neg_fits`, `bitNot_fits`, `wrap_fits`, `ofPattern_fits`, `checked_fits`, `clamp_fits`, `saturating_fits` |
-| Cell store (`Value.lean`) | `get_set` (read after write), `get_set_disjoint` (a successful read at a disjoint path is unchanged); on `Value.get`/`Value.set`, not yet on `readCell`/`writeCell` |
+| Cell store (`Value.lean`) | `get_set` (read after write), `get_set_disjoint` (a successful read at a disjoint path is unchanged), on `Value.get`/`Value.set`; through `readCell`/`writeCell` in `CellCodec.lean` (below) |
 | Codecs at the word (`Codec.lean`, `StateCodec.lean`) | `ofPattern_pattern`, `Lane.get_put`, `Lane.put_low`, `Lane.put_high`, `Lane.get_shift`, `Lane.ofPattern_pack`, `bytesNat_natBytes`, `ofPattern_bytes`; `Lane.get_mod` (a lane within the word reads the same modulo `2 ^ 256`), `Lane.get_put_apart` (a lane store leaves every lane apart from it), `Lane.shift_lt` |
 | Host laws (`HostCodec.lean`) | `Reference.storageLaws`, `Reference.memoryLaws` |
 | State codecs (`StateCodec.lean`), storage and transient storage alike | `storeState_loadState_{int,bool,ptr,string}` (whole slot; int at most 256 bits, pointer and string below `2 ^ 256`), `storeState_loadState_lane` (an integer in a shared or unshared lane within its word, narrowed included when the store succeeds), `storeState_loadState_lane_bool`, `storeState_loadState_newtype` (a newtype over an integer in its lane, `Address`-like and narrowed); `storeState_lane_frame` (a shared-lane store leaves a sibling lane's load as it was); `storeState_scalar_frame` (a scalar store, whole or in a lane, leaves every read of another slot or the other state space); each also gives `valid` after the store |
@@ -503,34 +504,59 @@ its storage keys and words are reduced modulo `2 ^ 256`, as the EVM's.
 | Memory scalars (`MemCodec.lean`) | `storeBytes_loadBytes_{int,bool,ptr,string}` (extent below `2 ^ 256`; pointer and string below `256 ^ size`), `storeRef_loadRef_memory_int` |
 | Memory aggregates (`MemAggregate.lean`) | `storeRef_loadRef_memory`: any value of its type (scalars, arrays, tuples, structs, closures, enums), stored where a memory reference reaches with its extent `[addr, addr + memSize prog ty)` below `2 ^ 256`, is read back, for a table with `MemWF` (scalars fit their bytes; the parts of an array, product or variant lie within it and apart; tags fit their bytes); `storeRef_memory_frame`: the store leaves the interpreter's state and every read of a range outside the extent. Through `Stored`, `load_of_stored`, `stored_keep`, `storeBytes_stored` |
 | Codec unfolding | `loadState_int_eq`, `storeState_int_eq`: a scalar load or store unfolds in one step at any fuel |
-| Expressions (`Preservation.lean`, `ExprPreservation.lean`) | for an expression the typing rules accept, in a frame whose values are typed (`EnvTyped`, at `typeFuel`), the value is of the result's type: `evalExpr_forward`, `evalExpr_unary`, `evalExpr_binary` (both under `IntWidths`: every integer type has 2 to 256 bits), `evalExpr_isEnumVariant`, `evalExpr_getEnumTag` (under `EnumCounts`: at most `2 ^ 64` variants), `evalExpr_pointerCast`, `evalExpr_codeRegion`, `evalExpr_structuralRepack` (`hasType_sameShape`). With the frame's values typed at a fuel `f` (`EnvTypedAt`): `evalExpr_arrayRepeat`, `evalExpr_aggregateMake`, `evalExpr_enumMake` give the result at `f + 1`; `evalExpr_projectValue` from `f + path.size` gives it at `f`. `evalExpr_not_value`: `Load`, `Borrow`, `MakeView` and `Call` are never values of `evalExpr` (they are work items). Each typeFuel theorem also at any fuel (`…_at`). **Composed:** `evalExpr_typed`: under the fuel-free invariant `EnvTypedEx` (every defined value `Typed`, typed at some fuel), every form but `Const`, `ScalarCast` and `CodeRegionRef` accepted by the typing rules gives a `Typed` value of its result's type (`envTypedAt_of_ex` puts a frame's values at one fuel by `hasType_mono`) |
+| Expressions (`Preservation.lean`, `ExprPreservation.lean`) | for an expression the typing rules accept, in a frame whose values are typed (`EnvTyped`, at `typeFuel`), the value is of the result's type: `evalExpr_forward`, `evalExpr_unary`, `evalExpr_binary` (both under `IntWidths`: every integer type has 2 to 256 bits), `evalExpr_isEnumVariant`, `evalExpr_getEnumTag` (under `EnumCounts`: at most `2 ^ 64` variants, and `CellsTyped`), `evalExpr_pointerCast`, `evalExpr_codeRegion`, `evalExpr_structuralRepack` (`hasType_sameShape`). With the frame's values typed at a fuel `f` (`EnvTypedAt`): `evalExpr_arrayRepeat`, `evalExpr_aggregateMake`, `evalExpr_enumMake` give the result at `f + 1`; `evalExpr_projectValue` from `f + path.size` gives it at `f`. `evalExpr_not_value`: `Load`, `Borrow`, `MakeView` and `Call` are never values of `evalExpr` (they are work items). Each typeFuel theorem also at any fuel (`…_at`). **Composed:** `evalExpr_typed`: under the fuel-free invariant `EnvTypedEx` (every defined value `Typed`, typed at some fuel), every form but `Const`, `ScalarCast` and `CodeRegionRef` accepted by the typing rules gives a `Typed` value of its result's type (`envTypedAt_of_ex` puts a frame's values at one fuel by `hasType_mono`) |
 | Cells (`CellCodec.lean`) | `storeRef_loadRef_cell` (round-trip through a cell reference), `storeRef_cell_frame` (another cell, or a disjoint path of the same cell, unchanged) |
-| Typing (`Run.lean`) | `hasType_mono` (typing at a fuel holds at every larger one); shared lemmas: runs of throws, `zipExact`, `liftOp`, `typeInfo`, operand lists and host operations taken apart; the checker's `Except` steps; typing lookups |
+| Typing (`Run.lean`, `ExprPreservation.lean`) | `hasType_mono` (typing at a fuel holds at every larger one); `get_typed` (a part a cell path reaches of a typed value is of the type `cellPathTy` gives); shared lemmas: runs of throws, `zipExact`, `liftOp`, `typeInfo`, operand lists and host operations taken apart; the checker's `Except` steps; typing lookups |
 
 **The invariant** intended for preservation is `Program.check prog = .ok ()` and
-`Machine.violation prog cells m = none` (`Fe/Sem/Typing.lean`). `Machine.violation` checks, in
-every frame and every frame suspended in a session: every defined value; every root held in a
-cell (local slots, owned parameters, temporaries, capability representations, providers), a root
-cell that does not exist being a violation; every lane copy of the frame's borrows, pending call,
-sessions and work items (its cell must exist and hold a value of the copy's type, and the
-location it copies must be a reference of that type); the values its work items hold (a value
-defined, a value stored, the arguments of `call`, `invoke` and effect-locating items by the
-callee's parameter types, a value a drop destroys) and the reference a place walk starts from.
-A cell reference is typed by what it reaches in its cell; one into a variant the cell's value is
-not (an access that has ended, its enum reassigned since: review 4's case, `fixtures/review4.json`)
-is of its type by shape. Values are typed at `typeFuel prog cells` = (`types.size` + 1) ×
-(`cells.size` + 1). The checked runner confirms the invariant on every step of the corpus.
+`Machine.Invariant prog st m` (`Fe/Sem/Typing.lean`): `Machine.violation prog st m = none`, and
+every frame (and every frame suspended in a session) runs the body of its function in the program
+(`Frame.ofProgram`). It is a store typing: every cell has the type it was made for
+(`InterpState.tys`, a ghost field `newCell` records and no behaviour reads).
+
+* Values: `hasType prog tys fuel ty v`, structural on the value's parts (the fuel bounds only
+  their nesting; values are checked at `typeFuel prog` = `types.size + 1`). A reference is not
+  followed: `refHasType prog tys target r` types a cell reference by its cell's type walked along
+  its path (`cellPathTy`; a variant step by shape, whatever variant the cell holds, so a reference
+  that outlives its access is still typed, review 4's `fixtures/review4.json`), a host reference
+  by its word address, a layout of the target for its space and a lane within a word of a state
+  space, and a packed element's reference by its state space, word slot and offset and its
+  element type walked to the target.
+* `Machine.violation` checks: the machine has a frame; every frame but the innermost waits for a
+  call; every cell holds nothing or a value of its type (`cellViolation`); each frame's arrays are
+  as long as its body's, its block is in range, a root not yet located is a temporary or a
+  capability representation, a codec's result belongs to a packed element, and the innermost
+  frame's next item does not wait for a call (`frameShapeViolation`, also for every frame
+  suspended in a session); a caller waiting to define a value from a call waits for one of the
+  value's type (the callee's `funcResult`, or `never`); every defined value; every
+  located root, against the root's type; every lane copy (its cell of the copy's type, holding a
+  value, and the location it copies); the values work items hold (a value defined or stored, call
+  arguments by the callee's parameter types, a value a drop destroys), the reference a place walk
+  starts from, and the effects of a call being made or located against the callee's provider
+  roots (`effectTypes`).
+* Not yet checked (open): definedness (every value the def-before-use dataflow says is defined at
+  the frame's point is `some`), that a frame's block is reached before any call that cannot
+  return, the waiting item after every `Item.call`, and work only at a statement of the block.
+
+The checked runner confirms `Machine.violation = none` on every step of the corpus, and of every
+fixture's tests. The expression theorems above were proved against the earlier, fuel-indexed
+invariant and ported: `EnvTyped`/`EnvTypedAt`/`Typed` now read the store typing, and
+`evalExpr_getEnumTag` takes `CellsTyped` (cells hold values of their types, `cellViolation`'s
+check as a `Prop`).
 
 **Open.**
 
 | Area | Open, and what blocks it |
 | --- | --- |
-| Typing fuel | `hasType` spends one fuel level per aggregate part and per cell dereference, and `Machine.violation`/`EnvTyped` fix the fuel at `typeFuel`: a value built from parts typed at that fuel (`AggregateMake`, `EnumMake`, `ArrayRepeat`), or a reference to a part typed at it, is not shown typed at it, so preservation of `Machine.violation = none` itself does not follow. The fuel-free invariant (`Typed`, `EnvTypedEx`, with `hasType_mono`) composes (`evalExpr_typed`); the runtime check stays at `typeFuel`. To make the checked invariant and the proved one the same: recurse structurally on the value and spend fuel only on cell dereferences, and type cell references against a store typing (cell → type, from the roots and lane copies) instead of the cell's contents, which also removes the reference-chain limit (`struct Node { next: view Node }` chains longer than `typeFuel`). That is a change to `hasType` the statement-level proofs build on. |
-| Expressions | `Const` (needs `checkConst` ⇒ `constValue` typed; `checkConst` does not check element counts or child types against the type, so this is a checker gap first); `ScalarCast` (`castValue` through one-field products, which meets the fuel issue); `CodeRegionRef` (the checker allows any capability-free result type, the value is `.item`: a checker gap); `AggregateMake`, `EnumMake`, `ArrayRepeat`, `ProjectValue` at the invariant's fixed fuel (proved one level apart, above) |
+| Composable expression preservation (review 5 C4) | `evalExpr_typed` concludes typing at an existential fuel and drops `fr' = fr ∧ st' = st`; restating it at `typeFuel prog` needs that an acyclic table bounds a typed value's nesting (`checkTypeTable_acyclic` on the `progress` branch) and `IntWidths`/`EnumCounts` derived from `Program.check` (not done: `checkTypeTable`'s `for` loops in `Except` need their lemma) |
+| Expressions | `Const` (`checkConst` now checks aggregate constants' shapes and parts' types and the unit constant's result type; what is left is the proof that a checked constant's `constValue` is typed), `ScalarCast` (`castValue`), `CodeRegionRef` (the checker allows any capability-free result type, the value is `.item`; C2.4) |
+| Checker gaps (review 5 C2) | call effect arguments' place types against the callee's provider roots; `boundaryCompatible` strips nested capabilities; `.deref` of a pointer whose pointee has no layout in its space; entry-lane codec function ids unchecked |
+| Invariant gaps (review 5 C3) | `cellPathTy` ignores array lengths (a constant index past the end is typed; a dynamic one is the `indexOutOfRange` obligation); `itemValues` drops a drop's value once `dropParts` becomes `dropPart`/`destroy`, and omits `.got _ (.write v)`; `itemRefs` omits the `r` of `.got r _`; the definedness clause above |
+| Session nesting | (Done: `frameViolation`, `Frame.ofProgram` and `frameCopies` recurse structurally on the frame with `sessionsViolation`, `Frame.sessionsOfProgram`, `sessionsCopies`; no fuel.) |
 | Statements, items, terminators, `step` | Being proved on separate branches (statement kinds and items; terminators and frame transitions; no-`malformed`) |
-| Checker vs program | `IntWidths` and `EnumCounts` are hypotheses: `checkTypeTable` checks the widths but no lemma connects it yet. `MemWF` is decided by `memWF?` (`memWF?_sound`); it holds for every fixture (a test) and all 260 corpus programs, but `Program.check` does not include it |
-| Codecs | Aggregates in storage and transient storage (products with coalesced lanes, arrays, enums) and their frame rule; `readCell`/`writeCell` round-trip; `loadRef`/`storeRef` at an `entryLane` (a packed element goes through its codec's calls, which are machine steps, not a codec function) |
-| No-`malformed` | Being proved on a separate branch |
+| Checker vs program | `IntWidths` and `EnumCounts` are hypotheses; `MemWF` is decided by `memWF?` (`memWF?_sound`) and holds for every fixture (a test) and all 260 corpus programs, but `Program.check` does not include it |
+| Codecs | Aggregates in storage and transient storage (products with coalesced lanes, arrays, enums) and their frame rule; `loadRef`/`storeRef` at an `entryLane` (a packed element goes through its codec's calls, which are machine steps, not a codec function) |
+| No-`malformed` | Being proved on a separate branch; the frontend obligations are excluded by design |
 
 **Proof patterns that worked.**
 
@@ -583,7 +609,7 @@ example an `Index::index` that always reverts, if that call is synthesized witho
 
 1. Creation on the reference host (it needs the creation code of the contracts deployed, which
    only bytecode gives).
-2. A structural repack of an enum.
+2. (Done: a structural repack forwards its source, an enum's included.)
 3. A type's entry is resolved in the instance that first names it (its scope and assumptions);
    the type table has one entry per type, so a type that resolved differently in two instances
    would take the first's (not seen in the corpus). Memory layouts are `RuntimeMemoryLayout`'s.

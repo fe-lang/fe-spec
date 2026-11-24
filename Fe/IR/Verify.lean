@@ -345,6 +345,9 @@ def expr (result : ValueId) (e : Expr) : CheckM Unit := do
       typed (c.boundaryCompatible c.fuel (capTarget c.prog ty) (capTarget c.prog resultTy) ||
         -- `unit` and its tuple: `sem_const_ty` of `()` is the unit type.
         isUnit c.prog ty && isUnit c.prog resultTy)
+    -- The unit constant is of the unit type (review 5 C2.2).
+    if k matches .value .unit | .description .unit | .evidence .unit then
+      typed (isUnit c.prog resultTy)
   | .getEnumTag v => do
     let .enum variants ← kindOf c.prog c.name (capTarget c.prog (← c.operandTy v)) | typed false
     -- `enum_tag_ty`: the unsigned integer of `enum_tag_bits` of the variant count.
@@ -381,11 +384,9 @@ def expr (result : ValueId) (e : Expr) : CheckM Unit := do
     checkThat (effectArgs.size == required.size) fun _ =>
       s!"{c.name}: {callee.name} requires {required.size} effects, given {effectArgs.size}"
     let expected := funcResult callee
-    -- `structural_types_are_boundary_compatible` strips no capability at the top: both are
-    -- capabilities or neither is.
-    let isCap := fun (ty : TypeId) => kind? c.prog ty matches some (.capability ..)
-    typed (kind? c.prog expected == some .never ||
-      isCap resultTy == isCap expected && c.boundaryCompatible c.fuel resultTy expected)
+    -- The result is of the callee's result type: `Return` defines the caller's value with the
+    -- callee's value as it is (no coercion at return).
+    typed (kind? c.prog expected == some .never || resultTy == expected)
   -- `verify_repack` checks the mapping against the types' leaves; the interpreter forwards the
   -- value (as MIR does), which needs the types to be of one shape.
   | .structuralRepack v _ => typed (c.sameShape c.fuel (← c.operandTy v) resultTy)
@@ -504,6 +505,8 @@ def checkTypeTable : CheckM Unit := do
   checkThat frontier.isEmpty fun _ =>
     s!"types that contain themselves: {frontier.toList.map (tyName prog)}"
 
+mutual
+
 /-- A constant of its type (`constValue`). -/
 def checkConst (name : String) : ConstValue → CheckM Unit
   | .unit => pure ()
@@ -529,12 +532,40 @@ def checkConst (name : String) : ConstValue → CheckM Unit
         s!"{name}: byte array constant of {len} bytes for {tyName prog ty}"
     | _ => checkThat ((prog.types[ty]?.map (·.dynString)).getD false) fun _ =>
         s!"{name}: byte constant of {tyName prog ty}"
-  | .tuple _ elems | .struct _ elems | .array _ elems => elems.attach.forM fun ⟨e, _⟩ => checkConst name e
-  | .enum ty variant fields => do
+  -- An aggregate constant is of its type's shape, each part of the part's type.
+  | .tuple ty ⟨elems⟩ => do
+    let some fields := (match kind? prog ty with
+        | some (.tuple fs) | some (.closure fs) => some fs
+        | _ => none) | throw s!"{name}: a tuple constant of {tyName prog ty}"
+    checkThat (fields.size == elems.length) fun _ => s!"{name}: a tuple constant of the wrong size"
+    checkConsts name fields.toList elems
+  | .struct ty ⟨elems⟩ => do
+    let some (.struct fields) := kind? prog ty | throw s!"{name}: a struct constant of {tyName prog ty}"
+    checkThat (fields.size == elems.length) fun _ => s!"{name}: a struct constant of the wrong size"
+    checkConsts name (fields.toList.map (·.ty)) elems
+  | .array ty ⟨elems⟩ => do
+    let some (.array elem len) := kind? prog ty | throw s!"{name}: an array constant of {tyName prog ty}"
+    checkThat (len == elems.length) fun _ => s!"{name}: an array constant of the wrong length"
+    checkConsts name (List.replicate len elem) elems
+  | .enum ty variant ⟨fields⟩ => do
     let some (.enum variants) := kind? prog ty | throw s!"{name}: an enum constant of {tyName prog ty}"
-    checkThat (variant < variants.size) fun _ => s!"{name}: no variant {variant} of {tyName prog ty}"
-    fields.attach.forM fun ⟨e, _⟩ => checkConst name e
+    let some info := variants[variant]? | throw s!"{name}: no variant {variant} of {tyName prog ty}"
+    checkThat (info.fields.size == fields.length) fun _ => s!"{name}: a variant constant of the wrong size"
+    checkConsts name info.fields.toList fields
 
+
+/-- The parts of an aggregate constant, each of its type (`sem_const_ty`; the unit constant of a
+    unit type) and checked. -/
+def checkConsts (name : String) : List TypeId → List ConstValue → CheckM Unit
+  | t :: ts, e :: es => do
+    checkThat (match BodyCtx.constTy e with
+      | some et => et == t
+      | none => isUnit prog t) fun _ => s!"{name}: a constant part of another type than {tyName prog t}"
+    checkConst name e
+    checkConsts name ts es
+  | _, _ => pure ()
+
+end
 end
 
 namespace BodyCtx
