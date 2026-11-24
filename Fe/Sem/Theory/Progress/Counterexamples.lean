@@ -179,10 +179,10 @@ theorem c18_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
     ∃ what, runI (step (program c18Body) host c18Machine) {} r s =
       some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
 
-/-! ## No frame: the theorem needs a structural invariant -/
+/-! ## No frame
 
-theorem empty_invariant (prog : Program) : Machine.Invariant prog {} ⟨[]⟩ :=
-  ⟨by simp [Machine.violation, cellViolation], fun _ h => by cases h⟩
+`step` of the empty machine is `malformed`; since `2b18b17` the invariant rules the machine out
+(`Machine.violation` checks the machine's shape). -/
 
 theorem empty_malformed {ρ σ : Type} (prog : Program) (host : Host ρ σ) (st : InterpState) (r : ρ)
     (s : σ) : ∃ what, runI (step prog host ⟨[]⟩) st r s = some (.ok (.error (.malformed what), s)) :=
