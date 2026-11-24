@@ -37,12 +37,12 @@ their call sites; the table lists those call sites with the site that raises.
 | Line | Function | Message | Class | Why |
 | --- | --- | --- | --- | --- |
 | 53–68 | `malformed`, `expect`, `expectSome`, `zipExact` | generic | — | obligations at the call sites below |
-| 86 | `readCell` | `expect (v.get path)` | (b)/(c) | `refHasType` (`.cell id path`, `cells[id]? = some (some x)`, `x.reach path = some (some _)`) gives `v.get path = .ok _` (`Value.get_ok_of_reach`); but `refHasType` also accepts `x.reach path = some none` (a path through a variant the cell's value is not now), and then `get` fails: **(c)**, see C2 |
+| 86 | `readCell` | `expect (v.get path)` | (b)/(c) | `refHasType` (`.cell id path`, `cells[id]? = some (some x)`, `x.reach path = some (some _)`) gives `v.get path = .ok _` (`Value.get_of_reach`, `readCell_returns`); but `refHasType` also accepts `x.reach path = some none` (a path through a variant the cell's value is not now), and then `get` fails: **(c)**, see C2 |
 | 87 | `readCell` | read of cell before it is initialized | (c) | `refHasType` accepts a reference to a cell holding `none` (a local slot before its first store), and nothing in the checker rules out a `Load` of a local slot before a `Store` to it: see C3 |
 | 88 | `readCell` | no cell | (b) | `refHasType` (`.cell`): `cells[id]? = none` is `false`; for root cells, `frameViolation`'s `roots` clause (a root cell that does not exist is a violation) |
 | 103 | `writeCell` | write into a part of an uninitialized cell | (c) | `Verify.mutation` with `allowInit` only *allows* a whole-slot store into an uninitialized local slot; a mutable local slot also passes `root.mutable`, and nothing rules out `Store r.f := x` before `r` is initialized: C3 |
 | 104 | `writeCell` | no cell | (b) | as line 88 |
-| 101 | `writeCell` | `expect (v.set path x)` | (b)/(c) | as line 86: `Value.set_ok_of_reach` for `reach = some (some _)`; C2 for `some none` |
+| 101 | `writeCell` | `expect (v.set path x)` | (b)/(c) | as line 86: `Value.set_of_reach`, `writeCell_noMal` for `reach = some (some _)`; C2 for `some none` |
 
 ### `Layout.lean`
 
@@ -65,20 +65,20 @@ their call sites; the table lists those call sites with the site that raises.
 
 | Line | Function | Message | Class | Why |
 | --- | --- | --- | --- | --- |
-| 196 | `Frame.value` | used before it is defined | (s) | `checkDefinedBeforeUse` (`Check.lean`) checks every use is defined on every path; the dynamic counterpart, that every value defined at the frame's point (by the dataflow) is `some` in `fr.env`, is not in `Machine.violation`: `FrameWf.defined`.  See also C1 on the checker's iteration bound |
+| 196 | `Frame.value` | used before it is defined | (s) | `checkDefinedBeforeUse` (`Check.lean`) checks every use is defined on every path; the dynamic counterpart, that every value defined at the frame's point (by the dataflow) is `some` in `fr.env`, is not in `Machine.violation`; the lemmas take it as `Defined fr v` for each use (`Progress/Expr.lean`), as no fact can be derived from `checkDefinedBeforeUse` (C1).  A machine invariant "every value the dataflow defines at the frame's point is `some`" is open (WorkWf below) |
 | 197 | `Frame.value` | no value | (a)+(s) | `checkBody` (`value o.value` for every operand, place base and index) and `fr.env.size = fr.body.values.size` (`FrameWf.envSize`) |
 | 200 | `Frame.valueTy` | no value | (a)+(s) | `checkBody`, and `fr.body` is the checked body of `prog.funcs[fr.func]` (`FrameWf.body`) |
 | 212 | `Frame.define` | a value the body does not have | (a)+(s) | `checkBody` (`value result`, `value p` for block parameters) and `FrameWf.envSize` |
 | 216 | `Frame.setRoot` | no root | (s) | the root exists in the body (`placeBase` looked it up first) and `fr.roots.size = fr.body.roots.size` (`FrameWf.rootsSize`) |
 | 226 | `Frame.applyFlags` | no drop flag | (a)+(s) | `checkDrops` (`flag update.flag` against `drops.flags.size`) and `fr.flags.size = drops.flags.size` (`FrameWf.flagsSize`; `enter` makes it so, `Array.set` keeps it) |
-| 232 | `Frame.next` | no statement to finish | (s) | `next` runs only while the frame is at a statement (`stepWork .define/.finish`, `statementWork`): `FrameWf.atStatement` (work nonempty ⇒ `fr.stmt` is a statement of `fr.block`) |
+| 232 | `Frame.next` | no statement to finish | (s) | `next` runs only while the frame is at a statement (`stepWork .define/.finish`, `statementWork`): `AtStatement` (`Progress/Work.lean`; open as an invariant: work nonempty ⇒ `fr.stmt` is a statement of `fr.block`) |
 | 249, 254 | `emptyValue` | type nesting | (a) | `checkTypeTable` (fuel lemma, open) |
 | 270 | `projectValue` | no field | (a)+(b) | `Verify.stepTy .field` checks `i < fields.size` of the product type; `hasType` makes a value of it `.agg` with as many parts |
 | 272 | `projectValue` | no field of variant | (a)+(b) | as 270, given the variant matches |
 | 273 | `projectValue` | a value of another variant projected as `variant` | (c) | nothing checks statically that a `ProjectValue` through `VariantField v i` happens only on a value that is variant `v`, and the invariant cannot know it: C2 |
 | 276 | `projectValue` | no element | (a)+(b)/(c) | a constant index: `Verify.stepTy .index (.const i)` checks `i < len`, `hasType` gives `xs.size = len`.  A value index: nothing checks it against the length (a `CheckIndex` before it is the compiler's habit, not a checked rule): C4 |
 | 278 | `projectValue` | step of a value of no matching shape | (a)+(b) | the step matches the type (`Verify.stepTy`), the value its type (`hasType`): `.field` on `.agg`, `.variantField` on `.variant`, `.index` on `.agg` |
-| 284–285, 291–292 | `projectValue.indexValue`, `indexNat` | negative index; index of no integer | (a)+(b)+(s) | `Verify.stepTy .index (.value v)` (and `.checkIndex`, which is checked by the same `stepTy`) requires `v`'s type to be `usize` (unsigned); `hasType` makes the value `.int n` with `0 ≤ n` (`indexNat_ok`) |
+| 284–285, 291–292 | `projectValue.indexValue`, `indexNat` | negative index; index of no integer | (a)+(b)+(s) | `Verify.stepTy .index (.value v)` (and `.checkIndex`, which is checked by the same `stepTy`) requires `v`'s type to be `usize` (unsigned); `hasType` makes the value `.int n` with `0 ≤ n` (`indexNat_returns`) |
 | 332 | `refStep` | variant of no enum | (k) | `stepTy prog ty (.variantField ..)` succeeded just before, which requires `.enum` |
 | 327, 329, 333, 335, 339, 346, 349, 353 | `refStep` | storage placements, field, variant, storage layout, memory layout, offsets | (a)/(c) | `variants[v]?` is (a) (`stepTy` first); the rest is layout data: C7 |
 | 341, 361 | `refStep` | an entry step outside `walkPlace` | (k) | `refStep` is called only from `walkPlain`, which stops at an `.entry` step |
@@ -86,7 +86,7 @@ their call sites; the table lists those call sites with the site that raises.
 | 389 | `placeBase` | root names no location | (s) | `enter` makes every root but temporaries and capability representations `some`, and `define` resets only those: `FrameWf.rootsSome` |
 | 393 | `placeBase` | no root | (s) | `FrameWf.rootsSize` |
 | 398 | `placeBase` | capability target of no access | (a) | `Verify.baseTy .capabilityTarget` requires the carrier's type to be a capability, so `selectAccess` returns at once with that type |
-| 399 | `placeBase` | access that is no reference | (b)+(s) | the carrier is defined (`FrameWf.defined`) and of a capability type, so `.ref` (`hasType`, `own` clause) |
+| 399 | `placeBase` | access that is no reference | (b)+(s) | the carrier is defined (`Defined`) and of a capability type, so `.ref` (`hasType`, `own` clause) |
 | 402 | `placeBase` | deref of no pointer | (b)+(s) | `Verify.baseTy .deref` requires a pointer type; the value is `.ptr` by `hasType` |
 | 404 | `placeBase` | deref of a value of no pointer type | (a) | as 402 |
 | 437 | `frameCopies` | sessions nested too deep | (b) | `heldCopies` passes `frames.length + 1024 ≥ 1024`; `Machine.violation` runs `frameViolation` with fuel 1024 on every frame, which is `some "sessions nested too deep"` for a deeper nesting.  (Preservation must then show nesting stays below 1024, which it does not in general: recursion through projections nests a session per level.  A finding for the preservation provers, not for this half) |
@@ -126,36 +126,36 @@ their call sites; the table lists those call sites with the site that raises.
 | 994 | `jump` | arguments of another count | (a) | `checkBody` (`successor`), `Verify.successor` |
 | 1016 | `afterDropRead` | destructor's argument read as a tag | (k) | every `.call` read is given `.inr` (`afterPlace .dropRead`, `deliver .got .dropRead`, `readForDrop .value`) |
 | 1020, 1021 | `afterDropRead` | variant fields of no enum; no variant | (k)+(b) | `.fields` reads are made by `destroy` only for an enum type; the tag is `< variants.size` (`loadEnumTag` checks it; `Value.tag` of a typed value) |
-| 1040, 1058 | `laneWord`, `wholeElement` | no packed element | (k)+(s) | called on a `.entryLane` matched just before, or on the `r` of an `Item.got r _`, which `afterPlace`/`effectLocated` make only for `.entryLane`: `FrameWf.work` |
+| 1040, 1058 | `laneWord`, `wholeElement` | no packed element | (k)+(s) | called on a `.entryLane` matched just before, or on the `r` of an `Item.got r _`, which `afterPlace`/`effectLocated` make only for `.entryLane`: the work-shape invariant (open: `WorkWf` below) |
 | 1110 | `holdBorrow` | a borrow opened while one of the same value is open | (c) | nothing checks that a body ends (`End`) a `mut` borrow before the borrow statement runs again (a loop): the access checker's rule is not in `Program.check`: C15 |
 | 1155–1156 | `deliver .located` | a location of no slot and offset | (c) | the value a `locate` returns: nothing checks `locate`'s result type is a pair of integers: C16 |
-| 1163 | `deliver .got` | element of no packed element | (s) | `FrameWf.work` |
+| 1163 | `deliver .got` | element of no packed element | (s) | the work-shape invariant (open: `WorkWf` below) |
 | 1165, 1177, 1179 | `deliver .got` | `expect (v.get path)`, `expect (v.set path x)` | (c) | `v` is what the codec's `get` returns; nothing checks `get`'s result type is the entry type, so `path` (checked against the entry type) may not fit it: C16 |
 | 1183 | `deliver .setWord` | `set` returned no word | (c) | C16 (`set`'s result type) |
-| 1187 | `deliver` | an item that waits for no call | (s) | `FrameWf.work`: the item after a `.call` (and the head of the work of a frame with `pending = .item`) is one of `.located`, `.got`, `.setWord`, `.dropped` |
+| 1187 | `deliver` | an item that waits for no call | (s) | the work-shape invariant (open: `WorkWf` below): the item after a `.call` (and the head of the work of a frame with `pending = .item`) is one of `.located`, `.got`, `.setWord`, `.dropped` |
 | 1198 | `stepWork .walk` | no entry location | (a) | `Verify.stepTy .entry` finds the entry of the same `collection` type (the walked type agrees with `pathTy`) |
 | 1200 | `stepWork .walk` | entry of a collection outside contract state | (c) | nothing checks the place of an `Entry` step lies in a host space; a collection in a local (cell) reaches this: C8 |
 | 1208 | `stepWork .call` | no function | (a) | as 936 |
-| 1216 | `stepWork .call` | a call whose result nothing waits for | (s) | `FrameWf.work` (every `.call` item is followed by the item that waits for it) |
+| 1216 | `stepWork .call` | a call whose result nothing waits for | (s) | the work-shape invariant (open: `WorkWf` below) (every `.call` item is followed by the item that waits for it) |
 | 1233 | `stepWork .dropParts` | no drop flag | (a)+(s) | `checkDrops` (`part.flags.forM flag`), `FrameWf.flagsSize` |
 | 1239, 1242 | `partTy` | stepTy | (a) | `checkDrops` (`pathTy` of each part) |
 | 1271 | `stepWork .destroy` | drop of a type with no fields | (c) | `destroy` reaches its last case for a type with `dropGlue` (or `fieldWise`) that is no enum, array or product: nothing checks the type table's `dropGlue`: C10 |
-| 1289 | `stepWork` | a work item that waits for a call no call made | (s) | `FrameWf.work` |
+| 1289 | `stepWork` | a work item that waits for a call no call made | (s) | the work-shape invariant (open: `WorkWf` below) |
 | 1300 | `statementWork` | no function | (a) | `checkBody` (`checkFunc` of callees) |
 | 1325 | `statementWork` | intrinsic | (k) | `f.kind` was matched as `.intrinsic (.builtin name) ..` |
 | 1365 | `statementWork .checkIndex` | index check of no array | (a) | `Verify.typing .checkIndex` (`stepTy array (.index index)`) |
-| 1369, 1370 | `statementWork .drop` | no drop elaboration | (a)+(s) | `checkExecutable`: every `Drop` of a reached block before a diverging call has elaboration.  Dynamic: the frame is at a reached block (`FrameWf.reached`), not after a diverging call (a callee whose `mayReturn` is false does not return: for an intrinsic, `mayReturn` is taken as given) |
-| 1400 | `execTerminator .branch` | branch on no bool | (a)+(b)+(s) | `Verify.terminator .branch` (`isBool`), `hasType`, `FrameWf.defined` |
+| 1369, 1370 | `statementWork .drop` | no drop elaboration | (a)+(s) | `checkExecutable`: every `Drop` of a reached block before a diverging call has elaboration.  Dynamic: the frame is at a reached block (open: the frame is at a block `reachedBlocks` marks), not after a diverging call (a callee whose `mayReturn` is false does not return: for an intrinsic, `mayReturn` is taken as given) |
+| 1400 | `execTerminator .branch` | branch on no bool | (a)+(b)+(s) | `Verify.terminator .branch` (`isBool`), `hasType`, `Defined` |
 | 1404 | `execTerminator .matchEnum` | no case for the variant | (c) | `checkWellFormed` deliberately allows a match without a default that lists only some variants (`verify.rs` 566–594), so a checked program can reach it: C17 |
 | 1409 | `execTerminator .unreachable` | reached `unreachable` | (c) | nothing checks an `Unreachable` terminator is unreachable: C18 |
 | 1416 | `execTerminator .yield` | yield of the outermost frame | (c)/(d) | `checkWellFormed` puts `Yield` only in projections; the outermost frame runs an arm, `init`, or an entry helper (decode, `return_value`), and nothing checks those are not projections: C19 |
 | 1419 | `execTerminator .yield` | a yield to a frame that made no call | (s)/(c) | the caller of a projection waits with `pending = .define` if the projection was called by a statement (`.invoke`); a projection called by an `Item.call` (codec, locate, destructor) has a caller with `pending = .item`: C19 |
 | 1421 | `execTerminator .yield` | a session opened while one is open | (c) | C15 (a projection call in a loop without `End`) |
 | 1429 | `execTerminator .return` | return with an access open | (c) | C15 (no checked rule that every access ends before `Return`) |
-| 1436 | `execTerminator .return` | return to a frame that made no call | (s) | `MachineWf`: every frame but the innermost has `pending = some _` |
-| 1449 | `execTerminator .return` | return to a work item that is not there | (s) | `FrameWf.work` (a caller with `pending = .item` has the waiting item at the head of its work) |
+| 1436 | `execTerminator .return` | return to a frame that made no call | (s) | `MachineWf.callers`: every frame but the innermost has `pending = some _` |
+| 1449 | `execTerminator .return` | return to a work item that is not there | (s) | the work-shape invariant (open: `WorkWf` below) (a caller with `pending = .item` has the waiting item at the head of its work) |
 | 1454 | `step` | a machine with no frame | (s) | `MachineWf`: `m.frames ≠ []`.  Counterexample to the theorem as stated: `⟨[]⟩` has `Machine.violation = none` and steps to `malformed "a machine with no frame"` |
-| 1456 | `step` | no block | (s) | `FrameWf.body` and `FrameWf.blockValid` (`fr.block < fr.body.blocks.size`; `enter` starts at `body.entry`, `checkBody` checks it, `jump` goes to checked successors) |
+| 1456 | `step` | no block | (s) | `FrameWf.body` and `FrameWf.block` (`fr.block < fr.body.blocks.size`; `enter` starts at `body.entry`, `checkBody` checks it, `jump` goes to checked successors) |
 
 ### `Contract.lean` (class (d): outside `step`)
 
@@ -256,6 +256,53 @@ machine are proved in `Fe/Sem/Theory/Progress/Counterexamples.lean`.
   `init`, entry helpers, codecs, locates and destructors are not projections (`.body _ true ..`):
   a yield there reaches "a yield of the outermost frame" or "a yield to a frame that made no
   call".
+
+## What is proved (`Fe/Sem/Theory/Progress/*.lean`)
+
+Every lemma concludes `NoMal x st r s` (the run of `x` from `st`, `r`, `s` is not
+`.error (.malformed _)`) or `Returns` (the run succeeds with a given result), from checker facts,
+typing facts and the structural invariant.
+
+* Framework (`Progress.lean`): `NoMal.bind`, `NoMal.bind_returns`, `NoMal.of_returns`,
+  `NoMal.pure`, `NoMal.unsupported`, `NoMal.liftHost`, `not_noMal_malformed`, `runI_bind_eq`.
+* Check facts (`CheckFacts.lean`): `check_funcs` (every body passes `checkBody`,
+  `checkDefinedBeforeUse`, `checkExecutable`, `typing`, `checkWellFormed`; the type table passes
+  `checkTypeTable`), `typing_blocks` (each `define`'s `BodyCtx.expr` and each block's
+  `BodyCtx.terminator` is `.ok ()`), `forIn_array_ok`, `Except.bind_ok`.
+* Pure helpers (`Pure.lean`): `Frame.value_returns`, `Frame.valueTy_returns`, `typeInfo_returns`,
+  `intTyOf_returns`, `intTy?_of_hasType_int`, `Value.get_of_reach`, `Value.set_of_reach`,
+  `readCell_returns`, `writeCell_noMal`, `indexNat_returns`, `projectValue_noMal` (under
+  `StepFits`), `binaryValue_noMal`, `unaryValue_noMal`, `liftOp_noMal`.
+* Expressions (`Expr.lean`, `Project.lean`, `Enum.lean`): `Forward`, `StructuralRepack`,
+  `CodeRegionRef`, `CodeRegionOffset/Len` (named root), `AggregateMake`, `EnumMake`,
+  `ArrayRepeat`, `Unary`, `Binary`, `PointerCast`, `ProjectValue` along fields and constant
+  indices (`projectValue_path_noMal`), `GetEnumTag`/`IsEnumVariant` (`enumTag_noMal`,
+  `loadEnumTag_noMal` under `TagReadable`).
+* Frames and terminators (`Terminator.lean`): `Frame.define_returns`, `Frame.applyFlags_returns`,
+  `Frame.next_noMal`, `jump_noMal`, `Goto`, `Branch`, `Fail`, `Return` (no access open, the caller
+  waiting on a statement's call), `MatchEnum` of an enum value with a case for its variant;
+  `statementWork_define_noMal` (a `define` of an evaluated expression).
+* Places and statements (`Place.lean`): `placeBase` of a root, a capability target and a deref;
+  `Load`, `Borrow`, `MakeView`, `Store`, `End`.
+* Work items (`Work.lean`): `define`, `finish`, `storeBacks []`, `release`, `dropParts _ _ []`,
+  `dropPart` with no checks, the outermost `unwind`.
+* `step` (`Step.lean`): `step_noMal`, the dispatch: a machine with a frame at a block of its body
+  does not fail `malformed` if the item, statement or terminator it does does not.
+* Counterexamples (`Counterexamples.lean`): checked programs reaching C2, C3, C17, C18, and the
+  empty machine.
+
+**Open** (not proved): `Const` (`constValue` against `checkConst`), `ScalarCast` and the codecs
+(the fuel lemma: an acyclic type table bounds the depth of every fuelled recursion), the cell and
+host forms of `refStep`/`walkPlain`, `afterPlace`, `deliver`, `enter`, calls (`statementWork` of
+`.call`, `Item.call`, `Item.invoke`), `intrinsic`, drops (`dropParts` with parts, `destroy`,
+`readForDrop`), store-backs (`storeBackItems`), `unwind` of an inner frame (`heldCopies`),
+`yield`, `checkIndex`; the structural invariant for work items (`WorkWf`: the head of the
+innermost frame's work is no item that waits for a call; each `.call` item is followed by its
+waiting item; a frame with `pending = .item` has its waiting item at the head of its work; the
+`r` of `.got r _` is an `.entryLane`; work nonempty ⇒ the frame is at a statement) and the
+definedness invariant; the preservation of `FrameWf`/`MachineWf` by `step`; and `evalExpr_frame`
+(`evalExpr` returns the frame it is given, which `statementWork_define_noMal` takes as a
+hypothesis: true by inspection of every case, a mechanical proof that timed out as one `repeat`).
 
 ## The theorem as stated
 
