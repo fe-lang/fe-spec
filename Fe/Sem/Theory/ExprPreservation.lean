@@ -783,4 +783,201 @@ theorem evalExpr_structuralRepack (prog : Program) (host : Host ρ σ) (fr : Fra
   cases hv
   exact hasType_sameShape prog _ _ rfl _ _ _ _ _ hshape hat
 
+/-- One step of a projection: the part a step reaches of a value typed at `f + 1` is typed at
+    `f`, at the type `stepTy` gives the step. -/
+theorem projectValue_step (prog : Program) (fr : Frame) (name : String) (func : Func)
+    (cells : Array (Option Value)) (f : Nat) (ty ty' : TypeId) (step : Step) (v x : Value)
+    (hstep : (BodyCtx.mk prog name func fr.body).stepTy ty step = .ok ty')
+    (hv : hasType prog cells (f + 1) ty v = true)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (projectValue fr v step : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s'))) :
+    hasType prog cells f ty' x = true ∧ st' = st ∧ s' = s := by
+  cases hty : prog.types[ty]? with
+  | none => simp [hasType, hty] at hv
+  | some info =>
+  obtain ⟨iname, kind, _⟩ := info
+  have expectSome_run : ∀ {α : Type} (w : String) (o : Option α) (a : α) (st₀ st₁ : InterpState)
+      (s₀ s₁ : σ), runI (expectSome w o : InterpM ρ σ α) st₀ r s₀ = some (.ok (.ok (a, st₁), s₁)) →
+      o = some a ∧ st₁ = st₀ ∧ s₁ = s₀ := by
+    intro α w o a st₀ st₁ s₀ s₁ hr
+    cases o with
+    | none => exact absurd hr (runI_throw_ne _ _ _ _ _ _ _)
+    | some b =>
+      obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hr
+      exact ⟨rfl, rfl, rfl⟩
+  cases step with
+  | field i =>
+    simp only [BodyCtx.stepTy, productFields, kind?, hty, Option.map_some] at hstep
+    cases kind <;> simp only [throw, throwThe, MonadExceptOf.throw, BodyCtx.fail, reduceCtorEq] at hstep
+    all_goals first
+      | (simp at hstep; done)
+      | skip
+    all_goals
+      revert hstep; split
+      · rename_i t ht
+        intro hstep
+        simp only [pure, Except.pure, Except.ok.injEq] at hstep
+        subst hstep
+        cases v <;> simp only [hasType, hty, Bool.false_eq_true] at hv
+        all_goals first
+          | (simp only [projectValue, malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _))
+          | skip
+        rename_i xs
+        simp only [projectValue] at h
+        obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h
+        simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true] at hv
+        obtain ⟨hsz, hall⟩ := hv
+        obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hx
+        refine ⟨?_, rfl, rfl⟩
+        try simp only [Array.getElem?_map, Option.map_eq_some_iff] at ht
+        first
+          | (obtain ⟨hfi, rfl⟩ := Array.getElem?_eq_some_iff.mp ht
+             have := hall i (by simp only [Array.size_zip]; omega)
+             simpa [Array.getElem_zip] using this)
+          | (obtain ⟨fi, hfi, rfl⟩ := ht
+             obtain ⟨hfi', rfl⟩ := Array.getElem?_eq_some_iff.mp hfi
+             have := hall i (by simp only [Array.size_zip]; omega)
+             simpa [Array.getElem_zip] using this)
+      · simp
+  | variantField vr i =>
+    simp only [BodyCtx.stepTy, kindOf, hty, pure_bind] at hstep
+    cases kind <;> simp only [BodyCtx.fail, throw, throwThe, MonadExceptOf.throw, reduceCtorEq] at hstep
+    all_goals first
+      | (simp at hstep; done)
+      | skip
+    rename_i variants
+    revert hstep; split
+    · rename_i t ht
+      intro hstep
+      simp only [pure, Except.pure, Except.ok.injEq] at hstep
+      subst hstep
+      cases v <;> simp only [hasType, hty, Bool.false_eq_true] at hv
+      all_goals first
+        | (simp only [projectValue, malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _))
+        | skip
+      rename_i idx xs
+      simp only [projectValue] at h
+      split at h
+      · rename_i hidx
+        simp only [beq_iff_eq] at hidx
+        subst hidx
+        obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h
+        refine ⟨?_, rfl, rfl⟩
+        cases hvar : variants[idx]? with
+        | none => simp [hvar, bind] at ht
+        | some variant =>
+        have hfi : variant.fields[i]? = some t := by simpa [hvar, bind] using ht
+        simp only [hvar, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true] at hv
+        obtain ⟨hsz, hall⟩ := hv
+        obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hx
+        obtain ⟨hfi', rfl⟩ := Array.getElem?_eq_some_iff.mp hfi
+        have := hall i (by simp only [Array.size_zip]; omega)
+        simpa [Array.getElem_zip] using this
+      · simp only [malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+    · simp
+  | index index =>
+    simp only [BodyCtx.stepTy, kindOf, hty, pure_bind] at hstep
+    cases kind <;> simp only [BodyCtx.fail, throw, throwThe, MonadExceptOf.throw, reduceCtorEq] at hstep
+    all_goals first
+      | (simp at hstep; done)
+      | skip
+    rename_i elem len
+    have hte : ty' = elem := by
+      cases index with
+      | const k =>
+        obtain ⟨u, -, h2⟩ := except_bind_ok hstep
+        simpa [pure, Except.pure] using h2.symm
+      | value w =>
+        obtain ⟨ity, -, h2⟩ := except_bind_ok hstep
+        obtain ⟨u, -, h3⟩ := except_bind_ok h2
+        simpa [pure, Except.pure] using h3.symm
+    subst hte
+    cases v <;> simp only [hasType, hty, Bool.false_eq_true] at hv
+    all_goals first
+      | (simp only [projectValue, malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _))
+      | skip
+    rename_i xs
+    simp only [projectValue] at h
+    obtain ⟨j, st₁, s₁, hj, h'⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    -- The index is read from the frame and changes nothing.
+    have hj' : st₁ = st ∧ s₁ = s := by
+      cases index with
+      | const k =>
+        obtain ⟨-, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hj; exact ⟨rfl, rfl⟩
+      | value w =>
+        simp only [projectValue.indexValue] at hj
+        obtain ⟨a, st₂, s₂, ha, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hj
+        obtain ⟨-, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ ha
+        cases a <;> simp only [malformed] at hrest
+        all_goals first
+          | exact absurd hrest (runI_throw_ne _ _ _ _ _ _ _)
+          | skip
+        split at hrest
+        · obtain ⟨-, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest; exact ⟨rfl, rfl⟩
+        · exact absurd hrest (runI_throw_ne _ _ _ _ _ _ _)
+    obtain ⟨rfl, rfl⟩ := hj'
+    obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h'
+    refine ⟨?_, rfl, rfl⟩
+    simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv
+    exact hv.2 _ (Array.mem_of_getElem? hx)
+  | entry key =>
+    simp only [projectValue] at h
+    cases v <;> simp only [unsupported] at h <;> exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+
+/-- A projection along a path: the part a path reaches of a value typed at `f + path.length` is
+    typed at `f`, at the type `pathTy` gives the path. -/
+theorem projectValue_path (prog : Program) (fr : Frame) (name : String) (func : Func)
+    (cells : Array (Option Value)) (r : ρ) :
+    ∀ (l : List Step) (f : Nat) (ty ty' : TypeId) (v x : Value) (st st' : InterpState) (s s' : σ),
+      l.foldlM (BodyCtx.mk prog name func fr.body).stepTy ty = .ok ty' →
+      hasType prog cells (f + l.length) ty v = true →
+      runI (l.foldlM (projectValue fr) v : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s')) →
+      hasType prog cells f ty' x = true ∧ st' = st ∧ s' = s
+  | [], f, ty, ty', v, x, st, st', s, s', hp, hv, h => by
+    simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hp
+    subst hp
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact ⟨hv, rfl, rfl⟩
+  | step :: l, f, ty, ty', v, x, st, st', s, s', hp, hv, h => by
+    rw [List.foldlM_cons] at hp h
+    obtain ⟨ty₁, h₁, h₂⟩ := except_bind_ok hp
+    obtain ⟨y, st₁, s₁, hy, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    rw [List.length_cons, show f + (l.length + 1) = (f + l.length) + 1 by omega] at hv
+    obtain ⟨hyt, rfl, rfl⟩ := projectValue_step prog fr name func cells _ ty ty₁ step v y h₁ hv _ _ _ _ _ hy
+    exact projectValue_path prog fr name func cells r l f ty₁ ty' y x _ _ _ _ h₂ hyt hrest
+
+/-- `ProjectValue` gives a value of its result's type, typed `path.size` fuel levels below the
+    frame's values. -/
+theorem evalExpr_projectValue (prog : Program) (host : Host ρ σ) (fr : Frame) (src : Operand)
+    (path : Path) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.projectValue src path) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells (f + path.size) fr)
+    (hrun : runI (evalExpr prog host fr (.projectValue src path)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells f info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind,
+    BodyCtx.pathTy] at hty
+  obtain ⟨ty', hp, hok⟩ := except_bind_ok hty
+  have hok := checkThat_ok hok
+  simp only [beq_iff_eq] at hok
+  subst hok
+  simp only [evalExpr] at hrun
+  obtain ⟨a, st₁, s₁, ha, h₁⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ ha
+  have hat := henv _ _ _ he hsrc
+  obtain ⟨x, st₂, s₂, hx, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h₁
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+  cases hv
+  rw [← Array.foldlM_toList] at hx
+  rw [← Array.length_toList] at hat
+  obtain ⟨hres, rfl, rfl⟩ := projectValue_path prog fr name func _ r path.toList f _ _ a _ _ _ _ _ hp hat hx
+  exact hres
+
 end Fe.Sem
