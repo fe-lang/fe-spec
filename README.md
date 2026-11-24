@@ -2,12 +2,36 @@
 
 A formal executable semantics of the Fe language in Lean 4: a definitional interpreter for Fe's
 normalized semantic IR, which the Fe compiler serializes as JSON (`crates/lean-export`,
-`export_ir`).
+`export_ir`, on the Fe branch `ir-export`).
 
 ```
-lake build    # the package
-lake test     # entry tests on the reference host
+lake build    # the libraries: Fe (the semantics and its theory) and FeSpecProofs
+lake test     # entry tests on the reference host, codec and arithmetic tests, loader tests
 ```
 
-See `docs/design.md` for the IR format, the value and place model, the host interface, the entry
-semantics, the differences from the exported shallow models and the coverage.
+Lean 4.35.0, no dependencies.
+
+## What is here
+
+| Path | Contents |
+| --- | --- |
+| `Fe/IR` | The IR as closed inductive types, the JSON reader, the well-formedness checker (`Program.check`), and `fe_program`, which loads a JSON file as a Lean constant |
+| `Fe/Sem` | The interpreter: values, arithmetic, host codecs, the small-step machine (`step`, `run`), contract entry semantics, and the typing invariant |
+| `Fe/Host` | The host interface, a reference host, Keccak-256 and SHA-256 |
+| `Fe/Sem/Theory` | Theorems about the semantics: integer ranges, codec round-trips and frame rules, preservation and no-`malformed` lemmas |
+| `Fe/Sem/Lemmas` | Lemmas and tactics for running the machine symbolically on a loaded program |
+| `FeSpecProofs` | Correspondence proofs for fixture programs on any host |
+| `fixtures` | Serialized programs and their Fe sources; `fixtures/fe.rev` records the Fe commit |
+| `Tools`, `scripts` | The corpus probe and the fixture sync script |
+
+`docs/design.md` is the full description: the IR format, the value and place model, the
+machine, the host interface, the entry semantics, the differences from the exported shallow
+models and from bytecode, coverage, the proofs, the frontend obligations, the metatheory tables
+(what is proved and what is open), and open questions for the compiler.
+
+## What it is checked against
+
+The proofs repository (`fe-equivm-proofs`, branch `fe-spec-final`) depends on this package. It
+supplies an EVMLean host and an audit that runs each call three ways: this interpreter, the
+exported shallow model, and compiled bytecode on EVMLean. It also proves that FeScalarStore's
+runtime and deployment bytecode refine this interpreter's semantics.
