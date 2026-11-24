@@ -215,8 +215,9 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   waiting for it. Nothing is done twice: the calls a statement needs run in the order it needs
   them, each in the world the previous one left, and the statement's own work around them runs
   once, reading each place when MIR reads it (a call's effect arguments in order, each located
-  and held before the next, `resolve_place_address`/`hold_lane`; a drop's parts in order, each
-  read where it lies right before its destructor, `drops.rs` `read_part`).
+  and held before the next, `resolve_place_address`/`hold_lane`; a drop's parts in order, the
+  place resolved anew, its entries located, for each read, right before it, `drops.rs`
+  `read_part`).
 * **Places.** A place resolves step by step (`walkPlace`): a cell reference extends its path; a
   storage reference moves by field placement, enum field slots and array strides, re-rooting in
   the space a part's type is pinned to after each step; a byte reference adds the memory
@@ -231,12 +232,16 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   root provider with no effect argument is a fresh root object (it holds no data). A temporary
   or capability representation is a cell made from its value where its place is first named
   after each definition of that value (MIR writes the root's slot at every definition).
-* **Calls.** An intrinsic is computed in place. A body: the caller's effect arguments are
-  resolved first; a `mut` one on a packed lane becomes a copy, one per resolved reference; the
-  callee frame is pushed (`enter`, which checks the arity against `paramCount`).
+* **Calls.** An intrinsic is computed in place; it takes a view of a scalar as the scalar
+  (`lower_visible_call_args`), halts included. A body: the caller's effect arguments are
+  resolved first, in order; a `mut` one on a packed lane becomes a copy; an argument whose place
+  is that of a copy made for an earlier one is that copy, not resolved again (MIR's `held`, by
+  place); the callee frame is pushed (`enter`, which checks the arity against `paramCount`).
 * **Borrows and views** hand out the place; a lane read with the rest of its slot (not partial)
   is the whole slot (`lower_runtime.rs`'s `AddrOf` keeps only a partial lane). A `mut` borrow of
-  a packed lane is a copy stored back at its `End`.
+  a packed lane is a copy stored back at its `End`; one of a part of an element a collection
+  packs is a copy of the whole element, read with one `get` and stored back with one `set`
+  (`hold_lane`). A `mut` borrow opened for a value whose borrow is open is `malformed`.
 * **Projections.** `Yield` suspends the projection's frame, set to resume at its slide with the
   resume arguments bound, as a session of the caller keyed by the call's result; the caller gets
   the granted value. A session opened while one for the same value is open is `malformed`. `End`
@@ -248,11 +253,18 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   its components in order (the variant's fields, an array's elements, a struct's fields). The
   spec is target-independent: every live part with drop glue is destroyed; `needs_drop::<T>()`
   is the serialized per-target fact. Flags start as the elaboration says and are updated at block
-  starts, after statements and before terminators. A drop needing nothing reads nothing.
-* **Halts** (`ReturnData`, `Stop`, `SelfDestruct`): the data is read first, then every lane
-  copy on the stack is stored back, innermost frame first and within a frame in creation order,
-  then `Fe.M.stop`. Revert, panic and trap abort with nothing stored back. Slides do not run on a
-  halt.
+  starts, after statements and before terminators. A part whose flags are not all set reads
+  nothing and locates nothing. A variant check, and the destruction of an enum without a
+  destructor, read the tag alone (`EnumGetTag`; `Panic(0x21)` if it is no variant).
+* **Halts** (`ReturnData`, `Stop`, `SelfDestruct`), as `halts.rs` `unwind_halts` does: the
+  frame that halts stores back the copies it holds, in creation order; then the return data is
+  read; then each caller in turn stores back the copies it holds (`Item.unwind`); then the
+  self-destruct and `Fe.M.stop`. A frame holds a copy from its making until its store-back is
+  done (`HoldLane`/`ReleaseLane`): the copies of the effect arguments located so far, of the call
+  it waits on, of its sessions and borrows, and those being stored back. A halt while one is under
+  way (in a codec that a store-back calls) halts at once, storing back nothing more: the
+  store-backs' calls are the plain callees, not their unwinding variants. Revert, panic and
+  trap abort with nothing stored back. Slides do not run on a halt.
 * `Fail(Assert)`: with a message, revert with Solidity `Error(string)`; without, `Panic(0x01)`.
   `CheckIndex`: `Panic(0x32)` unless the index is below the array length.
 * Constants: the compiler's reified value; a `DynString` literal is fresh memory holding its
@@ -270,7 +282,7 @@ around lines 2964–3020; `end_lane_extent`/`store_lane_copy` around 5322–5365
 * The entry code passes an arm's or `init`'s contract fields as references (`synthetic.rs`
   `emit_entry_effect_args`, `MakeContractFieldRef`): no copy at the entry.
 * A `mut` effect argument whose place is a packed lane passes a fresh cell holding the lane's
-  value, one per resolved reference; it is stored back unconditionally when the call returns
+  value, one per place; it is stored back unconditionally when the call returns
   (for a projection, when its session ends), or before a successful halt.
 * A `mut` borrow of a packed lane is a copy stored back at the borrow's `End`.
 
@@ -334,6 +346,7 @@ environment lists them.
 | Direct store to a packed lane | Deferred: a function given a lane holds a copy for its whole body and stores it back at calls, returns and halts (`LaneCopy`, `HeldCopy`) | Stored at the statement | Stored at the statement | Exporter vs MIR/fe-spec: the order of the store against later failures, calls and logs (`review.fe`: `Bad` reverts with no data before its overflow; `Check` reads the stored word back). |
 | Lane copies of `mut` effect arguments and borrows | Values threaded through `Carrier::Value` and outs | Copy-in/copy-out cells, stored back unconditionally | Same as fe-spec | None intended. |
 | Halt store-back order | Unwinding, by frame | Innermost frame first, within a frame by creation | `halts.rs` `flush`: the copies held on every path first, by local, then those held on some paths only (by their flags) | When two copies held at a halt would fail differently on store-back and one is held on some paths only. |
+| A halt in a store-back of a halt | — | Halts at once | Same: the flush calls the plain codec | The copies not yet stored back are lost (`review3.fe` `Both`). A compiler question rather than a difference: `effects.md` says a halt stores back every copy. |
 | Halt unwinding | `Fe.M.unwind` of callees | Store back, then halt | The unwinding variant copies the return data to a fresh allocation first (`record_halt`) | `msize` only; not observable after the halt. |
 | `needs_drop::<T>()` | `ty_has_drop_glue` | `runtime_needs_drop` (serialized) | `runtime_needs_drop` | Exporter vs bytecode: branches on `needs_drop` in `core::ptr`. |
 | Destructors | Called | Every live part with drop glue | On EVM a part whose `drop` has no effect is not destroyed (`runtime_needs_drop`) | A destructor that diverges, or a part whose read faults (an invalid enum tag): fe-spec diverges or fails where bytecode goes on. |

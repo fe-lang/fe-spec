@@ -395,4 +395,27 @@ def storeRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) (v : V
     | _ => malformed s!"store into {repr space}"
   | .entryLane .. => unsupported "a write of a packed element outside a statement"
 
+/-- The variant an enum value is. -/
+def Value.tag : Value → InterpM ρ σ Nat
+  | .variant tag _ => pure tag
+  | v => malformed s!"tag of no enum value: {repr v}"
+
+/-- The variant of the enum value of type `ty` that `r` reaches, read without its payload: the
+    tag's word or bytes, which a valid value has below the number of variants (else
+    `Panic(0x21)`), as `load_enum_from_ptr` with `EnumLoad::Tag` reads. -/
+def loadEnumTag (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) : InterpM ρ σ Nat := do
+  let info ← typeInfo prog ty
+  let .enum variants := info.kind | malformed s!"tag of {info.name}, which is no enum"
+  let tag ← match r with
+    | .cell id path => return ← (← readCell id path).tag
+    | .host space addr _ =>
+      match space with
+      | .storage | .transient => pure ((← stateRead host space addr) % 2 ^ enumTagBits variants.size)
+      | _ => do
+        let some (.enum tagBytes _ _) := (← memLayout info).offsets
+          | unsupported s!"memory offsets of {info.name}"
+        pure (bytesNat (← bytesRead host space addr tagBytes))
+    | .entryLane .. => unsupported "a read of a packed element outside a statement"
+  if tag < variants.size then pure tag else liftHost (Fe.M.panic 0x21)
+
 end Fe.Sem

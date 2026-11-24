@@ -656,6 +656,36 @@ def malformedTests : TestM Unit := do
   check "a body that cannot return may end in a call that cannot" (executable false
     #[⟨#[], #[stop], ret⟩])
 
+/-! ## Halts given views (code review 3, D5)
+
+`return_data` takes views of its offset and length; given views, it reads the scalars, as every
+other builtin does.  By hand: a slot holding 32, viewed for both, returns memory `[32, 64)`,
+whose first byte the body set to 9. -/
+
+def haltTests : TestM Unit := do
+  let viewTy : TypeInfo := { u256Info with name := "view u256", kind := .capability .view 0 }
+  let slot : Place := ⟨.root 0, #[], 0⟩
+  let statements : Array Statement := #[
+    ⟨0, .define 0 (.const (.value (.int 0 ⟨32⟩)))⟩,
+    ⟨1, .store slot ⟨0, .copy⟩⟩,
+    ⟨2, .define 1 (.makeView slot .read)⟩,
+    ⟨3, .define 3 (.const (.value (.int 0 ⟨9⟩)))⟩,
+    ⟨4, .define 4 (.call "" 2 #[⟨0, .copy⟩, ⟨3, .copy⟩] #[])⟩,
+    ⟨5, .define 2 (.call "" 1 #[⟨1, .copy⟩, ⟨1, .copy⟩] #[])⟩]
+  let body := miniBody #[⟨#[], statements, .return none⟩] 5 #[]
+    #[⟨.localSlot none, 0, .memory, true⟩]
+  let body := { body with values := body.values.set! 1 { miniValue with ty := 2 } }
+  let p : Program := { mini #[] 0 with
+    types := #[u256Info, stringInfo, viewTy]
+    funcs := #[⟨"f", true, .body .func false false 0 body⟩,
+      ⟨"return_data", false, .intrinsic (.builtin .ReturnData) #[2, 2] 0 #[]⟩,
+      ⟨"mstore8", true, .intrinsic (.builtin .Mstore8) #[0, 0] 0 #[]⟩] }
+  let expected : ByteArray := ⟨#[9] ++ Array.replicate 31 0⟩
+  check "return_data given views reads their scalars"
+    (match exec (callFunc p Reference.host 0 #[]) {} {} with
+      | .exit (.stop data _) => data == expected
+      | _ => false)
+
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 
 `init(100)` leaves `config = {small: 7, on: true, limit: 100}`, `words = [100, 2]` in the
@@ -722,6 +752,35 @@ def review2Tests : TestM Unit := do
   check "pop clears an element" (stopsWith (arm "pop()" []) (word 1001))
     (describe (arm "pop()" []))
 
+/-! ## The third code review's scenarios (`tests/fixtures/ir/review3.fe`)
+
+By hand from the source.  `pds`'s elements lie in slot `0x1002`, `hs`'s in `0x1003`, `small` in
+slot 4 (`a` its low byte); `e`'s tag in slot 0 and its payload in slot 1. -/
+
+def review3Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review3.json"
+  let arm := fun (sig : String) (args : List Nat) (w : Reference.World) =>
+    call p (calldata (sel sig) args) w
+  let slot := fun (o : Outcome Empty) (n : Nat) => (stopWorld o).map (Reference.lookup ·.storage n)
+  let put := fun (old v : Nat) => arm "put(uint256,uint8)" [0, v] { storage := [(0x1002, old)] }
+  -- D1: the element a write replaces is read with the codec's `get` and destroyed.
+  check "a written element is stored" (slot (put 0 1) 0x1002 == some 1) (describe (put 0 1))
+  check "the element a write replaces is destroyed" (reverts (put 1 2) (assertData "one"))
+    (describe (put 1 2))
+  check "a destroyed element that does not revert" (slot (put 3 2) 0x1002 == some 2)
+  -- D2: the callee's halt stores back the caller's copies, the element's first; its `set`
+  -- halts again, and that halt ends the run: `small.a` is not stored back.
+  let both := arm "both(uint8)" [7] {}
+  check "a halt in a store-back of a halt" (stopsWith both (word 32 ++ word 32 ++ word 7)) (describe both)
+  check "the copies after it are not stored back" (slot both 4 == some 0 && slot both 0x1003 == some 0)
+  -- D3: the destruction of the value a write replaces reads its tag alone.
+  let replace := fun (tag payload : Nat) => arm "replace()" [] { storage := [(0, tag), (1, payload)] }
+  check "a destroyed variant without drop glue is not read" (stopsWith (replace 1 99) (word 0))
+    (describe (replace 1 99))
+  check "the variant written" (slot (replace 1 99) 0 == some 1 && slot (replace 1 99) 1 == some 0)
+  check "a destroyed variant with drop glue" (reverts (replace 0 1) (assertData "one"))
+  check "a destroyed tag out of range" (panics (replace 5 0) 0x21) (describe (replace 5 0))
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -735,9 +794,11 @@ def main : IO UInt32 := do
     laneTests
     reviewTests
     review2Tests
+    review3Tests
     immutablesTests
     callTests
     erc20Tests
-    malformedTests : TestM Unit).run {}
+    malformedTests
+    haltTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)
