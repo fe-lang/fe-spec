@@ -805,6 +805,9 @@ def review3Tests : TestM Unit := do
   check "the variant written" (slot (replace 1 99) 0 == some 1 && slot (replace 1 99) 1 == some 0)
   check "a destroyed variant with drop glue" (reverts (replace 0 1) (assertData "one"))
   check "a destroyed tag out of range" (panics (replace 5 0) 0x21) (describe (replace 5 0))
+  -- `panic_with_value(v)` reverts with `v`'s encoding, a word.
+  let fail := arm "fail(uint256)" [77] {}
+  check "a panic with a value" (reverts fail (word 77)) (describe fail)
 
 /-! ## A destructured `init` parameter (`tests/fixtures/ir/init_pattern.fe`)
 
@@ -825,6 +828,20 @@ By hand: an empty write leaves memory as it is, even past its end; a `DynString`
 fresh memory holding its length word and its bytes padded to a word, also inside a tuple. -/
 
 def cornerTests : TestM Unit := do
+  -- `sha256_compress` of the one padded block of "abc" from the initial state is the digest of
+  -- "abc" (FIPS 180-4's example), word by word.
+  let u32 : TypeInfo := { u256Info with name := "u32", kind := .int 32 false }
+  let p32 : Program := { mini #[] 0 with types := #[u32,
+    { u32 with name := "[u32; 8]", kind := .array 0 8 }, { u32 with name := "[u32; 16]", kind := .array 0 16 }] }
+  let ints := fun (ws : List Nat) => Value.agg (ws.map fun (w : Nat) => Value.int (w : Int)).toArray
+  let block : Value := ints ([0x61626380] ++ List.replicate 14 0 ++ [0x18])
+  let state := ints (Sha256.initial.toList.map (·.toNat))
+  let digest : Value := ints [0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223, 0xb00361a3, 0x96177a9c,
+    0xb410ff61, 0xf20015ad]
+  check "sha256_compress of abc" (match exec (intrinsic p32 Reference.host (.builtin .Sha256Compress)
+      #[1, 2] 1 #[] #[state, block]) {} {} with
+    | .ok v _ => v == digest
+    | _ => false)
   let w : Reference.World := { memory := ⟨#[1, 2]⟩ }
   check "an empty write touches nothing" (match exec (liftHost (Reference.host.memWrite 100 .empty) :
       InterpM Reference.Env Reference.World Unit) {} w with

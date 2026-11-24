@@ -1,4 +1,5 @@
 import Fe.Sem.Layout
+import Fe.Host.Sha256
 
 /-!
 # The abstract machine
@@ -819,6 +820,17 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
       liftHost (host.memWrite ptr (← mem (← word 0) (← word 1)))
       res ptr
     | .PanicCode => liftHost (Fe.M.panic (← word 0))
+    -- One SHA-256 compression of the state by the sixteen message words (`std::native`).
+    | .Sha256Compress => do
+      let words := fun (v : Option Value) (n : Nat) => do
+        let some (.agg xs) := v | malformed "sha256_compress of no words"
+        let ws ← xs.mapM fun
+          | .int w => pure (UInt32.ofNat w.toNat)
+          | x => malformed s!"sha256_compress word {repr x}"
+        if ws.size == n then pure ws else malformed "sha256_compress words of another length"
+      let state ← words args[0]? 8
+      let block ← words args[1]? 16
+      pure (.agg ((Sha256.compress state block).map fun w => .int w.toNat))
     | name => unsupported s!"builtin {repr name} (type arguments {tyArgs})"
 
 /-- The value an expression other than a call defines, and the frame after it. -/
