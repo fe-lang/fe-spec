@@ -270,4 +270,64 @@ theorem evalExpr_pointerCast (prog : Program) (host : Host ρ σ) (widths : IntW
     cases hv
     exact hasType_ptr _ _ _ _ hti _ _ (by rfl) _ (hasType_ptr_lt hat)
 
+/-- Every value the frame defines is of its type at typing fuel `f`. -/
+def EnvTypedAt (prog : Program) (cells : Array (Option Value)) (f : Nat) (fr : Frame) : Prop :=
+  ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → fr.body.values[i]? = some info →
+    hasType prog cells f info.ty x = true
+
+/-- `ArrayRepeat` gives an array of its length, each element the operand, of the element type:
+    typed one fuel level above the frame's values.  (At the invariant's fixed fuel `typeFuel` this
+    does not follow: an aggregate needs one level more than its parts; see `docs/design.md`.) -/
+theorem evalExpr_arrayRepeat (prog : Program) (host : Host ρ σ) (fr : Frame) (aty : TypeId)
+    (src : Operand) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.arrayRepeat aty src) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (hrun : runI (evalExpr prog host fr (.arrayRepeat aty src)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (f + 1) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+    obtain ⟨k, -, hrest⟩ := except_bind_ok hty
+    cases k <;> simp [checkThat, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at hrest
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
+  obtain ⟨ai, hai, rfl⟩ : ∃ ai, prog.types[aty]? = some ai ∧ ai.kind = k := by
+    unfold kindOf at hk
+    split at hk
+    · rename_i i heq; cases hk; exact ⟨i, heq, rfl⟩
+    · simp [throw, throwThe, MonadExceptOf.throw] at hk
+  obtain ⟨aname, akind, _⟩ := ai
+  cases akind <;> simp only [checkThat, Bool.false_eq_true, ↓reduceIte] at hrest
+  all_goals first
+    | (simp [throw, throwThe, MonadExceptOf.throw] at hrest; done)
+    | skip
+  rename_i elem len
+  split at hrest
+  case isFalse => simp [throw, throwThe, MonadExceptOf.throw] at hrest
+  rename_i hok
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok
+  obtain ⟨rfl, rfl⟩ := hok
+  simp only [evalExpr] at hrun
+  obtain ⟨ti, st₁, s₁, hrunTi, hrest₁⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hti, rfl, rfl⟩ := typeInfo_run hrunTi
+  rw [hai] at hti
+  cases hti
+  simp only at hrest₁
+  obtain ⟨a, st₂, s₂, ha, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrest₁
+  obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ ha
+  have hat := henv _ _ _ he hsrc
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  simp only [hasType, hai]
+  rw [Bool.and_eq_true]
+  refine ⟨by simp, ?_⟩
+  rw [Array.all_eq_true_iff_forall_mem]
+  intro x hx
+  rw [(Array.mem_replicate.mp hx).2]
+  exact hat
+
 end Fe.Sem
