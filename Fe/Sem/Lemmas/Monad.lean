@@ -50,6 +50,12 @@ variable {ρ σ α β : Type}
 @[simp, fe_sem] theorem go_get (s : InterpState) :
     ((get : InterpM ρ σ InterpState).run s).run = pure (.ok (s, s)) := rfl
 
+@[simp, fe_sem] theorem go_getThe (s : InterpState) :
+    ((getThe InterpState : InterpM ρ σ InterpState).run s).run = pure (.ok (s, s)) := rfl
+
+@[simp, fe_sem] theorem go_stateSet (s s' : InterpState) :
+    ((MonadStateOf.set s' : InterpM ρ σ PUnit).run s).run = pure (.ok (⟨⟩, s')) := rfl
+
 @[simp, fe_sem] theorem go_set (s s' : InterpState) :
     ((set s' : InterpM ρ σ PUnit).run s).run = pure (.ok (⟨⟩, s')) := rfl
 
@@ -66,7 +72,7 @@ variable {ρ σ α β : Type}
     ((throw e : InterpM ρ σ α).run s).run = pure (.error e) := rfl
 
 @[simp, fe_sem] theorem go_liftHost (h : Fe.M ρ σ α) (s : InterpState) :
-    ((liftHost h).run s).run = h >>= fun a => pure (.ok (a, s)) := by
+    ((liftHost h : InterpM ρ σ α).run s).run = h >>= fun a => pure (.ok (a, s)) := by
   simp only [liftHost, StateT.run, ExceptT.run, ExceptT.mk, map_eq_pure_bind]
 
 @[simp, fe_sem] theorem go_unsupported (what : String) (s : InterpState) :
@@ -114,31 +120,31 @@ variable {ρ σ α β : Type}
 /-! ## Cells -/
 
 @[simp, fe_sem] theorem go_newCell (v : Option Value) (s : InterpState) :
-    ((newCell v : InterpM ρ σ Nat).run s).run =
+    ((newCell (M := InterpM ρ σ) v).run s).run =
       pure (.ok (s.cells.size, { s with cells := s.cells.push v })) := rfl
 
 theorem go_readCell (id : Nat) (path : List CellStep) (s : InterpState) :
-    ((readCell id path : InterpM ρ σ Value).run s).run =
+    ((readCell (M := InterpM ρ σ) id path).run s).run =
       match s.cells[id]? with
       | some (some v) => ((expect (v.get path) : InterpM ρ σ Value).run s).run
       | some none => pure (.error (.malformed s!"read of cell {id} before it is initialized"))
       | none => pure (.error (.malformed s!"no cell {id}")) := by
-  simp only [readCell, go_bind, go_get, pure_bind]
+  simp only [readCell, go_bind, go_getThe, pure_bind]
   rcases s.cells[id]? with _ | _ | v <;> rfl
 
 /-- A read of a cell that holds a value. -/
 @[simp, fe_sem] theorem go_readCell_some {id : Nat} {v : Value} (path : List CellStep) {s : InterpState}
     (h : s.cells[id]? = some (some v)) :
-    ((readCell id path : InterpM ρ σ Value).run s).run =
+    ((readCell (M := InterpM ρ σ) id path).run s).run =
       ((expect (v.get path) : InterpM ρ σ Value).run s).run := by
   rw [go_readCell, h]
 
 /-- A whole write of a cell. -/
 @[simp, fe_sem] theorem go_writeCell_nil {id : Nat} (x : Value) {s : InterpState}
     (h : id < s.cells.size) :
-    ((writeCell id [] x : InterpM ρ σ Unit).run s).run =
+    ((writeCell (M := InterpM ρ σ) id [] x).run s).run =
       pure (.ok ((), { s with cells := s.cells.set id (some x) h })) := by
-  simp only [writeCell, go_bind, go_get, pure_bind, h, ↓reduceDIte]
+  simp only [writeCell, go_bind, go_getThe, pure_bind, h, ↓reduceDIte]
   split <;> simp [Value.set] <;> rfl
 
 end Fe.Sem

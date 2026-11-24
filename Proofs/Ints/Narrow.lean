@@ -19,7 +19,7 @@ The exporter's golden model (`golden/ints.lean`, `recv_Narrow`) is the same comp
 it over `Int` with each check written out: a `u8` result out of range is `Panic(0x11)`, a zero
 divisor `Panic(0x12)`; for values in `u8`'s range `>> 1` is `/ 2` and `& 0x0f` is `% 16`.
 
-`narrow_spec`: on any host, from any interpreter state that is not fuel-bounded, the body of the
+`narrow_spec`: on any host, from any interpreter state, the body of the
 arm (function 1) on any `a` and a `u8` `b` returns what `Shallow.narrow` does.
 -/
 
@@ -49,10 +49,10 @@ example : ints.fn_1.name = "recv arm 0 of recv block 0 of contract `Ints`" := rf
 
 set_option maxHeartbeats 4000000 in
 theorem narrow_spec (host : Host ρ σ) (a b : Int) (hb : 0 ≤ b ∧ b ≤ 255)
-    (s : InterpState) (hs : s.fuel = none) :
+    (s : InterpState) :
     (callFunc ints host 1 #[.int a, .int b]).result s =
       (fun x => .ok (Value.int x)) <$> narrow a b := by
-  simp [InterpM.result, -StateT.run_bind, go_bind, callFunc, enter, hs, Frame.applyFlags,
+  simp [InterpM.result, -StateT.run_bind, callFunc, enter, Frame.applyFlags,
     Frame.define, materialize, typeInfo, Frame.valueTy, fe_prog]
   have hlow : ∀ x : Int, 0 ≤ x → x ≤ 255 →
       ((((x.fdiv 2 % 256).toNat &&& 15) % 256 : Nat) : Int) = x / 2 % 16 := by

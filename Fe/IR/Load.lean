@@ -37,82 +37,41 @@ namespace Fe.IR
 
 open Lean Elab Command Meta
 
--- One type per command: a list of several types is taken as one mutual group.
-deriving instance ToExpr for AddressSpace
-deriving instance ToExpr for CapabilityKind
-deriving instance ToExpr for FieldInfo
-deriving instance ToExpr for VariantInfo
-deriving instance ToExpr for TyKind
-deriving instance ToExpr for MemOffsets
-deriving instance ToExpr for MemLayout
-deriving instance ToExpr for StorageLane
-deriving instance ToExpr for Placement
-deriving instance ToExpr for StorageLayout
-deriving instance ToExpr for TypeInfo
-deriving instance ToExpr for IntLit
-deriving instance ToExpr for Overflow
-deriving instance ToExpr for CompOp
-deriving instance ToExpr for BinOp
-deriving instance ToExpr for UnOp
-deriving instance ToExpr for ReadMode
-deriving instance ToExpr for Index
-deriving instance ToExpr for Step
-deriving instance ToExpr for PlaceBase
-deriving instance ToExpr for Place
-deriving instance ToExpr for Operand
-deriving instance ToExpr for BorrowKind
-deriving instance ToExpr for ViewAccess
-deriving instance ToExpr for RepackField
-deriving instance ToExpr for ConstValue
-deriving instance ToExpr for SConst
-deriving instance ToExpr for CodeRegion
-deriving instance ToExpr for CodeRegionTarget
-deriving instance ToExpr for EffectArg
-deriving instance ToExpr for Expr
-deriving instance ToExpr for DropTarget
-deriving instance ToExpr for StatementKind
-deriving instance ToExpr for Statement
-deriving instance ToExpr for Successor
-deriving instance ToExpr for MatchCase
-deriving instance ToExpr for FailReason
-deriving instance ToExpr for Terminator
-deriving instance ToExpr for Block
-deriving instance ToExpr for ValueDef
-deriving instance ToExpr for ValueInfo
-deriving instance ToExpr for ProviderSource
-deriving instance ToExpr for ProviderKind
-deriving instance ToExpr for ProviderBinding
-deriving instance ToExpr for RootKind
-deriving instance ToExpr for RootInfo
-deriving instance ToExpr for InputKind
-deriving instance ToExpr for InputTarget
-deriving instance ToExpr for Input
-deriving instance ToExpr for DropStep
-deriving instance ToExpr for DropPart
-deriving instance ToExpr for StatementDrops
-deriving instance ToExpr for DropPoint
-deriving instance ToExpr for FlagUpdate
-deriving instance ToExpr for Drops
-deriving instance ToExpr for Codec
-deriving instance ToExpr for EntryLocate
-deriving instance ToExpr for Body
-deriving instance ToExpr for Builtin
-deriving instance ToExpr for SaturatingOp
-deriving instance ToExpr for NumericOp
-deriving instance ToExpr for MetadataKind
-deriving instance ToExpr for IntrinsicKind
-deriving instance ToExpr for Owner
-deriving instance ToExpr for FuncKind
-deriving instance ToExpr for Func
-deriving instance ToExpr for FieldLane
-deriving instance ToExpr for ContractField
-deriving instance ToExpr for InitDecode
-deriving instance ToExpr for InitPlan
-deriving instance ToExpr for ArmPlan
-deriving instance ToExpr for RuntimePlan
-deriving instance ToExpr for Contract
-deriving instance ToExpr for Target
-deriving instance ToExpr for Program
+-- `ToExpr` for every inductive type of the IR modules, each after the types its constructors
+-- mention, one type per `deriving` (a list of several types is taken as one mutual group).
+-- The IR grows upstream; a type added there is picked up here.
+run_cmd do
+  let env ← getEnv
+  let mut names : Array Name := #[]
+  for mod in [`Fe.IR.Types, `Fe.IR.Body, `Fe.IR.Program] do
+    let some idx := env.getModuleIdx? mod | throwError "fe_program: no module {mod}"
+    for name in env.header.moduleData[idx.toNat]!.constNames do
+      if let some (.inductInfo info) := env.find? name then
+        unless info.isUnsafe || name.isInternal do names := names.push name
+  let deps := fun (n : Name) => Id.run do
+    let some (.inductInfo info) := env.find? n | return #[]
+    let mut out := #[]
+    for c in info.ctors do
+      if let some ci := env.find? c then
+        -- Through the IR's abbreviations (`Path`) too.
+        let used := ci.type.getUsedConstants.flatMap fun d =>
+          match env.find? d with
+          | some (.defnInfo dv) => #[d] ++ dv.value.getUsedConstants
+          | _ => #[d]
+        for d in used do
+          if d != n && names.contains d && !out.contains d then out := out.push d
+    return out
+  let mut done : Array Name := #[]
+  let mut progress := true
+  while progress do
+    progress := false
+    for n in names do
+      if !done.contains n && (deps n).all done.contains then
+        elabCommand (← `(deriving instance ToExpr for $(mkIdent n)))
+        done := done.push n
+        progress := true
+  if done.size != names.size then
+    throwError "fe_program: no order for {names.filter (!done.contains ·)}"
 
 namespace Load
 
@@ -158,6 +117,19 @@ def addRflSimp (name : Name) (stmt : Term) : TermElabM Unit := do
   Term.synthesizeSyntheticMVarsNoPostponing
   addRflSimpType name (← instantiateMVars type)
 
+/-- The arguments of a constructor application, by the constructor's binder names. -/
+def ctorArgs (e : Lean.Expr) : MetaM (Array (Name × Lean.Expr)) := do
+  let .const c _ := e.getAppFn | throwError "fe_program: no constructor application"
+  let info ← getConstInfoCtor c
+  let names ← forallTelescope info.type fun xs _ => xs.mapM (·.fvarId!.getUserName)
+  pure (names.zip e.getAppArgs)
+
+/-- `e`, a constructor application, with its argument named `arg` replaced by `v`. -/
+def replaceArg (e : Lean.Expr) (arg : Name) (v : Lean.Expr) : MetaM Lean.Expr := do
+  let args ← ctorArgs e
+  let some idx := args.findIdx? (·.1 == arg) | throwError "fe_program: no argument {arg}"
+  pure (mkAppN e.getAppFn (e.getAppArgs.set! idx v))
+
 end Load
 
 open Load in
@@ -194,22 +166,20 @@ open Load in
       let fnName := n s!"fn_{i}"
       fnNames := fnNames.push fnName
       match f.kind with
-      | .body owner projection dropImpl result body =>
+      | .body .. =>
+        let body := match f.kind with | .body _ _ _ _ body => body | _ => default
         let blkNames := (List.range body.blocks.size).toArray.map fun j => n s!"fn_{i}_blk_{j}"
         for h : j in [0:body.blocks.size] do
           addDefn blkNames[j]! (mkConst ``Block) (toExpr body.blocks[j])
-        let bodyExpr := mkAppN (mkConst ``Body.mk) #[toExpr body.inputs, toExpr body.values,
-          toExpr body.roots, arrayOf (mkConst ``Block) blkNames, toExpr body.entry,
-          toExpr body.unsafeSplits, toExpr body.drops, toExpr body.entries]
-        addDefn (n s!"fn_{i}_body") (mkConst ``Body) bodyExpr
-        addDefn fnName (mkConst ``Func) (mkApp2 (mkConst ``Func.mk) (toExpr f.name)
-          (mkAppN (mkConst ``FuncKind.body) #[toExpr owner, toExpr projection, toExpr dropImpl,
-            toExpr result, mkConst (n s!"fn_{i}_body")]))
+        addDefn (n s!"fn_{i}_body") (mkConst ``Body)
+          (← replaceArg (toExpr body) `blocks (arrayOf (mkConst ``Block) blkNames))
+        let kindE ← replaceArg (toExpr f.kind) `body (mkConst (n s!"fn_{i}_body"))
+        addDefn fnName (mkConst ``Func) (← replaceArg (toExpr f) `kind kindE)
       | .intrinsic .. => addDefn fnName (mkConst ``Func) (toExpr f)
     addDefn (n "contractPlan") (mkConst ``Contract) (toExpr prog.contract)
-    addDefn base (mkConst ``Program) (mkAppN (mkConst ``Program.mk) #[toExpr prog.version,
-      toExpr prog.target, arrayOf (mkConst ``TypeInfo) tyNames, arrayOf (mkConst ``Func) fnNames,
-      mkConst (n "contractPlan")])
+    let progE ← replaceArg (toExpr prog) `types (arrayOf (mkConst ``TypeInfo) tyNames)
+    let progE ← replaceArg progE `funcs (arrayOf (mkConst ``Func) fnNames)
+    addDefn base (mkConst ``Program) (← replaceArg progE `contract (mkConst (n "contractPlan")))
     -- The lookup lemmas.
     addRflSimp (n "types_size") (← `(($pId).types.size = $(quote prog.types.size)))
     addRflSimp (n "funcs_size") (← `(($pId).funcs.size = $(quote prog.funcs.size)))
@@ -229,20 +199,17 @@ open Load in
         (← `(∀ h : $(quote i) < ($pId).funcs.size, ($pId).funcs[$(quote i)]'h = $fn))
       addRflSimp (n s!"fn_{i}_name") (← `(($fn).name = $(quote prog.funcs[i].name)))
       match prog.funcs[i].kind with
-      | .body owner projection dropImpl result body =>
+      | .body _ _ _ _ body =>
         let b := nId s!"fn_{i}_body"
         let bE := mkConst (n s!"fn_{i}_body")
         addRflSimpEq (n s!"fn_{i}_kind") (mkApp (mkConst ``Func.kind) (mkConst (n s!"fn_{i}")))
-          (mkAppN (mkConst ``FuncKind.body) #[toExpr owner, toExpr projection, toExpr dropImpl,
-            toExpr result, bE])
+          (← replaceArg (toExpr prog.funcs[i].kind) `body bE)
         addRflSimp (n s!"fn_{i}_body_blocks_size")
           (← `(($b).blocks.size = $(quote body.blocks.size)))
         -- The other fields as the literals they are.
-        for (field, value) in [(``Body.inputs, toExpr body.inputs),
-            (``Body.values, toExpr body.values), (``Body.roots, toExpr body.roots),
-            (``Body.entry, toExpr body.entry), (``Body.unsafeSplits, toExpr body.unsafeSplits),
-            (``Body.drops, toExpr body.drops), (``Body.entries, toExpr body.entries)] do
-          addRflSimpEq (n s!"fn_{i}_body_{field.getString!}") (mkApp (mkConst field) bE) value
+        for (field, value) in ← ctorArgs (toExpr body) do
+          unless field == `blocks do
+            addRflSimpEq (n s!"fn_{i}_body_{field}") (mkApp (mkConst (``Body ++ field)) bE) value
         for h : j in [0:body.blocks.size] do
           let blk := nId s!"fn_{i}_blk_{j}"
           let blkE := mkConst (n s!"fn_{i}_blk_{j}")
@@ -250,10 +217,8 @@ open Load in
           addRflSimp (n s!"fn_{i}_body_blocks_get_{j}") (← `(($b).blocks[$(quote j)]? = some $blk))
           addRflSimp (n s!"fn_{i}_body_blocks_getElem_{j}")
             (← `(∀ h : $(quote j) < ($b).blocks.size, ($b).blocks[$(quote j)]'h = $blk))
-          for (field, value) in [(``Block.params, toExpr block.params),
-              (``Block.statements, toExpr block.statements),
-              (``Block.terminator, toExpr block.terminator)] do
-            addRflSimpEq (n s!"fn_{i}_blk_{j}_{field.getString!}") (mkApp (mkConst field) blkE)
+          for (field, value) in ← ctorArgs (toExpr block) do
+            addRflSimpEq (n s!"fn_{i}_blk_{j}_{field}") (mkApp (mkConst (``Block ++ field)) blkE)
               value
       | .intrinsic .. =>
         addRflSimpEq (n s!"fn_{i}_kind") (mkApp (mkConst ``Func.kind) (mkConst (n s!"fn_{i}")))
