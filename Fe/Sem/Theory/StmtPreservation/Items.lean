@@ -310,3 +310,33 @@ theorem stepWork_waits (prog : Program) (host : Host ρ σ) (m : Machine) (fr : 
   cases item <;> simp [Item.waits] at hwait <;> exact runI_malformed _ _ _ _ _ _ _
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR
+
+/-- A frame with the same function, body and sessions runs a body of the program if the frame did:
+    the `Frame.ofProgram` half of `Machine.Invariant` survives every step that changes only the
+    innermost frame's other fields. -/
+theorem ofProgram_with {prog : Program} {fr fr' : Frame} (hf : fr'.func = fr.func)
+    (hb : fr'.body = fr.body) (hs : fr'.sessions = fr.sessions) (h : Frame.ofProgram prog fr) :
+    Frame.ofProgram prog fr' := by
+  obtain ⟨func, body, block, stmt, env, roots, borrows, pending, ⟨ss⟩, work, flags⟩ := fr
+  obtain ⟨func', body', block', stmt', env', roots', borrows', pending', ⟨ss'⟩, work', flags'⟩ := fr'
+  simp only [Array.mk.injEq] at hf hb hs
+  subst hf hb hs
+  simpa only [Frame.ofProgram] using h
+
+/-- `Machine.Invariant` after a step that changes only the innermost frame, keeping its function,
+    body and sessions. -/
+theorem invariant_top {prog : Program} {st st' : InterpState} {m : Machine} {fr fr' : Frame}
+    {rest : List Frame} (hinv : Machine.Invariant prog st m) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st' { m with frames := fr' :: rest } = none)
+    (hf : fr'.func = fr.func) (hb : fr'.body = fr.body) (hs : fr'.sessions = fr.sessions) :
+    Machine.Invariant prog st' { m with frames := fr' :: rest } := by
+  refine ⟨hviol, fun f hfm => ?_⟩
+  rcases List.mem_cons.1 hfm with rfl | hfm
+  · exact ofProgram_with hf hb hs (hinv.2 fr (by rw [hm]; exact List.mem_cons_self))
+  · exact hinv.2 f (by rw [hm]; exact List.mem_cons_of_mem _ hfm)
+
+end Fe.Sem
