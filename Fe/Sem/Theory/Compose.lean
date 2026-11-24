@@ -1,14 +1,15 @@
 import Fe.Sem.Theory.FramePreservation.Step
 
 /-!
-# Composed: `step` at a jumping terminator keeps the typing half
+# Composed: `step` at some terminators keeps the typing half
 
-The per-case lemmas of `FramePreservation/` composed into one statement about `step`, for the
-subset of machines whose next action is a jumping terminator (`Goto`, `Branch`, `MatchEnum`):
-from `Program.check` and `Machine.Invariant` alone, the machine `step` yields has the typing half
-of the invariant (`Frames.Typing`: the store's check and every frame without a violation). The
-shape half and the other terminators (`Return`, `Yield`, which still take hypotheses) are not
-covered.
+The per-case lemmas of `FramePreservation/` composed into statements about `step`, for the
+machines whose next action is a jumping terminator (`Goto`, `Branch`, `MatchEnum`:
+`step_atJump_typing`) or a `Return` of an operand into a caller's definition
+(`step_atReturnDefine_typing`): from `Program.check` and `Machine.Invariant` alone, the machine
+`step` yields has the typing half of the invariant (`Frames.Typing`: the store's check and every
+frame without a violation). The shape half, `Return` without an operand or to a slide or a work
+item, and `Yield` are not covered.
 -/
 
 namespace Fe.Sem.Frames
@@ -60,5 +61,81 @@ theorem step_atJump_typing (prog : Program) (hcheck : prog.check = .ok ()) (host
     exact execTerminator_matchEnum prog host m _ rest v enumTy cases dflt st r s m' st' s' hv'
       hc hd h'
   | _ => intro hk; exact hk.elim
+
+/-- No value is of type `never`. -/
+theorem hasType_never {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId} {v : Value}
+    (hk : kind? prog ty = some .never) : hasType prog tys fuel ty v = false := by
+  unfold kind? at hk
+  cases ht : prog.types[ty]? with
+  | none => simp [ht] at hk
+  | some info =>
+    obtain ⟨name, kind, a, b, c, d, e, f, g⟩ := info
+    simp only [ht, Option.map_some, Option.some.injEq] at hk
+    subst hk
+    cases fuel with
+    | zero => simp [hasType]
+    | succ n => cases v <;> simp [hasType, ht]
+
+/-- The next action of `m` is `Return` of an operand to a caller that waits to define a value. -/
+def AtReturnDefine (m : Machine) : Prop :=
+  ∃ fr caller rest block op result copies, m.frames = fr :: caller :: rest ∧
+    fr.body.blocks[fr.block]? = some block ∧ fr.work = [] ∧ block.statements[fr.stmt]? = none ∧
+    block.terminator = .return (some op) ∧ caller.pending = some ⟨.define result, copies⟩
+
+/-- **Composed:** `step` at a `Return` of an operand into a caller's definition keeps the typing
+    half of the invariant, from `Program.check` and `Machine.Invariant` alone: the invariant links
+    the caller's value type to the callee's `funcResult` (or `never`, which no value has), and the
+    checker's `Return` rule links the operand's type to it. -/
+theorem step_atReturnDefine_typing (prog : Program) (hcheck : prog.check = .ok ())
+    (host : Host ρ σ) (m : Machine) (st : InterpState) (hinv : Machine.Invariant prog st m)
+    (hat : AtReturnDefine m) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (h : runI (step prog host m) st r s = some (.ok (.ok (.inl m', st'), s'))) :
+    Typing prog st' m' := by
+  obtain ⟨fr, caller, rest, block, op, result, copies, hm, hb, hw, hs, hterm, hpending⟩ := hat
+  have hv : Typing prog st { frames := fr :: caller :: rest } := by
+    obtain ⟨frames⟩ := m
+    simp only at hm
+    subst hm
+    exact typing_of_violation prog st _ hinv.1
+  obtain ⟨⟨f, owner, projection, dropImpl, result', hf, hfk⟩, -⟩ :=
+    (ofProgram_iff prog fr).mp (hinv.2 fr (by rw [hm]; exact List.mem_cons_self ..))
+  have hcheckT := check_terminator prog hcheck fr.func f hf owner projection dropImpl result' fr.body
+    hfk fr.block block hb
+  rw [hterm] at hcheckT
+  obtain ⟨oinfo, hoinfo, hoty⟩ := terminator_return_typed _ op hcheckT
+  -- The invariant's clause for a caller waiting to define a value.
+  have hpc : ∀ info, caller.body.values[result]? = some info →
+      (info.ty == BodyCtx.funcResult f || kind? prog (BodyCtx.funcResult f) == some .never) = true := by
+    intro info hinfo
+    have h1 := hinv.1
+    unfold Machine.violation at h1
+    simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_none_iff,
+      List.findSome?_eq_none_iff] at h1
+    have := h1.2.2.2.1 (fr, caller) (by rw [hm]; simp)
+    simp only [hpending, hinfo, hf] at this
+    revert this
+    split
+    · rename_i hc
+      intro
+      exact hc
+    · simp
+  dsimp only at hoty
+  obtain ⟨flags, h'⟩ := step_at_terminator prog host m fr (caller :: rest) block hm hb hw hs st r s _
+    st' s' h
+  rw [hterm] at h'
+  have hv' := typing_withFlags prog st fr (caller :: rest) flags hv
+  refine execTerminator_return_define prog host m { fr with flags } caller rest (some op) result
+    copies st r s m' st' s' hv' hpending (fun info hinfo => ?_) h'
+  have hc := hpc info hinfo
+  simp only [Bool.or_eq_true, beq_iff_eq] at hc
+  rcases hc with heq | hnever
+  · exact ⟨oinfo, hoinfo, hoty.trans heq.symm⟩
+  · exfalso
+    obtain ⟨w, hwv, -⟩ := return_prefix prog host m { fr with flags } _ (some op) st r s _ st' s' h'
+    have hok := (frameViolation_none_iff _ _ _).mp ((typing_cons _ _ _ _).mp hv').1
+    have htyped := hok.env op.value w oinfo hwv hoinfo
+    have h2 : hasType prog st.tys (typeFuel prog) oinfo.ty w = true := htyped
+    rw [hoty, hasType_never hnever] at h2
+    cases h2
 
 end Fe.Sem.Frames
