@@ -69,23 +69,19 @@ def zipExact {β : Type} (what : String) (a : Array α) (b : Array β) : m (Arra
 
 end
 
-section
-variable {M : Type → Type} [Monad M] [MonadStateOf InterpState M] [MonadExceptOf SpecError M]
-  [MonadHost ρ σ M]
-
 /-- An arithmetic failure, as the exit it is. -/
-def liftOp (r : OpResult α) : M α :=
+def liftOp (r : OpResult α) : InterpM ρ σ α :=
   match r with
   | .ok a => pure a
   | .error (.panic code) => liftHost (Fe.M.panic code)
   | .error .revertEmpty => liftHost (Fe.M.revert ByteArray.empty)
 
-def newCell (v : Option Value) : M Nat := do
+def newCell (v : Option Value) : InterpM ρ σ Nat := do
   let s ← getThe InterpState
   MonadStateOf.set { s with cells := s.cells.push v }
   pure s.cells.size
 
-def readCell (id : Nat) (path : List CellStep) : M Value := do
+def readCell (id : Nat) (path : List CellStep) : InterpM ρ σ Value := do
   match (← getThe InterpState).cells[id]? with
   | some (some v) => expect (v.get path)
   | some none => malformed s!"read of cell {id} before it is initialized"
@@ -95,7 +91,7 @@ def readCell (id : Nat) (path : List CellStep) : M Value := do
     value: the verifier allows a store into an uninitialized place only to a whole local slot
     (`verify_mutation`'s `allow_local_initialization`), and definite assignment rejects a
     field-by-field initialization. -/
-def writeCell (id : Nat) (path : List CellStep) (x : Value) : M Unit := do
+def writeCell (id : Nat) (path : List CellStep) (x : Value) : InterpM ρ σ Unit := do
   let s ← getThe InterpState
   if h : id < s.cells.size then
     match s.cells[id] with
@@ -106,7 +102,5 @@ def writeCell (id : Nat) (path : List CellStep) (x : Value) : M Unit := do
       if path.isEmpty then MonadStateOf.set { s with cells := s.cells.set id (some x) h }
       else malformed s!"write into a part of cell {id} before it is initialized"
   else malformed s!"no cell {id}"
-
-end
 
 end Fe.Sem
