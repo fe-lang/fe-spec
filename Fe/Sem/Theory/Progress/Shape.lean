@@ -334,16 +334,12 @@ theorem execTerminator_matchEnum_shaped (h : m.Shaped prog) (hframes : m.frames 
     m'.Shaped prog := by
   simp only [execTerminator] at hret
   obtain ⟨tag, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
-  obtain ⟨target, _, _, ht, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
-  obtain ⟨fr', _, _, hj, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
-  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
-  cases heq
-  have hmem : (∃ c ∈ cases.toList, c.target = target) ∨ default = some target := by
-    unfold expectSome at ht
-    split at ht
-    · rename_i t' hsome
-      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ ht
-      subst heq
+  split at hret
+  · rename_i target hsome
+    obtain ⟨fr', _, _, hj, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+    cases heq
+    have hmem : (∃ c ∈ cases.toList, c.target = target) ∨ default = some target := by
       cases hf : cases.find? (·.variant == tag) with
       | some c =>
         rw [hf] at hsome
@@ -352,8 +348,8 @@ theorem execTerminator_matchEnum_shaped (h : m.Shaped prog) (hframes : m.frames 
       | none =>
         rw [hf] at hsome
         exact .inr hsome
-    · rw [runI_malformed] at ht; cases ht
-  exact h.replace hframes fr' (hfr.jump (htargets target hmem) hflags hj)
+    exact h.replace hframes fr' (hfr.jump (htargets target hmem) hflags hj)
+  · rw [runI_obligation] at hret; cases hret
 
 /-- A `define` of an expression `evalExpr` evaluates keeps the shape (it defines one value, then
     `next`). -/
@@ -505,7 +501,7 @@ theorem execTerminator_return_shaped {prog : Program} {host : Host ρ σ} {m : M
   simp only [hp] at hret
   split at hret
   · obtain ⟨_, _, _, hm, -⟩ := runI_bind _ _ _ _ _ _ _ _ hret
-    rw [runI_malformed] at hm; cases hm
+    rw [runI_obligation] at hm; cases hm
   cases value with
   | none =>
     cases hk : p.kind with
@@ -646,7 +642,7 @@ theorem execTerminator_yield_shaped {prog : Program} {host : Host ρ σ} {m : Ma
   · rename_i result copies hp
     split at hret
     · obtain ⟨_, _, _, hm, -⟩ := runI_bind _ _ _ _ _ _ _ _ hret
-      rw [runI_malformed] at hm; cases hm
+      rw [runI_obligation] at hm; cases hm
     · obtain ⟨suspended, _, _, hj, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
       obtain ⟨fr₁, _, _, hd, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
       obtain ⟨fr₂, _, _, hn, hp'⟩ := runI_bind _ _ _ _ _ _ _ _ hret

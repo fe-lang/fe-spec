@@ -150,7 +150,7 @@ theorem projectValue_path_noMal (c : BodyCtx) (fr : Frame) (tys : Array TypeId)
         unfold projectValue
         refine Returns.bind (Returns.pure i st r s) ?_
         simp only [Array.getElem?_eq_getElem hx]
-        exact Returns.expectSome _ _ st r s
+        exact Returns.pure _ st r s
       exact NoMal.bind_returns hret (hnext _ htx)
 
 end Fe.Sem

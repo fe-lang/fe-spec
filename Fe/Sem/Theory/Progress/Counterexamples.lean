@@ -2,13 +2,14 @@ import Fe.Sem.Theory.Progress
 import Fe.Host.Reference
 
 /-!
-# Checked programs that reach `malformed`
+# Checked programs that reach the specification's limits
 
-Concrete witnesses for the class (c) findings of `Fe/Sem/Theory/Progress.lean`: each program
-passes `Program.check`, each machine has no `Machine.violation`, and one `step` of it fails with
-`SpecError.malformed`.  The machines are the ones `enter` makes for the program's `init` body,
-stepped to the statement in question (stated directly, with the values the earlier statements
-define).
+Concrete witnesses for findings of `Fe/Sem/Theory/Progress.lean`: each program passes
+`Program.check`, each machine satisfies `Machine.Invariant`, and one `step` of it fails.  C2, C3,
+C17 and C18 fail with `SpecError.obligation` since `c181512` (they failed `malformed` before:
+the findings that made the owner add the class); C20 (`castValue`'s fuel) still fails
+`malformed`.  The machines are the ones `enter` makes for the program's `init` body, stepped to
+the statement in question (stated directly, with the values the earlier statements define).
 -/
 
 namespace Fe.Sem.Counterexamples
@@ -95,9 +96,9 @@ theorem c2_typed : (Machine.violation (program c2Body) {} c2Machine).isNone = tr
   decide +kernel
 
 /-- The step fails: "a value of variant 0 projected as variant 1". -/
-theorem c2_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
-    ∃ what, runI (step (program c2Body) host c2Machine) {} r s =
-      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+theorem c2_obligation {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ o what, runI (step (program c2Body) host c2Machine) {} r s =
+      some (.ok (.error (.obligation o what), s)) := ⟨_, _, rfl⟩
 
 /-! ## C3: a local slot read before it is initialized
 
@@ -129,9 +130,9 @@ theorem c3_typed : (Machine.violation (program c3Body) c3State c3Machine).isNone
   decide +kernel
 
 /-- Two steps fail: "read of cell 0 before it is initialized". -/
-theorem c3_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
-    ∃ what, runI (runFuel (program c3Body) host 2 c3Machine) c3State r s =
-      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+theorem c3_obligation {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ o what, runI (runFuel (program c3Body) host 2 c3Machine) c3State r s =
+      some (.ok (.error (.obligation o what), s)) := ⟨_, _, rfl⟩
 
 /-! ## C17: a match that lists no case for the variant
 
@@ -158,9 +159,9 @@ theorem c17_typed : (Machine.violation (program c17Body) {} c17Machine).isNone =
   decide +kernel
 
 /-- The step fails: "no case for variant 0". -/
-theorem c17_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
-    ∃ what, runI (step (program c17Body) host c17Machine) {} r s =
-      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+theorem c17_obligation {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ o what, runI (step (program c17Body) host c17Machine) {} r s =
+      some (.ok (.error (.obligation o what), s)) := ⟨_, _, rfl⟩
 
 /-! ## C18: an `Unreachable` terminator reached -/
 
@@ -176,9 +177,9 @@ def c18Machine : Machine := ⟨[frame c18Body 0 #[] #[]]⟩
 theorem c18_typed : (Machine.violation (program c18Body) {} c18Machine).isNone = true := by
   decide +kernel
 
-theorem c18_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
-    ∃ what, runI (step (program c18Body) host c18Machine) {} r s =
-      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+theorem c18_obligation {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ o what, runI (step (program c18Body) host c18Machine) {} r s =
+      some (.ok (.error (.obligation o what), s)) := ⟨_, _, rfl⟩
 
 /-! ## No frame
 

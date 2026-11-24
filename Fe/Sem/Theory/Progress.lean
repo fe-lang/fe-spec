@@ -173,6 +173,12 @@ their call sites; the table lists those call sites with the site that raises.
 
 ## Findings (class (c))
 
+**Status on `main` (`f61c6d0`):** C1 fixed (`abc28e0`, bounded dataflow with a fixed-point
+check); C2, C3, C4, C15, C17, C18 are no longer `malformed` but `SpecError.obligation`
+(`c181512`); C6 rejected by the checker (`f61c6d0`); the structural (s) items of the machine
+(a frame, callers waiting, frame sizes, root locations, waiting items, `got` references) are
+checked by `Machine.violation` (`2b18b17`); C20 found after the inventory, open.
+
 Concrete checked programs and well-typed machines reaching C2, C3, C17, C18 and the empty
 machine are proved in `Fe/Sem/Theory/Progress/Counterexamples.lean`.
 
@@ -453,6 +459,16 @@ theorem runI_unsupported {α : Type} (what : String) (st : InterpState) (r : ρ)
 
 theorem runI_malformed {α : Type} (what : String) (st : InterpState) (r : ρ) (s : σ) :
     runI (malformed what : InterpM ρ σ α) st r s = some (.ok (.error (.malformed what), s)) := rfl
+
+theorem runI_obligation {α : Type} (o : Obligation) (what : String) (st : InterpState) (r : ρ)
+    (s : σ) : runI (obligation o what : InterpM ρ σ α) st r s =
+      some (.ok (.error (.obligation o what), s)) := rfl
+
+theorem NoMal.obligation {α : Type} (o : Obligation) (what : String) (st : InterpState) (r : ρ)
+    (s : σ) : NoMal (Fe.Sem.obligation o what : InterpM ρ σ α) st r s := by
+  intro w s' h
+  rw [runI_obligation] at h
+  cases h
 
 theorem NoMal.unsupported {α : Type} (what : String) (st : InterpState) (r : ρ) (s : σ) :
     NoMal (Fe.Sem.unsupported what : InterpM ρ σ α) st r s := by

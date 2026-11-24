@@ -115,7 +115,6 @@ theorem execTerminator_matchEnum_noMal (prog : Program) (host : Host ρ σ) (m :
   refine NoMal.bind_returns htag ?_
   obtain ⟨target, ht, block, hb, hs, hd, hp, hf⟩ := hcase
   rw [ht]
-  refine NoMal.bind_returns (Returns.expectSome _ _ st r s) ?_
   exact NoMal.bind (jump_noMal fr target block hb hs hd hp hf st r s) fun _ _ _ _ => NoMal.pure _ _ _ _
 
 theorem evalExpr_getEnumTag_noMal (prog : Program) (host : Host ρ σ) (fr : Frame) (value : Operand)

@@ -156,8 +156,13 @@ theorem readCell_returns (id : Nat) (path : List CellStep) (v p : Value) (st : I
   unfold readCell
   rw [Returns, runI_bind_eq]
   show runI (match st.cells[id]? with
-    | some (some v) => expect (v.get path)
-    | some none => malformed s!"read of cell {id} before it is initialized"
+    | some (some v) =>
+      match v.get path with
+      | .ok x => pure x
+      | .error what => match v.pathFault path with
+        | some o => obligation o what
+        | none => malformed what
+    | some none => obligation .uninitializedRead s!"read of cell {id} before it is initialized"
     | none => malformed s!"no cell {id}") st r s = _
   rw [hcell]
   simp only [Value.get_of_reach path v p hreach]
@@ -185,7 +190,7 @@ theorem writeCell_noMal (id : Nat) (path : List CellStep) (x : Value) (st : Inte
   · have hv : st.cells[id] = some v := by
       rw [Array.getElem?_eq_some_iff] at hcell; exact hcell.2
     obtain ⟨v', hv'⟩ := Value.set_of_reach path v p x hreach
-    simp [runI, writeCell, hlt, hv, hv', expect, getThe, MonadStateOf.get, StateT.get, bind,
+    simp [runI, writeCell, hlt, hv, hv', getThe, MonadStateOf.get, StateT.get, bind,
       StateT.bind, pure, StateT.pure, ExceptT.pure, ExceptT.mk, ExceptT.bind, ExceptT.bindCont,
       MonadStateOf.set, StateT.set, StateT.run, ExceptT.run, ReaderT.run, ReaderT.pure,
       ReaderT.bind] at hrun
@@ -261,7 +266,7 @@ theorem projectValue_noMal (fr : Frame) (v : Value) (step : Step) (h : StepFits 
     refine NoMal.bind_returns (Returns.pure i st r s) ?_
     have : elems[i]? = some elems[i] := Array.getElem?_eq_getElem h
     rw [this]
-    exact NoMal.of_returns (Returns.expectSome _ _ st r s)
+    exact NoMal.pure _ _ _ _
   | .agg elems, .index (.value v), ⟨n, hn, hpos, hlt⟩ =>
     simp only
     refine NoMal.bind_returns (a := n.toNat) (st₁ := st) (s₁ := s) ?_ ?_
@@ -271,7 +276,7 @@ theorem projectValue_noMal (fr : Frame) (v : Value) (step : Step) (h : StepFits 
       exact Returns.pure _ st r s
     · have : elems[n.toNat]? = some elems[n.toNat] := Array.getElem?_eq_getElem hlt
       rw [this]
-      exact NoMal.of_returns (Returns.expectSome _ _ st r s)
+      exact NoMal.pure _ _ _ _
   | .int _, .entry _, _ | .bool _, .entry _, _ | .word _, .entry _, _ | .agg _, .entry _, _
   | .variant .., .entry _, _ | .ptr _, .entry _, _ | .ref _, .entry _, _ | .item, .entry _, _ =>
     exact NoMal.unsupported _ st r s
