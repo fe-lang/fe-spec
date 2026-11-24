@@ -207,4 +207,69 @@ theorem stepWork_destroy_value (prog : Program) (host : Host ρ σ) (m : Machine
         obtain ⟨_, _, rfl⟩ := hi
         exact ⟨_, _, _, rfl⟩
 
+theorem spec_list_allM {α : Type} (p : α → InterpM ρ σ Bool) (hp : ∀ a, Spec (p a) fun _ => True) :
+    ∀ l : List α, Spec (l.allM p) fun _ => True
+  | [] => spec_pure _ trivial
+  | a :: l => by
+    rw [List.allM_cons]
+    refine spec_bind (hp a) fun b _ => ?_
+    split
+    · exact spec_list_allM p hp l
+    · exact spec_pure _ trivial
+
+theorem spec_list_filterMapM {α β : Type} (f : α → InterpM ρ σ (Option β))
+    (hf : ∀ a, Spec (f a) fun _ => True) : ∀ l : List α, Spec (l.filterMapM f) fun _ => True
+  | [] => by rw [List.filterMapM_nil]; exact spec_pure _ trivial
+  | a :: l => by
+    rw [List.filterMapM_cons]
+    refine spec_bind (hf a) fun b _ => ?_
+    split
+    · exact spec_list_filterMapM f hf l
+    · exact spec_bind (spec_list_filterMapM f hf l) fun _ _ => spec_pure _ trivial
+
+theorem spec_partTy (prog : Program) (ty : TypeId) (path : Array DropStep) :
+    Spec (partTy prog ty path : InterpM ρ σ TypeId) fun _ => True :=
+  spec_array_foldlM _ (fun _ _ => spec_stepTy _ _ _) _ _
+
+/-- `dropParts`: the next part, if its flags say it is initialized, then the parts left. -/
+theorem stepWork_dropParts_cons (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
+    (rest : List Frame) (src : DropSrc) (ty : TypeId) (part : DropPart) (parts : List DropPart)
+    (fieldWise : Bool) (items : List Item)
+    (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hwork : fr.work = .dropParts src ty (part :: parts) fieldWise :: items)
+    (hrun : RunsTo (stepWork prog host m fr rest (.dropParts src ty (part :: parts) fieldWise) items)
+      st r s m' st' s') :
+    Machine.violation prog st'.cells m' = none := by
+  simp only [stepWork] at hrun
+  obtain ⟨flagged, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨rfl, rfl, -⟩ := (by
+    rw [← Array.allM_toList]
+    exact spec_list_allM _ (fun _ => spec_expectSome _ _) _ :
+      Spec (part.flags.allM fun flag => expectSome s!"no drop flag {flag}" fr.flags[flag]? :
+        InterpM ρ σ Bool) fun _ => True) _ _ _ _ _ _ h₁
+  obtain ⟨checks, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨rfl, rfl, -⟩ := spec_list_filterMapM _ (fun a => by
+    split
+    · exact spec_bind (spec_partTy _ _ _) fun _ _ => spec_pure _ trivial
+    · exact spec_pure _ trivial) _ _ _ _ _ _ _ h₂
+  obtain ⟨pty, st₃, s₃, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
+  obtain ⟨rfl, rfl, -⟩ := spec_partTy _ _ _ _ _ _ _ _ _ h₃
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
+  have hcov : ∀ pth : List Step, Covered prog fr (.dropParts src ty (part :: parts) fieldWise)
+      ((if flagged then [Item.dropPart ⟨src, pth, pty, checks, fieldWise && part.path.isEmpty⟩]
+        else []) ++ [.dropParts src ty parts fieldWise]) := by
+    intro pth i hi
+    simp only [List.mem_append, List.mem_singleton] at hi
+    rcases hi with hi | rfl
+    · split at hi
+      · simp only [List.mem_singleton] at hi
+        subst hi
+        exact ⟨by simp [itemValues], by simp [itemRefs], by simp [itemCopies]⟩
+      · simp at hi
+    · exact ⟨fun p hp => by cases src <;> simp_all [itemValues], by simp [itemRefs],
+        by simp [itemCopies]⟩
+  rw [show ∀ (a : List Item) b c, a ++ b :: c = (a ++ [b]) ++ c from by simp]
+  exact violation_replace hviol hm hwork (hcov _)
+
 end Fe.Sem
