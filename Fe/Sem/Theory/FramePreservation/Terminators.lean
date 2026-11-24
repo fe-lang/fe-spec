@@ -178,7 +178,7 @@ theorem jump_violation (prog : Program) (fr : Frame) (rest : List Frame) (target
     Typing prog st' { frames := fr' :: rest } := by
   obtain ⟨hfr, hrest⟩ := (typing_cons _ _ _ _).mp hv
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr
-  obtain ⟨hok, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog _ fr target st r s fr' st' s' st hfr hsucc h
+  obtain ⟨hok, -, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog _ fr target st r s fr' st' s' st hfr hsucc h
   exact violation_of_frameOk hok hrest
 
 theorem execTerminator_goto (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)

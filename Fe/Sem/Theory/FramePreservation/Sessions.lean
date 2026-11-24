@@ -106,7 +106,7 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
   split at h₂
   · exact absurd h₂ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
   obtain ⟨suspended, st₂, s₂, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
-  obtain ⟨hsus, -, -, -, -, -, rfl, rfl⟩ :=
+  obtain ⟨hsus, -, -, -, -, -, -, rfl, rfl⟩ :=
     jump_frameOk prog 1022 fr resume _ r _ suspended _ _ _ hdeep hsucc h₃
   obtain ⟨fr₁, st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₄
   obtain ⟨hdef, rfl, rfl, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₅

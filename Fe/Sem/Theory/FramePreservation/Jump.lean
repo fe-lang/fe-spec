@@ -241,18 +241,18 @@ theorem foldl_define_ok (prog : Program) (st₀ : InterpState) (fuel : Nat) :
     runI (pairs.foldlM (fun fr (param, arg) => fr.define param arg) fr) st r s =
       some (.ok (.ok (fr', st'), s')) →
     FrameOk prog st₀ fuel fr' ∧ fr'.body = fr.body ∧ fr'.sessions = fr.sessions ∧
-      fr'.borrows = fr.borrows ∧ fr'.pending = fr.pending ∧ st' = st ∧ s' = s
+      fr'.borrows = fr.borrows ∧ fr'.pending = fr.pending ∧ fr'.func = fr.func ∧ st' = st ∧ s' = s
   | [], fr, st, r, s, fr', st', s', hok, _, h => by
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
-    exact ⟨hok, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨hok, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
   | (param, arg) :: pairs, fr, st, r, s, fr', st', s', hok, hty, h => by
     rw [List.foldlM_cons] at h
     obtain ⟨fr₁, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
     obtain ⟨hv, rfl, rfl, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₁
     have hok₁ := hok.defined param arg hv (hty _ (List.mem_cons_self ..))
-    obtain ⟨hok', hb, hse, hbo, hpe, rfl, rfl⟩ := foldl_define_ok prog st₀ fuel pairs _ _ _ _ _ _ _
-      hok₁ (fun p hp => hty p (List.mem_cons_of_mem _ hp)) h₂
-    exact ⟨hok', hb, hse, hbo, hpe, rfl, rfl⟩
+    obtain ⟨hok', hb, hse, hbo, hpe, hfu, rfl, rfl⟩ := foldl_define_ok prog st₀ fuel pairs _ _ _ _
+      _ _ _ hok₁ (fun p hp => hty p (List.mem_cons_of_mem _ hp)) h₂
+    exact ⟨hok', hb, hse, hbo, hpe, hfu, rfl, rfl⟩
 
 /-- `jump` keeps a frame without a violation, if the successor's arguments are of their
     parameters' types; the cells and the host are as they were. -/
@@ -262,7 +262,7 @@ theorem jump_frameOk (prog : Program) (fuel : Nat) (fr : Frame) (target : Succes
     (h : runI (jump fr target) st r s = some (.ok (.ok (fr', st'), s'))) :
     FrameOk prog st₀ fuel fr' ∧ fr'.body = fr.body ∧ fr'.sessions = fr.sessions ∧
       fr'.borrows = fr.borrows ∧ fr'.pending = fr.pending ∧ fr'.work = [] ∧
-      st' = st ∧ s' = s := by
+      fr'.func = fr.func ∧ st' = st ∧ s' = s := by
   unfold jump at h
   obtain ⟨block, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   have hblock : fr.body.blocks[target.block]? = some block := by
@@ -311,14 +311,43 @@ theorem jump_frameOk (prog : Program) (fuel : Nat) (fr : Frame) (target : Succes
       (by simpa using hop) info hinfo
     rw [heq]
     exact hok.env _ _ _ hopx hainfo
-  obtain ⟨hok₁, hb₁, hse₁, hbo₁, hpe₁, rfl, rfl⟩ :=
+  obtain ⟨hok₁, hb₁, hse₁, hbo₁, hpe₁, hfu₁, rfl, rfl⟩ :=
     foldl_define_ok prog st₀ fuel _ _ _ _ _ _ _ _ hok htyped h₉
   obtain ⟨flags, rfl, rfl, rfl⟩ := applyFlags_run _ _ _ _ _ _ _ _ h₁₀
   refine ⟨(FrameOk.withFlags (fr := { fr₁ with block := target.block, stmt := 0, work := [] })
     (hok₁.of_le (fr' := { fr₁ with block := target.block, stmt := 0, work := [] }) rfl hok₁.env (fun _ _ h => h) ?_ (by simp) (fun _ h => h)) flags),
-    hb₁, hse₁, hbo₁, hpe₁, rfl, rfl, rfl⟩
+    hb₁, hse₁, hbo₁, hpe₁, rfl, hfu₁, rfl, rfl⟩
   · intro c hc
     simp only [checkedCopies, workCopies, List.foldl_nil, Array.append_empty] at hc
     exact Array.mem_append_left _ hc
+
+/-! ## Frames run their functions' bodies -/
+
+/-- `Frame.ofProgram` reads only a frame's function, body and sessions. -/
+theorem ofProgram_congr (prog : Program) {fr fr' : Frame} (hf : fr'.func = fr.func)
+    (hb : fr'.body = fr.body) (hs : fr'.sessions = fr.sessions) :
+    ∀ n, Frame.ofProgram prog n fr → Frame.ofProgram prog n fr'
+  | 0, h => h
+  | n + 1, h => by
+    unfold Frame.ofProgram at h ⊢
+    rw [hf, hb, hs]
+    exact h
+
+theorem ofProgram_succ (prog : Program) : ∀ (n : Nat) (fr : Frame),
+    Frame.ofProgram prog n fr → Frame.ofProgram prog (n + 1) fr
+  | 0, _, h => h.elim
+  | n + 1, fr, h => by
+    unfold Frame.ofProgram at h ⊢
+    exact ⟨h.1, fun e he => ofProgram_succ prog n _ (h.2 e he)⟩
+
+/-- A jump keeps a frame running its function's body. -/
+theorem jump_ofProgram (prog : Program) (fr : Frame) (target : Successor) (st : InterpState)
+    (r : ρ) (s : σ) (fr' : Frame) (st' : InterpState) (s' : σ) (n : Nat)
+    (fuel : Nat) (hsucc : SuccessorTyped fr.body target) (hok : FrameOk prog st fuel fr)
+    (h : runI (jump fr target) st r s = some (.ok (.ok (fr', st'), s')))
+    (hp : Frame.ofProgram prog n fr) : Frame.ofProgram prog n fr' := by
+  obtain ⟨-, hb, hse, -, -, -, hfu, -, -⟩ := jump_frameOk prog fuel fr target st r s fr' st' s' st hok
+    hsucc h
+  exact ofProgram_congr prog hfu hb hse n hp
 
 end Fe.Sem.Frames
