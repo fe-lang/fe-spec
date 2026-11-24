@@ -453,6 +453,13 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 
 ## Proofs
 
+**What the capstone holds for.**  fe-spec branch `proofs` at the commit that carries this text
+(the merge of `main` `3451bc9` and of `proofs-entries` `dd7a593`); proofs repository branch
+`spec-capstone` at `d6c0f51` (`~/code/fe-equivm-proofs-capstone`, fe-spec as the path
+dependency `../fe-spec-proofs`); the fixtures serialized by Fe `ir-export` `6d058b7d6f`
+(`fixtures/fe.rev`); the bytecode compiled by Fe `fae8daa033` with Sonatina `1f042432`
+(`FeScalarStore.build.json`, `fe.pin`).
+
 ### Programs as constants
 
 `fe_program scalarStore from "fixtures/scalar_store.json"` (in `FeSpecProofs/Programs/*.lean`) parses
@@ -521,10 +528,11 @@ Costs (this machine, Lean 4.35.0, `lake env lean` of one module): loading a fixt
 `.olean` 8.6–17 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `FeSpecProofs/Ints/Narrow`
 (5 branches × 13 statements) 9 s; `FeSpecProofs/Enums` (two arms, 7 branches) 28 s; `FeSpecProofs/Loops`
 (both loops, their arms) 48 s; `FeSpecProofs/ScalarStore` (dispatcher, the `get` entry's ~300 steps)
-100 s.  After merging `main` (`f61c6d0`;
-`lake build` of one module, its imports built, machine shared): `FeSpecProofs/Loops` 250 s,
-`FeSpecProofs/ScalarStore` (dispatcher, both entries, `set_then_get`) 190 s,
-`FeSpecProofs/ScalarStoreInit` 135 s; the whole library and proofs from scratch 6.5 min.
+100 s.  On `main` `3451bc9` (`lake build`, its imports built, on a machine shared with other
+builds, so these are upper bounds): `FeSpecProofs/Loops` 250 s, `FeSpecProofs/ScalarStore`
+(dispatcher, both entries, `set_then_get`) 190–210 s, `FeSpecProofs/ERC20Entries` 146 s,
+`FeSpecProofs/ERC20Bodies` 250 s; `FeSpecProofs/ScalarStoreInit` took 135 s on the `main` before
+`f61c6d0` (not re-timed).
 Writing a proof is mostly finding, at each stop, the fact or lemma the next step needs;
 an exploration of the `get` entry took 3–8 minutes per iteration.
 
@@ -582,7 +590,7 @@ condition `scalarTy?`/`intTy?` decided by `simp`).  `intrinsic` is still unfolde
 
 The capstone, in the proofs repository (branch `spec-capstone`, worktree
 `~/code/fe-equivm-proofs-capstone`, whose fe-spec path dependency is this branch,
-`../fe-spec-proofs`, at the merge of `main` `f61c6d0`):
+`../fe-spec-proofs`):
 
 ```
 -- FeProofs/ScalarStore/SpecCorrect.lean
@@ -672,7 +680,9 @@ lowering of it.
 * `ints` `Signed`/`Mixed` (signed bit-level operations: the shallow side needs lemmas relating
   `IntTy.wrap`/`shl` to readable formulas), `enums` `Half`, and anything with storage entries or
   drops.
-* ERC20 (helper agent, branch `proofs-entries`).
+* ERC20 beyond what `FeSpecProofs/ERC20*.lean` prove (the helper's `proofs-entries`, merged):
+  the `totalSupply()` entry, the dispatcher, and the bodies of `totalSupply`, `balanceOf` and
+  `allowance`; the other entries are not proved.
 
 ## Frontend obligations
 
