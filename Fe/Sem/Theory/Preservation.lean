@@ -19,9 +19,9 @@ def runI {α : Type} (x : InterpM ρ σ α) (st : InterpState) (r : ρ) (s : σ)
   (((x.run st).run.run r).run s).run
 
 /-- Every value the frame defines is of its type. -/
-def EnvTyped (prog : Program) (cells : Array (Option Value)) (fr : Frame) : Prop :=
+def EnvTyped (prog : Program) (tys : Array TypeId) (fr : Frame) : Prop :=
   ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → fr.body.values[i]? = some info →
-    hasType prog cells (typeFuel prog cells) info.ty x = true
+    hasType prog tys (typeFuel prog) info.ty x = true
 
 theorem value_run (fr : Frame) (i : ValueId) (st : InterpState) (r : ρ) (s : σ) (x : Value)
     (st' : InterpState) (s' : σ)
@@ -68,9 +68,9 @@ theorem evalExpr_forward (prog : Program) (host : Host ρ σ) (fr : Frame) (src 
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.forward src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTyped prog st.cells fr)
+    (henv : EnvTyped prog st.tys fr)
     (hrun : runI (evalExpr prog host fr (.forward src)) st r s = some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, bind, Except.bind, pure,
     Except.pure] at hty
   -- The source is of the result's type.
