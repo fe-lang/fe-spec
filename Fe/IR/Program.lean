@@ -77,6 +77,10 @@ inductive FuncKind where
 
 structure Func where
   name : String
+  /-- `semantic_may_return`: whether a call can return.  `false` when every path through the
+      body ends in a call that cannot, or the callee is a halting intrinsic.  `Program.check`
+      checks it of bodies. -/
+  mayReturn : Bool
   kind : FuncKind
   deriving Repr, BEq, Inhabited
 

@@ -1,4 +1,4 @@
-import Fe.IR.Program
+import Fe.IR.Verify
 
 /-!
 # A well-formedness checker
@@ -17,18 +17,19 @@ import Fe.IR.Program
 * the entry plan's functions are bodies of the kind its semantics assume (`init`, recv arms),
   and the fields of arms' messages and of `init`'s arguments exist.
 
-The typing of expressions, places and statements (`verify.rs`'s rules) and the order of
-definitions and uses along the control flow are not checked here yet, nor that every `Drop`
-has drop elaboration: the compiler gives none for a drop it finds unreachable, such as one after
-a call that never returns, and the interpreter reports one it reaches without it.
+* every use of a value is defined on every path to it (`checkDefinedBeforeUse`).
+
+* every `Drop` that can run has drop elaboration, and a body that cannot return reaches no
+  `Return` (`checkExecutable`).
+
+* the typing rules of `verify.rs` (`BodyCtx.typing`, `Fe/IR/Verify.lean`), and what the
+  interpreter relies on beyond them (`checkTypeTable`, `BodyCtx.checkWellFormed`): integer
+  widths, no type containing itself, constants of their types, drop elaborations in range,
+  matches covering their enum, `Yield` only in projections, entry parameters as inputs, the
+  arities of entry locations and codecs, and the entry plan's fields and effects.
 -/
 
 namespace Fe.IR
-
-abbrev CheckM := Except String
-
-def checkThat (ok : Bool) (what : Unit → String) : CheckM Unit :=
-  if ok then pure () else throw (what ())
 
 section
 
@@ -53,13 +54,6 @@ def checkTypeInfo (index : Nat) (info : TypeInfo) : CheckM Unit := do
   if let some f := info.dropImpl then checkFunc prog w f
 
 end
-
-/-- The arguments a call of function `f` passes. -/
-def Program.arity (prog : Program) (f : FuncId) : Option Nat :=
-  match prog.funcs[f]? with
-  | some { kind := .body _ _ _ _ body, .. } => some body.paramCount
-  | some { kind := .intrinsic _ params _ _, .. } => some params.size
-  | none => none
 
 def checkBody (prog : Program) (name : String) (body : Body) : CheckM Unit := do
   let value := fun (v : ValueId) =>
@@ -173,6 +167,148 @@ def checkBody (prog : Program) (name : String) (body : Body) : CheckM Unit := do
     if let some c := e.codec then
       checkFunc prog name c.get; checkFunc prog name c.set
 
+/-- The values an operation of a block uses: its expression's or statement's operands, place
+    bases (a temporary's value and a capability representation's carrier among them,
+    `NormalizedBody::place_values`) and path indices. -/
+def statementUses (roots : Array RootInfo) (s : Statement) : List ValueId :=
+  let index : Index → List ValueId
+    | .const _ => []
+    | .value v => [v]
+  let step : Step → List ValueId
+    | .index i => index i
+    | .entry k => [k]
+    | _ => []
+  let place := fun (p : Place) =>
+    (match p.base with
+      | .root r => match roots[r]?.map (·.kind) with
+        | some (RootKind.temporary v) | some (RootKind.capabilityRepresentation v) => [v]
+        | _ => []
+      | .capabilityTarget c => [c]
+      | .deref ptr => [ptr]) ++ p.path.toList.flatMap step
+  match s.kind with
+  | .define _ expr =>
+    match expr with
+    | .forward o | .unary _ o | .pointerCast o _ | .scalarCast o _
+    | .arrayRepeat _ o | .getEnumTag o | .isEnumVariant o _ | .structuralRepack o _ => [o.value]
+    | .projectValue o path => o.value :: path.toList.flatMap step
+    | .binary _ l r => [l.value, r.value]
+    | .load p _ | .borrow p _ _ | .makeView p _ => place p
+    | .aggregateMake _ fs | .enumMake _ _ fs => fs.toList.map (·.value)
+    | .call _ _ args effects =>
+      args.toList.map (·.value) ++ effects.toList.flatMap (place ·.place)
+    | _ => []
+  | .store d v => v.value :: place d
+  | .end a => [a]
+  | .checkIndex i _ => index i
+  | .drop (.value v) => [v]
+  | .drop (.place p) => place p
+
+def terminatorUses : Terminator → List ValueId
+  | .goto t => t.args.toList.map (·.value)
+  | .branch c t e => c.value :: (t.args ++ e.args).toList.map (·.value)
+  | .matchEnum v _ cases d =>
+    v.value :: (cases.toList.flatMap (·.target.args.toList) ++
+      (d.map (·.args.toList)).getD []).map (·.value)
+  | .return (some v) => [v.value]
+  | .yield v r => v.value :: r.args.toList.map (·.value)
+  | _ => []
+
+def successors : Terminator → List BlockId
+  | .goto t => [t.block]
+  | .branch _ t e => [t.block, e.block]
+  | .matchEnum _ _ cases d => cases.toList.map (·.target.block) ++ (d.map (·.block)).toList
+  | .yield _ r => [r.block]
+  | _ => []
+
+/-- Every use of a value is defined on every path to it: a forward dataflow of the values
+    defined at each block's start (entry parameters at the entry block; the intersection over
+    predecessors elsewhere, a block's parameters added), iterated to its fixed point.  Uses that
+    reach no block are not checked.  It is what the no-`malformed` theorem needs of
+    `Frame.value`: a value read is defined in the frame's environment. -/
+def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
+  let n := body.values.size
+  let entryDefs := (List.range n).filter fun v =>
+    match body.values[v]? with
+    | some { definition := .entryParam _, .. } => true
+    | _ => false
+  -- `enter` binds no parameters of the entry block, so it takes none (`verify.rs` would allow
+  -- them; the normalizer makes none).
+  checkThat (body.blocks[body.entry]?.all (·.params.isEmpty)) fun _ =>
+    s!"{name}: the entry block takes parameters"
+  -- `ins[b]`: the values defined on every path to `b`'s start (none for an unreached block).
+  let mut ins : Array (Option (List ValueId)) := Array.replicate body.blocks.size none
+  ins := ins.set! body.entry (some entryDefs)
+  let mut changed := true
+  let mut rounds := 0
+  while changed && rounds < body.blocks.size + 2 do
+    changed := false
+    rounds := rounds + 1
+    for (b, i) in body.blocks.zipIdx do
+      let some start := ins[i]! | continue
+      let defined := start ++ b.params.toList ++ b.statements.toList.filterMap fun s =>
+        match s.kind with
+        | .define r _ => some r
+        | _ => none
+      for succ in successors b.terminator do
+        let params := (body.blocks[succ]?.map (·.params.toList)).getD []
+        let incoming := defined ++ params
+        let next := match ins[succ]? with
+          | some (some old) => old.filter (incoming.contains ·)
+          | _ => incoming.eraseDups
+        if ins[succ]? != some (some next) then
+          ins := ins.set! succ (some next)
+          changed := true
+  for (b, i) in body.blocks.zipIdx do
+    let some start := ins[i]! | continue
+    let mut defined := start ++ b.params.toList
+    for s in b.statements do
+      for v in statementUses body.roots s do
+        checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
+      if let .define r _ := s.kind then defined := r :: defined
+    for v in terminatorUses b.terminator do
+      checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
+
+/-- The statement at which block `b` calls a callee that cannot return (`divergence` of the
+    access analysis, `check.rs`): its later statements and terminator never run. -/
+def divergence (prog : Program) (b : Block) : Option Nat :=
+  b.statements.findIdx? fun s => match s.kind with
+    | .define _ (.call _ callee _ _) => prog.funcs[callee]?.map (·.mayReturn) == some false
+    | _ => false
+
+/-- The blocks that can run: those reached from the entry along successors of blocks that do not
+    diverge (`executable_flow`, `control.rs`). -/
+def reachedBlocks (prog : Program) (body : Body) : Array Bool := Id.run do
+  let mut reached := (Array.replicate body.blocks.size false).set! body.entry true
+  let mut stack := [body.entry]
+  for _ in [0:body.blocks.size] do
+    let mut next := []
+    for b in stack do
+      let some block := body.blocks[b]? | continue
+      if (divergence prog block).isSome then continue
+      for succ in successors block.terminator do
+        if !reached[succ]! then
+          reached := reached.set! succ true
+          next := succ :: next
+    stack := next
+  reached
+
+/-- What the drop elaboration and `mayReturn` promise of the blocks that can run.  The
+    elaboration (`drop_elaboration`, `check.rs`) covers the statements of reached blocks up to a
+    diverging call, so every `Drop` among them has its parts; a body whose `mayReturn` is false
+    reaches no `Return` or `Yield` (`semantic_may_return`, `control.rs`).  `mayReturn` of an
+    intrinsic is taken as given. -/
+def checkExecutable (prog : Program) (f : Func) (body : Body) : CheckM Unit := do
+  let reached := reachedBlocks prog body
+  for (b, i) in body.blocks.zipIdx do
+    unless reached[i]! do continue
+    let cut := divergence prog b
+    for (s, j) in b.statements.zipIdx do
+      if cut.all (j ≤ ·) && s.kind matches .drop _ then
+        checkThat (body.drops.any (·.drops.any (·.statement == s.id))) fun _ =>
+          s!"{f.name}: the drop at statement {s.id} of block {i} has no drop elaboration"
+    if cut.isNone && !f.mayReturn && b.terminator matches .return _ | .yield .. then
+      throw s!"{f.name}: block {i} returns from a body that cannot return"
+
 /-- Whether function `f` is a body of owner `owner`. -/
 def Program.isBody (prog : Program) (f : FuncId) (owner : Owner) : Bool :=
   match prog.funcs[f]? with
@@ -183,6 +319,7 @@ def Program.isBody (prog : Program) (f : FuncId) (owner : Owner) : Bool :=
 def Program.check (prog : Program) : CheckM Unit := do
   for (info, i) in prog.types.zipIdx do
     checkTypeInfo prog i info
+  checkTypeTable prog
   for f in prog.funcs do
     match f.kind with
     | .intrinsic _ params result tyArgs => do
@@ -191,12 +328,32 @@ def Program.check (prog : Program) : CheckM Unit := do
     | .body _ _ _ result body => do
       checkTy prog f.name result
       checkBody prog f.name body
+      checkDefinedBeforeUse f.name body
+      checkExecutable prog f body
+      (BodyCtx.mk prog f.name f body).typing
+      (BodyCtx.mk prog f.name f body).checkWellFormed
   let c := prog.contract
   c.fields.forM fun field => checkTy prog s!"field {field.name}" field.ty
   checkThat (prog.isBody c.init.func .init) fun _ => "the entry plan's init is no init body"
   checkTy prog "init" c.init.argsTy
+  -- The decoded arguments' fields an entry passes exist (`armEntry`, `initEntry`), as do the
+  -- contract fields of its effects, which come from contract fields or the root provider.
+  let fieldCount := fun (ty : TypeId) => (productFields prog ty).map (·.size)
+  let entryEffects := fun (w : String) (effects : Array EntryEffect) => effects.forM fun e => do
+    checkTy prog w e.ty
+    match e.source with
+    | .contractField f => checkThat (f < c.fields.size) fun _ => s!"{w}: no contract field {f}"
+    | .rootProvider => pure ()
+    | .usesParam _ => throw s!"{w}: an entry effect from a uses parameter"
+  checkThat (prog.arity c.init.func == some c.init.argFields.size) fun _ =>
+    s!"init takes other than {c.init.argFields.size} arguments"
+  checkThat (c.init.argFields.all fun f => (fieldCount c.init.argsTy).any (f < ·)) fun _ =>
+    "init: an argument field its arguments' type lacks"
+  entryEffects "init" c.init.effects
   if let some d := c.init.decode then
     checkFunc prog "init" d.decoderNew; checkFunc prog "init" d.decodePayload
+    checkTy prog "init" d.spanTy
+  if let some ty := c.runtime.rootProvider then checkTy prog "runtime" ty
   for arm in c.runtime.arms do
     checkThat (prog.isBody arm.func .recv) fun _ => s!"{arm.name} is no recv arm body"
     checkTy prog arm.name arm.argsTy
@@ -205,5 +362,9 @@ def Program.check (prog : Program) : CheckM Unit := do
     if let some n := prog.arity arm.func then
       checkThat (n == arm.argFields.size) fun _ =>
         s!"{arm.name} takes {n} arguments, its message gives {arm.argFields.size}"
+    checkThat (arm.argFields.all fun f => (fieldCount arm.argsTy).any (f < ·)) fun _ =>
+      s!"{arm.name}: an argument field its message lacks"
+    if let some ty := arm.retTy then checkTy prog arm.name ty
+    entryEffects arm.name arm.effects
 
 end Fe.IR

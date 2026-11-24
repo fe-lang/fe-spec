@@ -90,7 +90,7 @@ def pinnedSpace (prog : Program) (ty : TypeId) (space : AddressSpace) : AddressS
 def wordMod : Nat := 2 ^ 256
 
 /-- The big-endian number the bytes are. -/
-def bytesNat (bytes : ByteArray) : Nat := bytes.foldl (fun acc b => acc * 256 + b.toNat) 0
+def bytesNat (bytes : ByteArray) : Nat := bytes.data.foldl (fun acc b => acc * 256 + b.toNat) 0
 
 /-- The low `len` bytes of `n`, big-endian. -/
 def natBytes (n len : Nat) : ByteArray :=
@@ -150,6 +150,62 @@ def packedScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (
       | none => unsupported s!"packed field of {info.name}"
     | _, _ => unsupported s!"packed field of {info.name}"
 
+/-- The slots a value of `ty` spans in storage. -/
+def slotSpan (prog : Program) (what : String) (ty : TypeId) : InterpM ρ σ Nat := do
+  pure (← expectSome what (← typeInfo prog ty).storage).slots
+
+/-- The fields `tys` of a variant, each loaded by `load` at its slot offset from `at_` and the
+    next after the slots it spans. -/
+def loadVariantFields (prog : Program) (what : String) (load : Nat → TypeId → InterpM ρ σ Value) :
+    Nat → List TypeId → InterpM ρ σ (List Value)
+  | _, [] => pure []
+  | at_, ty :: tys => do
+    let x ← load at_ ty
+    let span ← slotSpan prog what ty
+    pure (x :: (← loadVariantFields prog what load (at_ + span) tys))
+
+/-- Store the fields `xs` of a variant, each by `store` at its slot offset from `at_` and the
+    next after the slots it spans. -/
+def storeVariantFields (prog : Program) (what : String) (store : Nat → TypeId → Value → InterpM ρ σ Unit) :
+    Nat → List (TypeId × Value) → InterpM ρ σ Unit
+  | _, [] => pure ()
+  | at_, (ty, x) :: rest => do
+    store at_ ty x
+    let span ← slotSpan prog what ty
+    storeVariantFields prog what store (at_ + span) rest
+
+/-- The coalesced word of a slot's lane fields, if one is pending, written to its slot. -/
+def flushLanes (write : Nat → Nat → InterpM ρ σ Unit) (slot : Nat) : Option Nat → InterpM ρ σ Unit
+  | some w => write slot w
+  | none => pure ()
+
+/-- Store the fields of a product: a field with no lane by `store` (if it spans any slot); the
+    lane fields of a slot as one word, coalesced in `pending` (the word of the lane fields seen so
+    far of slot `pendingSlot`) and written by `write` when a field of another slot or with no
+    lane comes, or at the end. -/
+def storeProductFields (prog : Program) (what : String) (write : Nat → Nat → InterpM ρ σ Unit)
+    (store : TypeId → Placement → Value → InterpM ρ σ Unit)
+    (pack : TypeId → Lane → Value → InterpM ρ σ Nat) :
+    Nat → Option Nat → List ((TypeId × Placement) × Value) → InterpM ρ σ Unit
+  | pendingSlot, pending, [] => flushLanes write pendingSlot pending
+  | pendingSlot, pending, ((ty, p), x) :: rest =>
+    match placementLane p with
+    | none => do
+      let span ← slotSpan prog what ty
+      if span > 0 then
+        flushLanes write pendingSlot pending
+        store ty p x
+        storeProductFields prog what write store pack pendingSlot none rest
+      else storeProductFields prog what write store pack pendingSlot pending rest
+    | some l => do
+      let (pendingSlot, pending) ← if p.slot != pendingSlot then do
+          flushLanes write pendingSlot pending
+          pure (p.slot, none)
+        else pure (pendingSlot, pending)
+      let bits ← pack ty l x
+      storeProductFields prog what write store pack pendingSlot
+        (some (pending.getD 0 + bits * 2 ^ (8 * l.offset))) rest
+
 /-- The value of type `ty` at slot `slot` of `space`, in `lane` if it has one. -/
 def loadState (prog : Program) (host : Host ρ σ) :
     Nat → AddressSpace → Nat → Option Lane → TypeId → InterpM ρ σ Value
@@ -176,22 +232,18 @@ def loadState (prog : Program) (host : Host ρ σ) :
       let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
         ((← typeInfo prog elem).storage)
       let elemSpace := pinnedSpace prog elem space
-      let mut elems := #[]
-      for i in List.range len do
-        elems := elems.push (← loadState prog host fuel elemSpace (slotAt (i * stride)) none elem)
-      pure (.agg elems)
+      let elems ← (List.range len).mapM fun i =>
+        loadState prog host fuel elemSpace (slotAt (i * stride)) none elem
+      pure (.agg elems.toArray)
     | .enum variants => do
       let w ← stateRead host space slot
       let tag := w % 2 ^ enumTagBits variants.size
       if h : tag < variants.size then
-        let mut at_ := 1
-        let mut fields := #[]
-        for fieldTy in variants[tag].fields do
-          let fieldSpace := pinnedSpace prog fieldTy space
-          fields := fields.push (← loadState prog host fuel fieldSpace (slotAt at_) none fieldTy)
-          at_ := at_ + (← expectSome s!"storage layout of field of {info.name}"
-            ((← typeInfo prog fieldTy).storage)).slots
-        pure (.variant tag fields)
+        let fields ← loadVariantFields prog s!"storage layout of field of {info.name}"
+          (fun at_ fieldTy =>
+            loadState prog host fuel (pinnedSpace prog fieldTy space) (slotAt at_) none fieldTy)
+          1 variants[tag].fields.toList
+        pure (.variant tag fields.toArray)
       else liftHost (Fe.M.panic 0x21)
     | .tuple _ | .closure _ | .struct _ =>
       match newtype? info with
@@ -202,12 +254,10 @@ def loadState (prog : Program) (host : Host ρ σ) :
         let tys ← expectSome "fields" (fieldTys info)
         let placements ← expectSome s!"storage placements of {info.name}"
           (info.storage.bind (·.fields))
-        let mut fields := #[]
-        for (fieldTy, p) in (← zipExact info.name tys placements) do
-          let fieldSpace := pinnedSpace prog fieldTy space
-          fields := fields.push
-            (← loadState prog host fuel fieldSpace (slotAt p.slot) (placementLane p) fieldTy)
-        pure (.agg fields)
+        let fields ← (← zipExact info.name tys placements).toList.mapM fun (fieldTy, p) =>
+          loadState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot)
+            (placementLane p) fieldTy
+        pure (.agg fields.toArray)
     | _ => unsupported s!"{info.name} in contract state"
 
 /-- Store `v` of type `ty` at slot `slot` of `space`, in `lane` if it has one. -/
@@ -239,20 +289,18 @@ def storeState (prog : Program) (host : Host ρ σ) :
       let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
         ((← typeInfo prog elem).storage)
       let elemSpace := pinnedSpace prog elem space
-      for (x, i) in elems.zipIdx do
+      elems.toList.zipIdx.forM fun (x, i) =>
         storeState prog host fuel elemSpace (slotAt (i * stride)) none elem x
     | .enum variants, .variant tag fields => do
       let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
       stateWrite host space slot tag
-      let mut at_ := 1
-      for (fieldTy, x) in (← zipExact info.name variant.fields fields) do
-        let fieldSpace := pinnedSpace prog fieldTy space
-        storeState prog host fuel fieldSpace (slotAt at_) none fieldTy x
-        at_ := at_ + (← expectSome s!"storage layout of field of {info.name}"
-          ((← typeInfo prog fieldTy).storage)).slots
+      storeVariantFields prog s!"storage layout of field of {info.name}"
+        (fun at_ fieldTy x =>
+          storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt at_) none fieldTy x)
+        1 (← zipExact info.name variant.fields fields).toList
     | .tuple _, .agg xs | .closure _, .agg xs | .struct _, .agg xs =>
-      match newtype? info, xs with
-      | some (width, field), #[x] =>
+      match newtype? info, xs.toList with
+      | some (width, field), [x] =>
         let own : Lane := ⟨0, width, false, false⟩
         storeState prog host fuel space slot (some (lane.getD own)) field x
       | _, _ => do
@@ -260,32 +308,14 @@ def storeState (prog : Program) (host : Host ρ σ) :
         let placements ← expectSome s!"storage placements of {info.name}"
           (info.storage.bind (·.fields))
         -- The lane fields of one slot are written as one word, which replaces the slot.
-        let mut pending : Array (Nat × Nat) := #[]
-        let mut pendingSlot := 0
-        for ((fieldTy, p), x) in (← zipExact info.name (← zipExact info.name tys placements) xs) do
-          match placementLane p with
-          | none =>
-            let span := (← expectSome s!"storage layout of a field of {info.name}"
-              (← typeInfo prog fieldTy).storage).slots
-            if span > 0 then
-              if !pending.isEmpty then
-                stateWrite host space (slotAt pendingSlot)
-                  (pending.foldl (fun w (off, bits) => w + bits * 2 ^ (8 * off)) 0)
-                pending := #[]
-              storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot) none
-                fieldTy x
-          | some l =>
-            if p.slot != pendingSlot then
-              if !pending.isEmpty then
-                stateWrite host space (slotAt pendingSlot)
-                  (pending.foldl (fun w (off, bits) => w + bits * 2 ^ (8 * off)) 0)
-                pending := #[]
-              pendingSlot := p.slot
+        storeProductFields prog s!"storage layout of a field of {info.name}"
+          (fun n w => stateWrite host space (slotAt n) w)
+          (fun fieldTy p x =>
+            storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot) none fieldTy x)
+          (fun fieldTy l x => do
             let (t, n) ← packedScalar prog fuel fieldTy x
-            pending := pending.push (l.offset, ← liftOp (l.pack t n))
-        if !pending.isEmpty then
-          stateWrite host space (slotAt pendingSlot)
-            (pending.foldl (fun w (off, bits) => w + bits * 2 ^ (8 * off)) 0)
+            liftOp (l.pack t n))
+          0 none (← zipExact info.name (← zipExact info.name tys placements) xs).toList
     | _, _ => unsupported s!"store of {repr v} as {info.name} in contract state"
 
 def memLayout (info : TypeInfo) : InterpM ρ σ MemLayout :=
@@ -308,19 +338,17 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
     | .item => pure .item
     | .array elem len => do
       let stride := (← memLayout (← typeInfo prog elem)).size
-      let mut elems := #[]
-      for i in List.range len do
-        elems := elems.push (← loadBytes prog host fuel space (at_ (i * stride)) elem)
-      pure (.agg elems)
+      let elems ← (List.range len).mapM fun i =>
+        loadBytes prog host fuel space (at_ (i * stride)) elem
+      pure (.agg elems.toArray)
     | .tuple _ | .closure _ | .struct _ => do
       let tys ← expectSome "fields" (fieldTys info)
       let offsets ← match layout.offsets with
         | some (.product (some offsets)) => pure offsets
         | _ => unsupported s!"memory offsets of {info.name}"
-      let mut fields := #[]
-      for (fieldTy, off) in (← zipExact info.name tys offsets) do
-        fields := fields.push (← loadBytes prog host fuel space (at_ off) fieldTy)
-      pure (.agg fields)
+      let fields ← (← zipExact info.name tys offsets).toList.mapM fun (fieldTy, off) =>
+        loadBytes prog host fuel space (at_ off) fieldTy
+      pure (.agg fields.toArray)
     | .enum variants => do
       let (tagBytes, payload, offsets) ← match layout.offsets with
         | some (.enum tagBytes payload (some offsets)) => pure (tagBytes, payload, offsets)
@@ -328,10 +356,9 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
       let tag := bytesNat (← bytesRead host space addr tagBytes)
       if h : tag < variants.size then
         let variantOffsets ← expectSome "variant offsets" offsets[tag]?
-        let mut fields := #[]
-        for (fieldTy, off) in (← zipExact info.name variants[tag].fields variantOffsets) do
-          fields := fields.push (← loadBytes prog host fuel space (at_ (payload + off)) fieldTy)
-        pure (.variant tag fields)
+        let fields ← (← zipExact info.name variants[tag].fields variantOffsets).toList.mapM
+          fun (fieldTy, off) => loadBytes prog host fuel space (at_ (payload + off)) fieldTy
+        pure (.variant tag fields.toArray)
       else liftHost (Fe.M.panic 0x21)
     | _ => unsupported s!"{info.name} in {repr space}"
 
@@ -352,15 +379,14 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
     | .item, _ => pure ()
     | .array elem _, .agg elems => do
       let stride := (← memLayout (← typeInfo prog elem)).size
-      for (x, i) in elems.zipIdx do
-        storeBytes prog host fuel (at_ (i * stride)) elem x
+      elems.toList.zipIdx.forM fun (x, i) => storeBytes prog host fuel (at_ (i * stride)) elem x
     | .tuple _, .agg xs | .closure _, .agg xs | .struct _, .agg xs => do
       let tys ← expectSome "fields" (fieldTys info)
       let offsets ← match layout.offsets with
         | some (.product (some offsets)) => pure offsets
         | _ => unsupported s!"memory offsets of {info.name}"
-      for ((fieldTy, off), x) in (← zipExact info.name (← zipExact info.name tys offsets) xs) do
-        storeBytes prog host fuel (at_ off) fieldTy x
+      (← zipExact info.name (← zipExact info.name tys offsets) xs).toList.forM
+        fun ((fieldTy, off), x) => storeBytes prog host fuel (at_ off) fieldTy x
     | .enum variants, .variant tag fields => do
       let (tagBytes, payload, offsets) ← match layout.offsets with
         | some (.enum tagBytes payload (some offsets)) => pure (tagBytes, payload, offsets)
@@ -368,9 +394,8 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
       let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
       let variantOffsets ← expectSome "variant offsets" offsets[tag]?
       liftHost (host.memWrite addr (natBytes tag tagBytes))
-      for ((fieldTy, off), x) in
-          (← zipExact info.name (← zipExact info.name variant.fields variantOffsets) fields) do
-        storeBytes prog host fuel (at_ (payload + off)) fieldTy x
+      (← zipExact info.name (← zipExact info.name variant.fields variantOffsets) fields).toList.forM
+        fun ((fieldTy, off), x) => storeBytes prog host fuel (at_ (payload + off)) fieldTy x
     | _, _ => unsupported s!"store of {repr v} as {info.name} in memory"
 
 /-- The value of type `ty` that `r` reaches. -/
@@ -394,5 +419,28 @@ def storeRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) (v : V
     | .memory => storeBytes prog host (prog.types.size + 1) addr ty v
     | _ => malformed s!"store into {repr space}"
   | .entryLane .. => unsupported "a write of a packed element outside a statement"
+
+/-- The variant an enum value is. -/
+def Value.tag : Value → InterpM ρ σ Nat
+  | .variant tag _ => pure tag
+  | v => malformed s!"tag of no enum value: {repr v}"
+
+/-- The variant of the enum value of type `ty` that `r` reaches, read without its payload: the
+    tag's word or bytes, which a valid value has below the number of variants (else
+    `Panic(0x21)`), as `load_enum_from_ptr` with `EnumLoad::Tag` reads. -/
+def loadEnumTag (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) : InterpM ρ σ Nat := do
+  let info ← typeInfo prog ty
+  let .enum variants := info.kind | malformed s!"tag of {info.name}, which is no enum"
+  let tag ← match r with
+    | .cell id path => return ← (← readCell id path).tag
+    | .host space addr _ =>
+      match space with
+      | .storage | .transient => pure ((← stateRead host space addr) % 2 ^ enumTagBits variants.size)
+      | _ => do
+        let some (.enum tagBytes _ _) := (← memLayout info).offsets
+          | unsupported s!"memory offsets of {info.name}"
+        pure (bytesNat (← bytesRead host space addr tagBytes))
+    | .entryLane .. => unsupported "a read of a packed element outside a statement"
+  if tag < variants.size then pure tag else liftHost (Fe.M.panic 0x21)
 
 end Fe.Sem

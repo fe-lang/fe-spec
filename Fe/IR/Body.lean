@@ -353,7 +353,15 @@ structure EntryLocate where
   codec : Option Codec
   deriving Repr, BEq, Inhabited
 
-/-- `NormalizedBody`, with its inputs and the drop and entry facts it needs. -/
+/-- An effect a caller must give (`EffectRequirement` of `call_effect_requirements`): its
+    binding, and whether it is `mut`. -/
+structure EffectRequirement where
+  binding : Nat
+  «mutable» : Bool
+  deriving Repr, BEq, Inhabited
+
+/-- `NormalizedBody`, with its inputs, the effects a caller gives, and the drop and entry facts
+    it needs. -/
 structure Body where
   /-- The number of arguments a caller passes: a recv arm one for each of its bindings. -/
   paramCount : Nat
@@ -365,6 +373,7 @@ structure Body where
   unsafeSplits : Array (Array ValueId)
   drops : Option Drops
   entries : Array EntryLocate
+  requirements : Array EffectRequirement
   deriving Repr, BEq, Inhabited
 
 end Fe.IR

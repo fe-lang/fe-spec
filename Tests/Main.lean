@@ -223,6 +223,32 @@ def codecProgram : Program := {
 def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
   exec m {} world
 
+/-- A callee with a parameter it does not bind (`_`) has no input for it; a call still passes an
+    argument for it, of a type the IR does not give (review 4, 2.2). -/
+def unusedParamTests : TestM Unit := do
+  let body : Body := { (default : Body) with
+    paramCount := 2
+    inputs := #[⟨.param 1 .memory false, .value 0⟩]
+    values := #[{ (default : ValueInfo) with ty := 7 }] }
+  let f : Func := { (default : Func) with kind := .body default false false 7 body }
+  check "unbound parameter has no type" (BodyCtx.paramTys f == #[none, some 7]) (repr (BodyCtx.paramTys f) |>.pretty)
+
+/-- A second effect argument at the place of a copy made for an earlier one is passed as the
+    earlier one was: into the copy, at the part of the packed element the place reaches (MIR's
+    `held` keeps the whole place). -/
+def heldCopyTests : TestM Unit := do
+  let place : Place := ⟨.root 0, #[.field 0], 0⟩
+  let arg : EffectArg := ⟨1, place, true, none, some .storage⟩
+  let passed : Ref := .cell 7 [.field 0]
+  let copy : LaneCopy := ⟨7, .entryLane .storage 3 0 0 0 1 [], 1⟩
+  let call : CallInProgress := ⟨0, 0, #[], arg, [], #[(0, passed)],
+    #[(place, passed, copy)]⟩
+  match run' (locateEffects codecProgram (default : Frame) call) with
+  | .ok ([.invoke _ _ _ effects _], _) _ =>
+    check "held copy keeps the part" ((repr effects).pretty == (repr #[(0, passed), (1, passed)]).pretty)
+      (repr effects |>.pretty)
+  | o => check "held copy keeps the part" false (describe o)
+
 def codecTests : TestM Unit := do
   let p := codecProgram
   let h := Reference.host
@@ -578,6 +604,7 @@ def miniBody (blocks : Array Block) (values : Nat) (inputs : Array Input)
   unsafeSplits := #[]
   drops := some ⟨#[], #[], #[]⟩
   entries := #[]
+  requirements := #[]
 
 /-- A program of one function whose body is `blocks` over the values `values` (all `u256`). -/
 def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
@@ -585,7 +612,7 @@ def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
   version := 1
   target := ⟨"evm", 256⟩
   types := #[u256Info, stringInfo]
-  funcs := #[⟨"f", .body .func false false 0 (miniBody blocks values inputs roots)⟩]
+  funcs := #[⟨"f", true, .body .func false false 0 (miniBody blocks values inputs roots)⟩]
   contract := default
 
 def fieldProvider : RootInfo where
@@ -621,6 +648,94 @@ def malformedTests : TestM Unit := do
     (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
+  -- Definitions before uses (`checkDefinedBeforeUse`): v0 is a statement's result, v1 the
+  -- entry parameter.
+  let defined := fun (blocks : Array Block) =>
+    let body := miniBody blocks 2 #[] #[]
+    let value := { miniValue with definition := .statement 1 0 }
+    checkDefinedBeforeUse "f" { body with values := body.values.set! 0 value } matches .ok ()
+  let use : Terminator := .return (some ⟨0, .copy⟩)
+  check "a use on every path after its definition is accepted" (defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩,
+      ⟨#[], #[], use⟩]))
+  check "a use with no definition is rejected" (!defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  check "a use before its definition in a block is rejected" (!defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[⟨1, .end 0⟩, constant 0 (.int 0 ⟨1⟩)], ret⟩]))
+  check "a use defined on one path only is rejected" (!defined
+    (#[⟨#[], #[], .branch ⟨1, .copy⟩ ⟨1, #[]⟩ ⟨2, #[]⟩⟩,
+      ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  -- Typing and well-formedness (`Fe/IR/Verify.lean`): each fragment that is `malformed` when
+  -- run above is rejected statically.
+  -- v0 is the first statement's result.
+  let ctx := fun (p : Program) => BodyCtx.mk p "f" p.funcs[0]! (match p.funcs[0]!.kind with
+    | .body _ _ _ _ b => { b with values := b.values.set! 0 { miniValue with definition := .statement 0 0 } }
+    | _ => default)
+  let wellFormed := fun (p : Program) => ((ctx p).typing *> (ctx p).checkWellFormed) matches .ok ()
+  check "a byte constant of odd length is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.bytes 1 "abc")], ret⟩] 1))
+  check "a byte constant that is no hex is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.bytes 1 "zz")], ret⟩] 1))
+  check "a constant out of range is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1))
+  check "a constant in range is accepted" (wellFormed
+    (mini #[⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .return (some ⟨0, .copy⟩)⟩] 1))
+  check "a constant of another type than its value is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.bool 0 true)], ret⟩] 1))
+  check "a store of another type is rejected" (!wellFormed (mini
+    #[⟨#[], #[⟨0, .store ⟨.root 0, #[], 1⟩ ⟨0, .copy⟩⟩], ret⟩] 1
+    (roots := #[⟨.localSlot none, 1, .memory, true⟩])))
+  check "a zero-bit integer type is rejected"
+    (!(checkTypeTable { mini #[] 0 with types := #[{ u256Info with kind := .int 0 false }] } matches .ok ()))
+  check "a type that contains itself is rejected"
+    (!(checkTypeTable { mini #[] 0 with types := #[{ u256Info with kind := .tuple #[0] }] } matches .ok ()))
+  -- Drops that can run, and bodies that cannot return (`checkExecutable`): f1 cannot return.
+  let executable := fun (mayReturn : Bool) (blocks : Array Block) =>
+    let p := mini blocks 2
+    let f := { p.funcs[0]! with mayReturn }
+    let p := { p with funcs := #[f, { f with name := "g", mayReturn := false }] }
+    checkExecutable p f (miniBody blocks 2 #[] #[]) matches .ok ()
+  let stop : Statement := ⟨0, .define 1 (.call "" 1 #[] #[])⟩
+  let drop : Statement := ⟨1, .drop (.value 0)⟩
+  check "a drop after a call that cannot return needs no elaboration" (executable true
+    #[⟨#[], #[stop, drop], ret⟩])
+  check "a drop before a call that cannot return needs elaboration" (!executable true
+    #[⟨#[], #[drop, stop], ret⟩])
+  check "a drop reached only past a call that cannot return needs no elaboration"
+    (executable true #[⟨#[], #[stop], .goto ⟨1, #[]⟩⟩, ⟨#[], #[drop], ret⟩])
+  check "a body that cannot return reaches no return" (!executable false #[⟨#[], #[], ret⟩])
+  check "a body that cannot return may end in a call that cannot" (executable false
+    #[⟨#[], #[stop], ret⟩])
+
+/-! ## Halts given views (code review 3, D5)
+
+`return_data` takes views of its offset and length; given views, it reads the scalars, as every
+other builtin does.  By hand: a slot holding 32, viewed for both, returns memory `[32, 64)`,
+whose first byte the body set to 9. -/
+
+def haltTests : TestM Unit := do
+  let viewTy : TypeInfo := { u256Info with name := "view u256", kind := .capability .view 0 }
+  let slot : Place := ⟨.root 0, #[], 0⟩
+  let statements : Array Statement := #[
+    ⟨0, .define 0 (.const (.value (.int 0 ⟨32⟩)))⟩,
+    ⟨1, .store slot ⟨0, .copy⟩⟩,
+    ⟨2, .define 1 (.makeView slot .read)⟩,
+    ⟨3, .define 3 (.const (.value (.int 0 ⟨9⟩)))⟩,
+    ⟨4, .define 4 (.call "" 2 #[⟨0, .copy⟩, ⟨3, .copy⟩] #[])⟩,
+    ⟨5, .define 2 (.call "" 1 #[⟨1, .copy⟩, ⟨1, .copy⟩] #[])⟩]
+  let body := miniBody #[⟨#[], statements, .return none⟩] 5 #[]
+    #[⟨.localSlot none, 0, .memory, true⟩]
+  let body := { body with values := body.values.set! 1 { miniValue with ty := 2 } }
+  let p : Program := { mini #[] 0 with
+    types := #[u256Info, stringInfo, viewTy]
+    funcs := #[⟨"f", true, .body .func false false 0 body⟩,
+      ⟨"return_data", false, .intrinsic (.builtin .ReturnData) #[2, 2] 0 #[]⟩,
+      ⟨"mstore8", true, .intrinsic (.builtin .Mstore8) #[0, 0] 0 #[]⟩] }
+  let expected : ByteArray := ⟨#[9] ++ Array.replicate 31 0⟩
+  check "return_data given views reads their scalars"
+    (match exec (callFunc p Reference.host 0 #[]) {} {} with
+      | .exit (.stop data _) => data == expected
+      | _ => false)
 
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 
@@ -688,12 +803,143 @@ def review2Tests : TestM Unit := do
   check "pop clears an element" (stopsWith (arm "pop()" []) (word 1001))
     (describe (arm "pop()" []))
 
+/-! ## The third code review's scenarios (`tests/fixtures/ir/review3.fe`)
+
+By hand from the source.  `pds`'s elements lie in slot `0x1002`, `hs`'s in `0x1003`, `small` in
+slot 4 (`a` its low byte); `e`'s tag in slot 0 and its payload in slot 1. -/
+
+def review3Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review3.json"
+  let arm := fun (sig : String) (args : List Nat) (w : Reference.World) =>
+    call p (calldata (sel sig) args) w
+  let slot := fun (o : Outcome Empty) (n : Nat) => (stopWorld o).map (Reference.lookup ·.storage n)
+  let put := fun (old v : Nat) => arm "put(uint256,uint8)" [0, v] { storage := [(0x1002, old)] }
+  -- D1: the element a write replaces is read with the codec's `get` and destroyed.
+  check "a written element is stored" (slot (put 0 1) 0x1002 == some 1) (describe (put 0 1))
+  check "the element a write replaces is destroyed" (reverts (put 1 2) (assertData "one"))
+    (describe (put 1 2))
+  check "a destroyed element that does not revert" (slot (put 3 2) 0x1002 == some 2)
+  -- D2: the callee's halt stores back the caller's copies, the element's first; its `set`
+  -- halts again, and that halt ends the run: `small.a` is not stored back.
+  let both := arm "both(uint8)" [7] {}
+  check "a halt in a store-back of a halt" (stopsWith both (word 32 ++ word 32 ++ word 7)) (describe both)
+  check "the copies after it are not stored back" (slot both 4 == some 0 && slot both 0x1003 == some 0)
+  -- D3: the destruction of the value a write replaces reads its tag alone.
+  let replace := fun (tag payload : Nat) => arm "replace()" [] { storage := [(0, tag), (1, payload)] }
+  check "a destroyed variant without drop glue is not read" (stopsWith (replace 1 99) (word 0))
+    (describe (replace 1 99))
+  check "the variant written" (slot (replace 1 99) 0 == some 1 && slot (replace 1 99) 1 == some 0)
+  check "a destroyed variant with drop glue" (reverts (replace 0 1) (assertData "one"))
+  check "a destroyed tag out of range" (panics (replace 5 0) 0x21) (describe (replace 5 0))
+  -- Iterating a packed array: elements 1, 2, 3, each bumped by 10 through a `mut` loop.
+  let sweep := arm "sweep()" [] {}
+  check "iterating a packed array" (stopsWith sweep (word 36013)) (describe sweep)
+  -- `panic_with_value(v)` reverts with `v`'s encoding, a word.
+  let fail := arm "fail(uint256)" [77] {}
+  check "a panic with a value" (reverts fail (word 77)) (describe fail)
+
+/-! ## The fourth code review's scenarios (`tests/fixtures/ir/review4.fe`)
+
+By hand: `reassign(5)` binds a reference into variant `A` of a local enum, reassigns the enum to
+`B(true)` and matches again: 5 + 100.  The reference outlives its access, into a variant the
+enum no longer is; the checked runner finds the machine well-typed after every step.
+`second(x)` calls a function with an unbound `_` parameter. -/
+
+def review4Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review4.json"
+  check "review4 passes the checker" (p.check matches .ok ()) (match p.check with
+    | .error e => e
+    | .ok _ => "")
+  let checked := fun (sig : String) (args : List Nat) =>
+    exec (runtime p Reference.host (runChecked p Reference.host 100000))
+      { calldata := calldata (sel sig) args } {}
+  let reassign := checked "reassign(uint256)" [5]
+  check "a dead variant reference stays well-typed" (stopsWith reassign (word 105)) (describe reassign)
+  let second := checked "second(uint256)" [9]
+  check "a call with an unbound parameter" (stopsWith second (word 9)) (describe second)
+
+/-! ## A destructured `init` parameter (`tests/fixtures/ir/init_pattern.fe`)
+
+`fe build` accepts `init(_ (a, b): (u256, u256))`; its one parameter is the tuple, decoded from
+the two words after the creation code.  By hand: `init(3, 4)` stores 34. -/
+
+def initPatternTests : TestM Unit := do
+  let p ← loadProgram "fixtures/init_pattern.json"
+  match deploy p [3, 4] with
+  | .ok immutables w =>
+    let o := callDeployed p immutables (calldata (sel "x()") []) w
+    check "a destructured init parameter" (stopsWith o (word 34)) (describe o)
+  | o => check "a destructured init parameter deploys" false (describe o)
+
+/-! ## Host and constant corners
+
+By hand: an empty write leaves memory as it is, even past its end; a `DynString` literal is
+fresh memory holding its length word and its bytes padded to a word, also inside a tuple. -/
+
+def cornerTests : TestM Unit := do
+  -- A structural repack forwards its source, as MIR lowers it: an enum's variant included.
+  let pair : TypeInfo := { u256Info with name := "(u256, u256)", kind := .tuple #[0, 0] }
+  let arr : TypeInfo := { u256Info with name := "[(u256, u256); 2]", kind := .array 1 2 }
+  let pr : Program := { mini #[] 0 with types := #[u256Info, pair, arr] }
+  let swap : Array RepackField := #[⟨#[.field 0], #[.field 1]⟩, ⟨#[.field 1], #[.field 0]⟩]
+  let repacked := fun (mapping : Array RepackField) (v : Value) =>
+    exec ((·.1) <$> evalExpr pr Reference.host { (default : Frame) with env := #[some v] }
+      (.structuralRepack ⟨0, .copy⟩ mapping) : InterpM Reference.Env Reference.World Value) {} {}
+  let p12 : Value := .agg #[.int 1, .int 2]
+  -- A code region's offset and length in the running code, as the host finds it.
+  let env : Reference.Env := { code := ⟨#[1, 2, 7, 8, 9]⟩, creationCodes := [("root", ⟨#[7, 8]⟩)] }
+  let region := CodeRegionTarget.resolved (.manualContractRoot (some "root"))
+  check "a code region's offset and length" (match
+      exec (do pure ((← evalExpr pr Reference.host default (.codeRegionOffset region)).1,
+        (← evalExpr pr Reference.host default (.codeRegionLen region)).1)) env {} with
+    | .ok (o, l) _ => o == .int 2 && l == .int 2
+    | _ => false)
+  check "a repack forwards a pair" (match repacked swap p12 with
+    | .ok v _ => v == p12
+    | _ => false)
+  check "a repack forwards a variant" (match repacked #[] (.variant 1 #[p12]) with
+    | .ok v _ => v == .variant 1 #[p12]
+    | _ => false)
+  -- `sha256_compress` of the one padded block of "abc" from the initial state is the digest of
+  -- "abc" (FIPS 180-4's example), word by word.
+  let u32 : TypeInfo := { u256Info with name := "u32", kind := .int 32 false }
+  let p32 : Program := { mini #[] 0 with types := #[u32,
+    { u32 with name := "[u32; 8]", kind := .array 0 8 }, { u32 with name := "[u32; 16]", kind := .array 0 16 }] }
+  let ints := fun (ws : List Nat) => Value.agg (ws.map fun (w : Nat) => Value.int (w : Int)).toArray
+  let block : Value := ints ([0x61626380] ++ List.replicate 14 0 ++ [0x18])
+  let state := ints (Sha256.initial.toList.map (·.toNat))
+  let digest : Value := ints [0xba7816bf, 0x8f01cfea, 0x414140de, 0x5dae2223, 0xb00361a3, 0x96177a9c,
+    0xb410ff61, 0xf20015ad]
+  check "sha256_compress of abc" (match exec (intrinsic p32 Reference.host (.builtin .Sha256Compress)
+      #[1, 2] 1 #[] #[state, block]) {} {} with
+    | .ok v _ => v == digest
+    | _ => false)
+  let w : Reference.World := { memory := ⟨#[1, 2]⟩ }
+  check "an empty write touches nothing" (match exec (liftHost (Reference.host.memWrite 100 .empty) :
+      InterpM Reference.Env Reference.World Unit) {} w with
+    | .ok () w' => w'.memory == w.memory
+    | _ => false)
+  let dyn : TypeInfo := { u256Info with name := "DynString", kind := .tuple #[], dynString := true }
+  let tup : TypeInfo := { u256Info with name := "(DynString,)", kind := .tuple #[1] }
+  let p : Program := { mini #[] 0 with types := #[u256Info, dyn, tup] }
+  let literal : Value := .agg #[.ptr 0, .int 2, .int 64]
+  let memory : ByteArray := word 2 ++ ⟨#[0x68, 0x69] ++ Array.replicate 30 0⟩
+  check "a DynString literal" (match exec (constValue p Reference.host (.bytes 1 "6869")) {} {} with
+    | .ok v w' => v == literal && w'.memory == memory
+    | _ => false)
+  check "a DynString literal in a tuple" (match exec (constValue p Reference.host
+      (.tuple 2 #[.bytes 1 "6869"])) {} {} with
+    | .ok v w' => v == .agg #[literal] && w'.memory == memory
+    | _ => false)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
     sha256Tests
     arithTests
     codecTests
+    heldCopyTests
+    unusedParamTests
     scalarStoreTests
     intsTests
     enumsTests
@@ -701,9 +947,14 @@ def main : IO UInt32 := do
     laneTests
     reviewTests
     review2Tests
+    review3Tests
+    review4Tests
+    initPatternTests
+    cornerTests
     immutablesTests
     callTests
     erc20Tests
-    malformedTests : TestM Unit).run {}
+    malformedTests
+    haltTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)

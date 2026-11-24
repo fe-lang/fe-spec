@@ -20,6 +20,8 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/IR/Body.lean` | `ir.rs`'s syntax: places, expressions, statements, terminators, bodies, constants, drops, entry locations. |
 | `Fe/IR/Program.lean` | Functions (bodies and intrinsics), the contract's fields, the entry plan, the program. |
 | `Fe/IR/Json.lean` | The JSON reader (derived `FromJson`; the only IR module that imports `Lean`). |
+| `Fe/IR/Verify.lean` | The typing rules of `verify.rs`, rule by rule (`BodyCtx.typing`), and the well-formedness the interpreter relies on beyond them (`checkTypeTable`, `BodyCtx.checkWellFormed`). |
+| `Fe/IR/Check.lean` | `Program.check`: indices, definitions, arities, definitions before uses along every path, drops and returns along the executable CFG, then `Verify.lean`'s rules and the entry plan. |
 | `Fe/Sem/Value.lean` | Values and references. |
 | `Fe/Sem/Int.lean` | Integer arithmetic. |
 | `Fe/Sem/Monad.lean` | `InterpM`, `SpecError`, cells. |
@@ -29,6 +31,8 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Host/Host.lean` | The host interface. |
 | `Fe/Host/Reference.lean` | The reference host. |
 | `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
+| `Fe/Sem/Typing.lean` | `hasType` and `Machine.violation`: the runtime typing invariant. |
+| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write, on equal and on disjoint paths), `Codec` (scalar round-trips at the word: patterns, lanes, bytes), `HostCodec` (`StorageLaws`/`MemoryLaws`; integers through `storeState`/`loadState` at unpacked slots and lanes, and through `storeBytes`/`loadBytes`; the reference host satisfies `StorageLaws`), `Preservation` (`evalExpr` on `Forward`). |
 | `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
@@ -215,8 +219,9 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   waiting for it. Nothing is done twice: the calls a statement needs run in the order it needs
   them, each in the world the previous one left, and the statement's own work around them runs
   once, reading each place when MIR reads it (a call's effect arguments in order, each located
-  and held before the next, `resolve_place_address`/`hold_lane`; a drop's parts in order, each
-  read where it lies right before its destructor, `drops.rs` `read_part`).
+  and held before the next, `resolve_place_address`/`hold_lane`; a drop's parts in order, the
+  place resolved anew, its entries located, for each read, right before it, `drops.rs`
+  `read_part`).
 * **Places.** A place resolves step by step (`walkPlace`): a cell reference extends its path; a
   storage reference moves by field placement, enum field slots and array strides, re-rooting in
   the space a part's type is pinned to after each step; a byte reference adds the memory
@@ -231,12 +236,16 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   root provider with no effect argument is a fresh root object (it holds no data). A temporary
   or capability representation is a cell made from its value where its place is first named
   after each definition of that value (MIR writes the root's slot at every definition).
-* **Calls.** An intrinsic is computed in place. A body: the caller's effect arguments are
-  resolved first; a `mut` one on a packed lane becomes a copy, one per resolved reference; the
-  callee frame is pushed (`enter`, which checks the arity against `paramCount`).
+* **Calls.** An intrinsic is computed in place; it takes a view of a scalar as the scalar
+  (`lower_visible_call_args`), halts included. A body: the caller's effect arguments are
+  resolved first, in order; a `mut` one on a packed lane becomes a copy; an argument whose place
+  is that of a copy made for an earlier one is that copy, not resolved again (MIR's `held`, by
+  place); the callee frame is pushed (`enter`, which checks the arity against `paramCount`).
 * **Borrows and views** hand out the place; a lane read with the rest of its slot (not partial)
   is the whole slot (`lower_runtime.rs`'s `AddrOf` keeps only a partial lane). A `mut` borrow of
-  a packed lane is a copy stored back at its `End`.
+  a packed lane is a copy stored back at its `End`; one of a part of an element a collection
+  packs is a copy of the whole element, read with one `get` and stored back with one `set`
+  (`hold_lane`). A `mut` borrow opened for a value whose borrow is open is `malformed`.
 * **Projections.** `Yield` suspends the projection's frame, set to resume at its slide with the
   resume arguments bound, as a session of the caller keyed by the call's result; the caller gets
   the granted value. A session opened while one for the same value is open is `malformed`. `End`
@@ -248,11 +257,18 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   its components in order (the variant's fields, an array's elements, a struct's fields). The
   spec is target-independent: every live part with drop glue is destroyed; `needs_drop::<T>()`
   is the serialized per-target fact. Flags start as the elaboration says and are updated at block
-  starts, after statements and before terminators. A drop needing nothing reads nothing.
-* **Halts** (`ReturnData`, `Stop`, `SelfDestruct`): the data is read first, then every lane
-  copy on the stack is stored back, innermost frame first and within a frame in creation order,
-  then `Fe.M.stop`. Revert, panic and trap abort with nothing stored back. Slides do not run on a
-  halt.
+  starts, after statements and before terminators. A part whose flags are not all set reads
+  nothing and locates nothing. A variant check, and the destruction of an enum without a
+  destructor, read the tag alone (`EnumGetTag`; `Panic(0x21)` if it is no variant).
+* **Halts** (`ReturnData`, `Stop`, `SelfDestruct`), as `halts.rs` `unwind_halts` does: the
+  frame that halts stores back the copies it holds, in creation order; then the return data is
+  read; then each caller in turn stores back the copies it holds (`Item.unwind`); then the
+  self-destruct and `Fe.M.stop`. A frame holds a copy from its making until its store-back is
+  done (`HoldLane`/`ReleaseLane`): the copies of the effect arguments located so far, of the call
+  it waits on, of its sessions and borrows, and those being stored back. A halt while one is under
+  way (in a codec that a store-back calls) halts at once, storing back nothing more: the
+  store-backs' calls are the plain callees, not their unwinding variants. Revert, panic and
+  trap abort with nothing stored back. Slides do not run on a halt.
 * `Fail(Assert)`: with a message, revert with Solidity `Error(string)`; without, `Panic(0x01)`.
   `CheckIndex`: `Panic(0x32)` unless the index is below the array length.
 * Constants: the compiler's reified value; a `DynString` literal is fresh memory holding its
@@ -270,7 +286,7 @@ around lines 2964–3020; `end_lane_extent`/`store_lane_copy` around 5322–5365
 * The entry code passes an arm's or `init`'s contract fields as references (`synthetic.rs`
   `emit_entry_effect_args`, `MakeContractFieldRef`): no copy at the entry.
 * A `mut` effect argument whose place is a packed lane passes a fresh cell holding the lane's
-  value, one per resolved reference; it is stored back unconditionally when the call returns
+  value, one per place; it is stored back unconditionally when the call returns
   (for a projection, when its session ends), or before a successful halt.
 * A `mut` borrow of a packed lane is a copy stored back at the borrow's `End`.
 
@@ -334,6 +350,8 @@ environment lists them.
 | Direct store to a packed lane | Deferred: a function given a lane holds a copy for its whole body and stores it back at calls, returns and halts (`LaneCopy`, `HeldCopy`) | Stored at the statement | Stored at the statement | Exporter vs MIR/fe-spec: the order of the store against later failures, calls and logs (`review.fe`: `Bad` reverts with no data before its overflow; `Check` reads the stored word back). |
 | Lane copies of `mut` effect arguments and borrows | Values threaded through `Carrier::Value` and outs | Copy-in/copy-out cells, stored back unconditionally | Same as fe-spec | None intended. |
 | Halt store-back order | Unwinding, by frame | Innermost frame first, within a frame by creation | `halts.rs` `flush`: the copies held on every path first, by local, then those held on some paths only (by their flags) | When two copies held at a halt would fail differently on store-back and one is held on some paths only. |
+| Inspecting an enum read from contract state | — | The whole value is decoded at the `Load`: a payload's invalid tag panics `0x21` | A value MIR binds to its place (`PlaceBoundValue`, e.g. one rooted at a contract field) has only its tag read by a `match`, `GetEnumTag` or `IsEnumVariant`, and its payload where a part is used | When contract state holds an enum whose dead payload holds an invalid tag (written by raw storage access) and the program inspects the enum without reading that payload: fe-spec panics `0x21`, bytecode goes on. |
+| A halt in a store-back of a halt | — | Halts at once | Same: the flush calls the plain codec | The copies not yet stored back are lost (`review3.fe` `Both`). A compiler question rather than a difference: `effects.md` says a halt stores back every copy. |
 | Halt unwinding | `Fe.M.unwind` of callees | Store back, then halt | The unwinding variant copies the return data to a fresh allocation first (`record_halt`) | `msize` only; not observable after the halt. |
 | `needs_drop::<T>()` | `ty_has_drop_glue` | `runtime_needs_drop` (serialized) | `runtime_needs_drop` | Exporter vs bytecode: branches on `needs_drop` in `core::ptr`. |
 | Destructors | Called | Every live part with drop glue | On EVM a part whose `drop` has no effect is not destroyed (`runtime_needs_drop`) | A destructor that diverges, or a part whose read faults (an invalid enum tag): fe-spec diverges or fails where bytecode goes on. |
@@ -354,8 +372,8 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | --- | --- | --- |
 | `Forward`, `ProjectValue`, `Load`, `Borrow`, `MakeView` | yes | yes |
 | Place steps: field, variant field, index, `Entry` (incl. maps of maps, packed elements and their parts, pinned spaces) | yes | yes |
-| `StructuralRepack` | yes | – (not reached in the corpus) |
-| `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only | – (not reached in the corpus) |
+| `StructuralRepack` | yes | yes for products and arrays (unverified, not reached in the corpus); an enum's is unsupported: `verify_repack`'s mapping names no leaf of a fieldless variant, so the variant is not determined |
+| `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only | yes: a zero-sized item, and the region the host finds by the root's name (unverified, not reached in the corpus) |
 | `Const`: unit, bool, int, string, byte arrays, struct, tuple, array, enum, reified descriptions and evidence | yes | yes |
 | `Const`: `DynString` literal | yes | yes (unverified: the literal's memory layout) |
 | `Const` ref | yes (the compiler's value) | yes when evaluated |
@@ -363,7 +381,8 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | `Call` of a body, closure, `init`, recv arm, projection | yes | yes |
 | Builtins: memory, storage, transient, calldata, code, return data, context, keccak, keccak of words, logs, halts, reverts, panics, arithmetic builtins, `needs_drop`, `clear`, `realloc` (EVM), byte order (EVM) | yes | yes |
 | Builtins: message calls, precompile calls, creation, self-destruct, `extcodecopy` | yes | through the host; the reference host makes calls from its table, no creations |
-| Builtins: `Sha256Compress`, `PanicWithValue` | yes | – (not reached in the corpus) |
+| Builtins: `Sha256Compress` | yes | yes (FIPS 180-4 vector) |
+| `panic_with_value::<T>` | as the call of `std::evm::revert` or `revert_error` MIR lowers it to (`panic_payload_revert_key`) | yes |
 | Numeric intrinsics, `__bitcast` | yes | yes |
 | Contract metadata (`init_code_offset`/`len`) | yes | through the host |
 | `Store`, `End` (borrows, sessions), `CheckIndex`, `Drop` (flags, `Drop::drop`, field-wise) | yes | yes |
@@ -371,10 +390,23 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | Roots: all kinds; immutables during `init` | yes | yes |
 | Entry plan: runtime dispatch, arms, `init`, immutables | yes | yes |
 
-Checking (`Fe/IR/Check.lean`, `Fe/Sem/Typing.lean`): every corpus program passes `Program.check`,
-and the checked runner finds no ill-typed machine in any run. The typing of expressions and
-places by `verify.rs`'s rules, def-before-use along the control flow, and the proofs of
-preservation and of no-`malformed` are not done.
+Checking (`Fe/IR/Check.lean`, `Fe/IR/Verify.lean`, `Fe/Sem/Typing.lean`): every corpus program
+passes `Program.check`, `verify.rs`'s typing rules included, and the checked runner finds no
+ill-typed machine in any run. Definitions before uses are checked as "defined on every path"
+(a must-dataflow), weaker than `verify.rs`'s dominance and what `Frame.value` needs. A `Drop`
+need have elaboration only where it can run: blocks are cut at the first call to a callee that
+cannot return (`mayReturn`, `semantic_may_return`), as the access analysis cuts them; a body
+whose `mayReturn` is false must reach no `Return`. Preservation is proved for `Forward` only.
+
+A `Load` of an aggregate is decoded whole at the load, in every mode. MIR decides whether a
+value read from a place stays bound to it not by the IR's `ReadMode` but by the semantic
+body's local roles: `ReadMode::Read` marks an `InspectPlace` of a non-`Copy` type
+(`normalize.rs` 734–742), and its local's role is `PlaceBoundValue` only when its type is a
+capability or it projects from a place carrier (`lower/local_facts.rs` 64–72, 502–540), or, in
+MIR, when it is a direct value rooted at a root provider (`runtime/lower/infer.rs` 541–553).
+`enum_tag_expr` (`runtime/lower/body.rs` 2699–2733) reads only the tag of such a local's place.
+So the IR does not determine the laziness, and fe-spec keeps the eager load (see the
+differences table).
 
 Corpus (`scripts/probe-corpus.sh` over Fe's `crates/fe/tests/fixtures/fe_test` and the proofs
 repo's contracts): 260 of 260 contracts serialize. The probe (each `init` and arm with
@@ -412,13 +444,73 @@ The audit prints `DIFF3` lines (pairs that disagree), `SPEC` lines (`unsupported
 or no result within the bound), `NOIR` lines (no IR for a target) and three-way counts. The proofs repository's
 README documents the lines and the command.
 
+## Metatheory
+
+`Fe/Sem/Theory/` holds the proved statements: no `sorry`, no axioms beyond Lean's
+(`propext`, `Classical.choice`, `Quot.sound`). A run of an `InterpM` computation is
+`runI x st r s` (interpreter state, host environment, host state); a run of a host operation is
+`runM m r s`.
+
+**Host laws.** `StorageLaws host`: `sload_sstore` (a slot reads back the word last stored) and
+`sload_sstore_ne` (a store leaves every other slot's read as it was). `MemoryLaws host`:
+`memRead_memWrite` (a read of the written range gives the written bytes). The reference host
+satisfies both (`Reference.storageLaws`, `Reference.memoryLaws`).
+
+**Proved.**
+
+| Area | Theorems |
+| --- | --- |
+| Integers in range | `arith_fits` (every `BinOp` on an operand that fits, at least 2 bits), `neg_fits`, `bitNot_fits`, `wrap_fits`, `ofPattern_fits`, `checked_fits`, `clamp_fits`, `saturating_fits` |
+| Cell store | `get_set` (read after write), `get_set_disjoint` (a successful read at a disjoint path is unchanged) |
+| Codecs at the word | `ofPattern_pattern`, `Lane.get_put`, `Lane.put_low`, `Lane.put_high` (a lane store leaves the bytes below and above it), `Lane.get_shift`, `Lane.ofPattern_pack`, `bytesNat_natBytes`, `ofPattern_bytes` |
+| Codecs through the host | `storeState_loadState_{int,bool,ptr,string}` (unpacked slot), `storeState_loadState_lane` (an integer in a shared or unshared lane), `storeBytes_loadBytes_{int,bool,ptr,string}` (memory), `storeState_int_frame` (other slots unchanged) |
+| Preservation | `evalExpr_forward`: a `Forward` the typing rules accept, in a frame whose values are typed (`EnvTyped`), gives a value of the result's type |
+
+**The invariant** intended for preservation is `Program.check prog = .ok ()` and
+`Machine.violation prog cells m = none` (`Fe/Sem/Typing.lean`): every defined value, root cell,
+lane copy and work item value of every frame is of its type, references reaching values of their
+targets. The checked runner confirms it on every step of the corpus.
+
+**Open.**
+
+| Area | Open |
+| --- | --- |
+| Codecs | Aggregates, arrays, enums and newtypes in storage (with packing) and in memory: `storeState`/`loadState` and `storeBytes`/`loadBytes` iterate fields and variants with `for` loops over `zipIdx`/`zipExact`, which want rewriting as structural recursion first; the frame rule for every scalar kind but unpacked integers and for lanes (needs the lane's slot word law, which `put_low`/`put_high` give at the word) |
+| Preservation | Every `evalExpr` form but `Forward`; every statement kind and `Item` of `stepWork`; terminators; the composed theorem for `step` |
+| No-`malformed` | Not started |
+
+## Questions for the compiler
+
+**(a) A halt during a halt's store-backs loses the copies after it.** `docs/language/accesses.md`
+(lines 477–479) and `contract-storage.md` (39–40): a lane copy "is stored back … before the
+execution halts successfully … while the access is open, wherever the halt happens". A minimal
+program (`crates/lean-export/tests/fixtures/ir/review3.fe`, `Both`): a collection packs `u8`
+elements with a codec whose `set` halts when it writes `0xee`; `set_halt(mut hs[0], mut small.a)`
+writes `0xee` and `5` and halts. `halts.rs` `rewrite_block` (around 840–880) calls the halting
+callee's unwinding variant because the caller holds both copies; on its halt record the caller
+runs `flush` (673–700), whose statements call the plain `LaneCodec::set` (the flush's calls are
+pushed after the rewrite and not rewritten again). That `set` halts, and so the execution halts
+there: `small.a` is never stored back, against the documentation. (`hs[0]` is not either, which is
+its codec's choice.) Should the flush's calls be the unwinding variants, so that each copy is
+stored back or the halt within it recorded and the rest still flushed?
+
+**(b) `executable_flow` and `check.rs` disagree on calls without a source.** The access
+analysis cuts a block at its first call to a callee that cannot return
+(`hir/src/analysis/semantic/access/check.rs` 290–300, `position` over every `Define` of a
+`Call`), but `executable_flow` (`access/control.rs` 41–52) finds it with
+`find_map(… => statement.source)`, so a call whose `NStatement::source` is `None` (a statement
+the normalizer synthesizes, such as a call it inserts for an index or a method the source does not
+spell) is skipped there and the search goes on to later calls. A body whose only
+never-returning call has no source is then `may_return` in `semantic_may_return` while the drop
+elaboration treats its later statements as dead. I have not built a program that reaches it;
+the condition is a never-returning callee called only through a synthesized statement (for
+example an `Index::index` that always reverts, if that call is synthesized without a source).
+
 ## Open items for later phases
 
 1. Creation on the reference host (it needs the creation code of the contracts deployed, which
    only bytecode gives).
-2. `StructuralRepack`, code regions, `Sha256Compress`, `PanicWithValue`'s callee.
-3. Memory offsets for targets other than EVM: the compiler's aligned layout
-   (`RuntimeMemoryLayout`) is not exposed; on EVM the serializer's packed offsets agree with it.
-4. Types, `pinned` and `drop_impl` are resolved in the contract `init` instance's scope with no
-   assumptions; a type whose drop impl or fields depend on other assumptions could resolve
-   differently (not seen in the corpus).
+2. A structural repack of an enum.
+3. A type's entry is resolved in the instance that first names it (its scope and assumptions);
+   the type table has one entry per type, so a type that resolved differently in two instances
+   would take the first's (not seen in the corpus). Memory layouts are `RuntimeMemoryLayout`'s.
