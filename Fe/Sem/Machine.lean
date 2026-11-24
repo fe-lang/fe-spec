@@ -432,21 +432,28 @@ def workCopies (work : List Item) : Array LaneCopy :=
     | .release copy => #[copy]
     | _ => #[]
 
+mutual
+
 /-- The lane copies a frame holds: those of its work, of the call it waits on, of its sessions
     and the frames suspended in them, and of its borrows. -/
-def frameCopies : Nat → Frame → InterpM ρ σ (Array LaneCopy)
-  | 0, _ => malformed "sessions nested deeper than the call stack's bound"
-  | fuel + 1, fr => do
-    let sessions ← fr.sessions.foldlM (init := #[]) fun acc (_, suspended, copies) => do
-      pure (acc ++ (← frameCopies fuel suspended) ++ copies)
-    pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ sessions ++
-      fr.borrows.map (·.2))
+def frameCopies : Frame → Array LaneCopy
+  | fr@{ sessions := ⟨sessions⟩, .. } =>
+    workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ sessionsCopies sessions ++
+      fr.borrows.map (·.2)
+
+/-- The lane copies of suspended sessions, in order: each frame's, then the copies its call
+    holds. -/
+def sessionsCopies : List (ValueId × Frame × Array LaneCopy) → Array LaneCopy
+  | [] => #[]
+  | (_, suspended, copies) :: rest => frameCopies suspended ++ copies ++ sessionsCopies rest
+
+end
 
 /-- The lane copies a frame holds, with the sessions it holds (which MIR inlines into it), in
     the order they were made: what a successful halt stores back as it leaves the frame.  A
     session's slide does not run. -/
-def heldCopies (m : Machine) (fr : Frame) : InterpM ρ σ (List LaneCopy) := do
-  pure ((← frameCopies (m.frames.length + 1024) fr).qsort (·.cell < ·.cell)).toList
+def heldCopies (fr : Frame) : InterpM ρ σ (List LaneCopy) :=
+  pure ((frameCopies fr).qsort (·.cell < ·.cell)).toList
 
 /-- A value of `ty` with the one-field products around a scalar peeled off: the scalar's type
     and value. -/
@@ -1288,7 +1295,7 @@ def stepWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame) (re
     match rest with
     | [] => halt host data destruct
     | caller :: rest => do
-      let held ← heldCopies m caller
+      let held ← heldCopies caller
       let work := [Item.storeBacks held, .unwind (.inr data) destruct]
       let caller := { caller with work, pending := none }
       pure { m with frames := caller :: rest }
@@ -1326,7 +1333,7 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
             | .inl (offset, len) => liftHost (host.memRead offset len)
             | .inr data => pure data
           halt host data destruct
-        else withWork fr [.storeBacks (← heldCopies m fr), .unwind data destruct]
+        else withWork fr [.storeBacks (← heldCopies fr), .unwind data destruct]
       | none => do
         let (.intrinsic kind params resultTy tyArgs) := f.kind | malformed "intrinsic"
         let v ← intrinsic prog host kind params resultTy tyArgs argValues
