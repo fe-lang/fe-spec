@@ -172,12 +172,20 @@ their call sites; the table lists those call sites with the site that raises.
 
 ## Findings (class (c))
 
-* **C1. `checkDefinedBeforeUse` stops after `blocks.size + 2` rounds.**  The check after the loop
-  is sound only if the loop reached its fixed point.  For this intersection problem round-robin
-  iteration does converge within that bound (information travels along simple paths), but the
-  "check ⇒ fact" lemma would have to prove it.  Requested change: after the loop, check that
-  `ins` is a fixed point (for each reached block and successor, `ins[succ] ⊆ defined ++ params`);
-  then the lemma follows by unfolding.  Not a soundness bug as far as I can see.
+Concrete checked programs and well-typed machines reaching C2, C3, C17, C18 and the empty
+machine are proved in `Fe/Sem/Theory/Progress/Counterexamples.lean`.
+
+* **C1. `checkDefinedBeforeUse` is opaque to proofs.**  Its `while` loop elaborates to
+  `Lean.Loop.forIn`, that is `repeatM`, whose implementation is `partial`: the kernel cannot
+  unfold it (`decide +kernel` gets stuck there, see `Progress/Counterexamples.lean`), and no
+  lemma can derive anything from `checkDefinedBeforeUse … = .ok ()`.  So `Program.check prog =
+  .ok ()` gives *no* provable fact about definedness, which the `Frame.value` obligation (the most
+  frequent site) needs.  Requested change: iterate with a bound (`for _ in [0:body.blocks.size +
+  2] do`, as `reachedBlocks` does), and after the loop check that `ins` is a fixed point (for each
+  block with `ins[b] = some start` and each successor, `ins[succ] = some next` with every value
+  of `next` in `start ++ params ++ defined`), so that the "check ⇒ fact" lemma follows by
+  unfolding without proving convergence.  (Round-robin iteration of this intersection problem
+  does converge within the bound, so the change rejects no program the current check accepts.)
 * **C2. Variant fields read through another variant.**  `ProjectValue v [VariantField 1 0]` on
   `v := EnumMake E 0 []` (or a `Load` of a place `r.(1).0` of a cell holding variant 0) passes
   `Program.check` (`Verify.stepTy .variantField` checks only that the variant has the field) and
