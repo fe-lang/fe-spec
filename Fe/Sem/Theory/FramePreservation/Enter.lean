@@ -430,4 +430,319 @@ theorem enterRoots_run (prog : Program) (name : String) (effects : Array (Nat ×
       · simp at hi hj
         exact congrArg (· + 1) (hinj i j c hi hj (htail i c hi hc))
 
+/-! ## The inputs -/
+
+/-- `materialize` keeps a reference, or a value for a non-access, and puts a value for an
+    access in a fresh cell. -/
+theorem materialize_run (prog : Program) (ty : TypeId) (v : Value) (st : InterpState) (r : ρ)
+    (s : σ) (v' : Value) (st' : InterpState) (s' : σ)
+    (h : runI (materialize prog ty v) st r s = some (.ok (.ok (v', st'), s'))) :
+    s' = s ∧ ∃ info, prog.types[ty]? = some info ∧
+      ((v' = v ∧ st' = st ∧ ((∃ rf, v = .ref rf) ∨ ∀ k target, info.kind ≠ .capability k target)) ∨
+       (∃ k target, info.kind = .capability k target ∧ (∀ rf, v ≠ .ref rf) ∧
+          v' = .ref (.cell st.cells.size []) ∧ st'.cells = st.cells.push (some v))) := by
+  unfold materialize at h
+  obtain ⟨info, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨hty, rfl, rfl⟩ := typeInfo_run' _ _ _ _ _ _ _ _ h₁
+  split at h₂
+  · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+    exact ⟨rfl, info, hty, Or.inl ⟨rfl, rfl, Or.inl ⟨_, rfl⟩⟩⟩
+  · rename_i hk hnot
+    obtain ⟨c, st₂, s₂, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨rfl, hc, rfl⟩ := newCell_run _ _ _ _ _ _ _ h₃
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
+    exact ⟨rfl, info, hty, Or.inr ⟨_, _, hk, fun rf h => hnot rf h, rfl, hc⟩⟩
+  · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+    refine ⟨rfl, info, hty, Or.inl ⟨rfl, rfl, Or.inr fun k t hk => ?_⟩⟩
+    rename_i h1 h2
+    exact h1 k t hk
+
+theorem typeFuel_succ' (prog : Program) (cells : Array (Option Value)) :
+    ∃ k, typeFuel prog cells = k + 1 :=
+  ⟨typeFuel prog cells - 1, by
+    have : 0 < typeFuel prog cells := Nat.mul_pos (Nat.succ_pos _) (Nat.succ_pos _)
+    omega⟩
+
+/-- A local slot or an owned parameter: a root inputs may be written into. -/
+def IsSlot (info : RootInfo) : Prop :=
+  (∃ n, info.kind = .localSlot n) ∨ (∃ p, info.kind = .paramPlace p)
+
+/-- The cells inputs may write: those of the local slots and owned parameters. -/
+def Written (body : Body) (rs : Array (Option Ref)) (c : Nat) : Prop :=
+  ∃ (i : Nat) (info : RootInfo), rs[i]? = some (some (Ref.cell c [])) ∧ body.roots[i]? = some info ∧
+    IsSlot info
+
+/-- `b` grows `a`, changing only cells inputs may write. -/
+def Grow (body : Body) (rs : Array (Option Ref)) (a b : Array (Option Value)) : Prop :=
+  a.size ≤ b.size ∧ ∀ i, i < a.size → ¬ Written body rs i → b[i]? = a[i]?
+
+theorem Grow.refl (body : Body) (rs : Array (Option Ref)) (a : Array (Option Value)) :
+    Grow body rs a a := ⟨Nat.le_refl _, fun _ _ _ => rfl⟩
+
+theorem Grow.trans {body : Body} {rs : Array (Option Ref)} {a b c : Array (Option Value)}
+    (h₁ : Grow body rs a b) (h₂ : Grow body rs b c) : Grow body rs a c :=
+  ⟨Nat.le_trans h₁.1 h₂.1, fun i hi hw => by
+    rw [h₂.2 i (Nat.lt_of_lt_of_le hi h₁.1) hw, h₁.2 i hi hw]⟩
+
+theorem Grow.push {body : Body} {rs : Array (Option Ref)} (a : Array (Option Value))
+    (x : Option Value) : Grow body rs a (a.push x) :=
+  ⟨by simp, fun i hi _ => by rw [Array.getElem?_push_lt hi]; exact (Array.getElem?_eq_getElem hi).symm⟩
+
+theorem Grow.set {body : Body} {rs : Array (Option Ref)} (a : Array (Option Value)) (c : Nat)
+    (hc : Written body rs c) (x : Option Value) (h : c < a.size) : Grow body rs a (a.set c x h) :=
+  ⟨by simp, fun i hi hw => by
+    rw [Array.getElem?_set_ne h (fun hci => hw (by subst hci; exact hc))]⟩
+
+/-- A value fit to be `ty` once the frame is built: of its type in the caller's cells `c0`, or a
+    reference to a cell made since the roots (at or above `hi`) holding a value of the access's
+    target. -/
+def Good (prog : Program) (c0 : Array (Option Value)) (hi : Nat) (cells : Array (Option Value))
+    (ty : TypeId) (x : Value) : Prop :=
+  Typed prog c0 ty x ∨ ∃ c k target y info, x = .ref (.cell c []) ∧ hi ≤ c ∧
+    cells[c]? = some (some y) ∧ prog.types[ty]? = some info ∧
+    info.kind = .capability k target ∧ Typed prog c0 target y
+
+theorem Good.grow {prog : Program} {c0 : Array (Option Value)} {hi : Nat} {body : Body}
+    {rs : Array (Option Ref)} {a b : Array (Option Value)} {ty : TypeId} {x : Value}
+    (h : Good prog c0 hi a ty x) (hg : Grow body rs a b) (hW : ∀ c, Written body rs c → c < hi) :
+    Good prog c0 hi b ty x := by
+  rcases h with h | ⟨c, k, target, y, info, h1, h2, h3, h4, h5, h6⟩
+  · exact Or.inl h
+  · refine Or.inr ⟨c, k, target, y, info, h1, h2, ?_, h4, h5, h6⟩
+    rw [hg.2 c (Array.getElem?_eq_some_iff.mp h3).1 (fun hw => by have := hW c hw; omega)]
+    exact h3
+
+/-- Whether an argument is of a parameter's type: `argTypes`' check, by input. -/
+def ArgOk (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (x : Value) : Prop :=
+  match x with
+  | .ref _ => Typed prog cells ty x
+  | _ => match prog.types[ty]?.map (·.kind) with
+    | some (TyKind.capability _ target) => Typed prog cells target x
+    | _ => Typed prog cells ty x
+
+/-- The type of the place an input binds. -/
+def inputTy (body : Body) (input : Input) : Option TypeId :=
+  match input.target with
+  | .value v => body.values[v]?.map (·.ty)
+  | .root r => body.roots[r]?.map (·.ty)
+
+/-- The arguments are of the types of the parameters the inputs bind. -/
+def ArgsTyped (prog : Program) (cells : Array (Option Value)) (body : Body) (args : Array Value) :
+    Prop :=
+  ∀ input ∈ body.inputs, ∀ index space sc, input.input = .param index space sc →
+    ∀ ty, inputTy body input = some ty → ∀ x, args[index]? = some x → ArgOk prog cells ty x
+
+/-- The effect places are references of the types the callee binds or roots them at. -/
+def EffectsTyped (prog : Program) (cells : Array (Option Value)) (body : Body)
+    (effects : Array (Nat × Ref)) : Prop :=
+  (∀ input ∈ body.inputs, ∀ provider, input.input = .effect provider → ∀ ty,
+    inputTy body input = some ty → ∀ p, effects.find? (·.1 == provider) = some p →
+      RefTyped prog cells ty p.2) ∧
+  (∀ root ∈ body.roots, ∀ b, root.kind = .provider b → ∀ p,
+    effects.find? (·.1 == b.provider) = some p → RefTyped prog cells root.ty p.2)
+
+/-- A load through a reference of a type gives a value of it, reading the cells as `c0` has
+    them (the codecs' law; for a cell, what the reference reaches). -/
+def LoadTyped (prog : Program) (host : Host ρ σ) (c0 : Array (Option Value)) : Prop :=
+  ∀ (rf : Ref) (ty : TypeId) (F : Nat) (st : InterpState) (r : ρ) (s : σ) (x : Value)
+    (st' : InterpState) (s' : σ), CellsExtend c0 st.cells → F ≤ typeFuel prog c0 →
+    refHasType prog c0 F ty rf = true →
+    runI (loadRef prog host rf ty) st r s = some (.ok (.ok (x, st'), s')) →
+    st' = st ∧ Typed prog c0 ty x
+
+/-- Inputs bound in roots are bound in local slots or owned parameters (`checkWellFormed`). -/
+def InputRootsFresh (body : Body) : Prop :=
+  ∀ input ∈ body.inputs, ∀ r, input.target = .root r → ∃ info, body.roots[r]? = some info ∧ IsSlot info
+
+theorem argOk_of_typed {prog : Program} {cells : Array (Option Value)} {ty : TypeId} {x : Value}
+    (h : Typed prog cells ty x) : ArgOk prog cells ty x := by
+  unfold ArgOk
+  split
+  · exact h
+  · split
+    · rename_i hk
+      exfalso
+      obtain ⟨k, hk'⟩ := typeFuel_succ' prog cells
+      unfold Typed at h
+      rw [hk'] at h
+      cases hT : prog.types[ty]? with
+      | none => simp [hT] at hk
+      | some info =>
+        simp [hT] at hk
+        obtain ⟨_, kind, _⟩ := info
+        simp only at hk; subst hk
+        cases x <;> simp_all [hasType]
+    · exact h
+
+/-- What `enter` keeps of the frame it builds while it binds the inputs. -/
+structure InputInv (prog : Program) (c0 : Array (Option Value)) (hi : Nat) (body : Body)
+    (rs : Array (Option Ref)) (cA : Array (Option Value)) (fr : Frame)
+    (cells : Array (Option Value)) : Prop where
+  hbody : fr.body = body
+  roots : ∀ (i : Nat) (ref : Ref), fr.roots[i]? = some (some ref) → rs[i]? = some (some ref)
+  borrows : fr.borrows = #[]
+  pending : fr.pending = none
+  sessions : fr.sessions = #[]
+  work : fr.work = []
+  size : hi ≤ cells.size
+  grow : Grow body rs cA cells
+  env : ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → body.values[i]? = some info →
+    Good prog c0 hi cells info.ty x
+  slots : ∀ (i c : Nat) (info : RootInfo), rs[i]? = some (some (.cell c [])) →
+    body.roots[i]? = some info → IsSlot info →
+      ∃ o, cells[c]? = some o ∧ ∀ y, o = some y → Good prog c0 hi cells info.ty y
+
+theorem Grow.of_extend {body : Body} {rs : Array (Option Ref)} {a b : Array (Option Value)}
+    (h : CellsExtend a b) : Grow body rs a b :=
+  ⟨h.size_le, fun i hi _ => by rw [h i _ (Array.getElem?_eq_getElem hi), Array.getElem?_eq_getElem hi]⟩
+
+theorem InputInv.extend {prog : Program} {c0 : Array (Option Value)} {hi : Nat} {body : Body}
+    {rs : Array (Option Ref)} {cA : Array (Option Value)} {fr : Frame} {a b : Array (Option Value)}
+    (h : InputInv prog c0 hi body rs cA fr a) (hab : CellsExtend a b)
+    (hW : ∀ c, Written body rs c → c < hi) : InputInv prog c0 hi body rs cA fr b :=
+  { h with
+    size := Nat.le_trans h.size hab.size_le
+    grow := h.grow.trans (Grow.of_extend hab)
+    env := fun i x info he hv => (h.env i x info he hv).grow (Grow.of_extend hab) hW
+    slots := fun i c info hr hi' hs => by
+      obtain ⟨o, ho, hy⟩ := h.slots i c info hr hi' hs
+      exact ⟨o, hab _ _ ho, fun y hyo => (hy y hyo).grow (Grow.of_extend hab) hW⟩ }
+
+/-- The value an input binds, before `materialize`: an argument, or a session's copy in a fresh
+    cell, or an effect's load. -/
+def RawOk (prog : Program) (c0 : Array (Option Value)) (a b : Array (Option Value)) (ty : TypeId)
+    (v : Value) : Prop :=
+  (b = a ∧ ArgOk prog c0 ty v) ∨
+    (∃ y k target info, v = .ref (.cell a.size []) ∧ b = a.push (some y) ∧
+      prog.types[ty]? = some info ∧ info.kind = .capability k target ∧ Typed prog c0 target y)
+
+theorem rawOk_extend {prog : Program} {c0 a b : Array (Option Value)} {ty : TypeId} {v : Value}
+    (h : RawOk prog c0 a b ty v) : CellsExtend a b := by
+  rcases h with ⟨rfl, -⟩ | ⟨y, -, -, -, -, rfl, -⟩
+  · exact CellsExtend.refl _
+  · exact CellsExtend.push _ _
+
+/-- `materialize` of a raw input gives a value fit to be its type. -/
+theorem materialize_good (prog : Program) (c0 : Array (Option Value)) (hi : Nat)
+    (a b : Array (Option Value)) (ty : TypeId) (v : Value) (hsize : hi ≤ a.size)
+    (hraw : RawOk prog c0 a b ty v) (st : InterpState) (hst : st.cells = b) (r : ρ) (s : σ)
+    (x : Value) (st' : InterpState) (s' : σ)
+    (h : runI (materialize prog ty v) st r s = some (.ok (.ok (x, st'), s'))) :
+    CellsExtend b st'.cells ∧ Good prog c0 hi st'.cells ty x := by
+  obtain ⟨-, info, hinfo, hm⟩ := materialize_run prog ty v st r s x st' s' h
+  rcases hm with ⟨rfl, rfl, hcase⟩ | ⟨k, target, hk, hnot, rfl, hcells⟩
+  · rw [hst]
+    refine ⟨CellsExtend.refl _, ?_⟩
+    rcases hraw with ⟨rfl, hok⟩ | ⟨y, k, target, info', rfl, rfl, hi', hk, hy⟩
+    · left
+      rcases hcase with ⟨rf, rfl⟩ | hnc
+      · exact hok
+      · unfold ArgOk at hok
+        split at hok
+        · exact hok
+        · rw [hinfo] at hok
+          simp only [Option.map_some] at hok
+          split at hok
+          · rename_i hkk; simp only [Option.some.injEq] at hkk; exact absurd hkk (hnc _ _)
+          · exact hok
+    · right
+      exact ⟨a.size, k, target, y, info', rfl, hsize, by simp, hi', hk, hy⟩
+  · rw [hcells, hst]
+    refine ⟨CellsExtend.push _ _, Or.inr ⟨b.size, k, target, v, info, rfl, ?_, by simp, hinfo, hk, ?_⟩⟩
+    · rcases hraw with ⟨rfl, -⟩ | ⟨y, -, -, -, -, rfl, -⟩
+      · exact hsize
+      · simp; omega
+    · rcases hraw with ⟨rfl, hok⟩ | ⟨y, k', target', info', rfl, rfl, -⟩
+      · unfold ArgOk at hok
+        split at hok
+        · rename_i rf; exact absurd rfl (hnot rf)
+        · rw [hinfo] at hok
+          simp only [Option.map_some, hk] at hok
+          exact hok
+      · exact absurd rfl (hnot _)
+
+/-- An input bound to a value. -/
+theorem input_value_tail (prog : Program) (body : Body) (c0 cA : Array (Option Value))
+    (rs : Array (Option Ref)) (hW : ∀ c, Written body rs c → c < cA.size) (fr : Frame)
+    (a : Array (Option Value)) (hinv : InputInv prog c0 cA.size body rs cA fr a) (ty : TypeId)
+    (v : Value) (value : ValueId) (hty : body.values[value]?.map (·.ty) = some ty)
+    (st₂ : InterpState) (hraw : RawOk prog c0 a st₂.cells ty v) (r : ρ) (s : σ) (fr' : Frame)
+    (st' : InterpState) (s' : σ)
+    (h : runI (do let x ← materialize prog ty v; fr.define value x) st₂ r s =
+      some (.ok (.ok (fr', st'), s'))) :
+    InputInv prog c0 cA.size body rs cA fr' st'.cells := by
+  obtain ⟨x, st₃, s₃, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨hext, hgood⟩ := materialize_good prog c0 cA.size a st₂.cells ty v hinv.size hraw st₂ rfl
+    r s x st₃ s₃ h₁
+  obtain ⟨hv, rfl, rfl, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₂
+  have hinv' := (hinv.extend (rawOk_extend hraw) hW).extend hext hW
+  exact { hinv' with
+    hbody := hinv'.hbody
+    roots := fun i ref hr => hinv'.roots i ref (defined_roots fr value x hv i ref hr)
+    borrows := hinv'.borrows
+    pending := hinv'.pending
+    sessions := hinv'.sessions
+    work := hinv'.work
+    env := fun i y info he hi => by
+      simp only [Frame.defined, Array.getElem?_set] at he
+      split at he
+      · rename_i hiv
+        subst hiv
+        simp only [Option.some.injEq] at he
+        subst he
+        rw [hi] at hty
+        simp only [Option.map_some, Option.some.injEq] at hty
+        rw [hty]; exact hgood
+      · exact hinv'.env i y info he hi }
+
+/-- An input bound in a root's cell. -/
+theorem input_root_tail (prog : Program) (body : Body) (c0 cA : Array (Option Value))
+    (rs : Array (Option Ref)) (hW : ∀ c, Written body rs c → c0.size ≤ c ∧ c < cA.size)
+    (hinj : ∀ (i j c : Nat), rs[i]? = some (some (.cell c [])) → rs[j]? = some (some (.cell c [])) →
+      c0.size ≤ c → i = j)
+    (fr : Frame) (a : Array (Option Value)) (hinv : InputInv prog c0 cA.size body rs cA fr a)
+    (ty : TypeId) (v : Value) (root : RootId) (info : RootInfo)
+    (hinfo : body.roots[root]? = some info) (hslot : IsSlot info) (hty : info.ty = ty)
+    (st₂ : InterpState) (hraw : RawOk prog c0 a st₂.cells ty v) (r : ρ) (s : σ) (fr' : Frame)
+    (st' : InterpState) (s' : σ)
+    (h : runI (match fr.roots[root]? with
+      | some (some (Ref.cell cell [])) => do
+        let x ← materialize prog ty v
+        writeCell cell [] x
+        pure fr
+      | _ => malformed "input root with no cell") st₂ r s = some (.ok (.ok (fr', st'), s'))) :
+    InputInv prog c0 cA.size body rs cA fr' st'.cells := by
+  have hW' : ∀ c, Written body rs c → c < cA.size := fun c hc => (hW c hc).2
+  split at h
+  · rename_i c hc
+    obtain ⟨x, st₃, s₃, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨hext, hgood⟩ := materialize_good prog c0 cA.size a st₂.cells ty v hinv.size hraw st₂
+      rfl r s x st₃ s₃ h₁
+    obtain ⟨u, st₄, s₄, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨hlt, hset, rfl⟩ := writeCell_whole_run _ _ _ _ _ _ _ _ h₃
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
+    have hinv' := (hinv.extend (rawOk_extend hraw) hW').extend hext hW'
+    have hrs := hinv.roots root _ hc
+    have hwc : Written body rs c := ⟨root, info, hrs, hinfo, hslot⟩
+    have hg : Grow body rs st₃.cells st'.cells := by rw [hset]; exact Grow.set _ c hwc _ hlt
+    exact { hinv' with
+      size := by rw [hset, Array.size_set]; exact hinv'.size
+      grow := hinv'.grow.trans hg
+      env := fun i y info' he hi => (hinv'.env i y info' he hi).grow hg hW'
+      slots := fun j cj infoj hj hij hsj => by
+        by_cases hcj : cj = c
+        · subst hcj
+          have hjr := hinj j root cj hj hrs (hW cj hwc).1
+          subst hjr
+          rw [hinfo] at hij
+          cases hij
+          refine ⟨some x, by rw [hset]; simp, fun y hy => ?_⟩
+          cases hy
+          rw [hty]
+          exact hgood.grow hg hW'
+        · obtain ⟨o, ho, hy⟩ := hinv'.slots j cj infoj hj hij hsj
+          refine ⟨o, by rw [hset, Array.getElem?_set_ne _ (Ne.symm hcj)]; exact ho,
+            fun y hyo => (hy y hyo).grow hg hW'⟩ }
+  · exact absurd h (runI_malformed_ne _ _ _ _ _ _ _)
+
 end Fe.Sem
