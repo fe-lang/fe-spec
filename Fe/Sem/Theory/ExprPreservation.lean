@@ -1,4 +1,5 @@
 import Fe.Sem.Theory.Run
+import Fe.Sem.Theory.CellCodec
 
 /-!
 # Preservation for expressions
@@ -460,5 +461,195 @@ theorem evalExpr_enumMake (prog : Program) (host : Host ρ σ) (fr : Frame) (ety
   simp only [Array.getElem_zip]
   simp only [Array.size_zip] at hi
   exact htyped i (by omega) (by omega)
+
+/-- A panic is no success. -/
+theorem runI_panic_ne {α : Type} (c : Nat) (st st' : InterpState) (r : ρ) (s s' : σ) (a : α) :
+    runI (liftHost (Fe.M.panic c) : InterpM ρ σ α) st r s ≠ some (.ok (.ok (a, st'), s')) := by
+  simp [runI_liftHost, runM, Fe.M.panic, Fe.M.fail, throw, throwThe, MonadExceptOf.throw,
+    ReaderT.run, StateT.run, ExceptT.run, ReaderT.bind, StateT.bind, ExceptT.bind, ExceptT.mk,
+    ExceptT.bindCont, StateT.lift, ExceptT.lift, bind, Option.bind, pure, ReaderT.pure,
+    StateT.pure, ExceptT.pure, monadLift, MonadLift.monadLift, liftM]
+
+/-- The tag of a value of an enum type is one of its variants. -/
+theorem tag_lt {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+    {info : TypeInfo} {variants : Array VariantInfo} (hty : prog.types[ty]? = some info)
+    (hk : info.kind = .enum variants) {v : Value} (h : hasType prog cells fuel ty v = true)
+    {st st' : InterpState} {r : ρ} {s s' : σ} {tag : Nat}
+    (hrun : runI (v.tag : InterpM ρ σ Nat) st r s = some (.ok (.ok (tag, st'), s'))) :
+    tag < variants.size := by
+  cases fuel with
+  | zero => simp [hasType] at h
+  | succ fuel =>
+    obtain ⟨_, kind, _⟩ := info
+    simp only at hk
+    subst hk
+    cases v <;> simp only [hasType, hty, Bool.false_eq_true] at h
+    simp only [Value.tag] at hrun
+    obtain ⟨hti, -, -⟩ := runI_pure _ _ _ _ _ _ _ hrun
+    subst hti
+    revert h; split
+    · rename_i heq; intro _; exact (Array.getElem?_eq_some_iff.mp heq).1
+    · simp
+
+/-- What a successful `get` reads, `reach` reaches. -/
+theorem reach_of_get : ∀ (path : List CellStep) (v x : Value), v.get path = .ok x →
+    v.reach path = some (some x)
+  | [], v, x, h => by
+    simp only [Value.get, pure, Except.pure, Except.ok.injEq] at h; subst h; rfl
+  | step :: rest, v, x, h => by
+    cases v <;> cases step <;> simp only [Value.get, Value.reach, throw, throwThe,
+      MonadExceptOf.throw, reduceCtorEq] at h ⊢
+    all_goals first
+      | (split at h
+         · rename_i f hf; simp only [hf]; exact reach_of_get rest f x h
+         · simp at h)
+      | (split at h
+         · rename_i heq
+           simp only [heq, ↓reduceIte]
+           split at h
+           · rename_i f hf; simp only [hf]; exact reach_of_get rest f x h
+           · simp at h
+         · simp at h)
+
+/-- A successful `readCell` reads a part of a cell that holds a value. -/
+theorem readCell_inv (id : Nat) (path : List CellStep) (st st' : InterpState) (r : ρ) (s s' : σ)
+    (x : Value) (h : runI (readCell id path : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s'))) :
+    ∃ w, st.cells[id]? = some (some w) ∧ w.get path = .ok x := by
+  unfold readCell at h
+  rw [runI_bind_ok _ _ _ _ _ _ _ _ (runI_get st r s)] at h
+  split at h
+  · rename_i w hw
+    obtain ⟨hg, -, -⟩ := runI_expect _ _ _ _ _ _ _ h
+    exact ⟨w, hw, hg⟩
+  · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+  · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+
+/-- What `loadEnumTag` reads of a host location or a packed element passed the range check; of
+    a cell, it is the tag of the value there. -/
+theorem loadEnumTag_lt (prog : Program) (host : Host ρ σ) (r : Ref) (target : TypeId)
+    (ti : TypeInfo) (variants : Array VariantInfo) (hti : prog.types[target]? = some ti)
+    (htk : ti.kind = .enum variants) (cells : Array (Option Value)) (fuel : Nat)
+    (hr : refHasType prog cells (fuel + 1) target r = true)
+    (st st' : InterpState) (rr : ρ) (s s' : σ) (hcells : st.cells = cells) (tag : Nat)
+    (h : runI (loadEnumTag prog host r target) st rr s = some (.ok (.ok (tag, st'), s'))) :
+    tag < variants.size := by
+  unfold loadEnumTag at h
+  simp only [typeInfo, expectSome, hti, pure_bind, htk] at h
+  cases r with
+  | cell id path =>
+    simp only at h
+    -- `return` leaves the block with the cell value's tag.
+    obtain ⟨x, st₁, s₁, hx, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨w, hw, hg⟩ := readCell_inv _ _ _ _ _ _ _ _ hx
+    simp only [refHasType, ← hcells, hw, reach_of_get _ _ _ hg] at hr
+    exact tag_lt hti htk hr hrest
+  | host space addr lane =>
+    have checked : ∀ {α : Type} (x : InterpM ρ σ α) (g : α → Nat) (st₀ : InterpState) (s₀ : σ),
+        runI (do let a ← x; if g a < variants.size then pure (g a) else liftHost (Fe.M.panic 0x21))
+          st₀ rr s₀ = some (.ok (.ok (tag, st'), s')) → tag < variants.size := by
+      intro α x g st₀ s₀ hx
+      obtain ⟨a, st₁, s₁, -, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hx
+      split at hrest
+      · obtain ⟨rfl, -, -⟩ := runI_pure _ _ _ _ _ _ _ hrest; assumption
+      · exact absurd hrest (runI_panic_ne _ _ _ _ _ _ _)
+    cases space <;> simp only at h
+    case storage | transient => exact checked _ _ _ _ h
+    all_goals
+      obtain ⟨layout, st₁, s₁, -, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
+      split at hrest
+      · exact checked _ _ _ _ hrest
+      · simp only [unsupported] at hrest; exact absurd hrest (runI_throw_bind_ne _ _ _ _ _ _ _ _)
+  | entryLane =>
+    simp only [unsupported] at h
+    exact absurd h (runI_throw_bind_ne _ _ _ _ _ _ _ _)
+
+/-- Every enum of the table has at most `2 ^ 64` variants (`enum_tag_bits` gives at most 64). -/
+def EnumCounts (prog : Program) : Prop :=
+  ∀ (ty : TypeId) info variants, prog.types[ty]? = some info → info.kind = .enum variants →
+    variants.size ≤ 2 ^ 64
+
+theorem tagBits_bound (n : Nat) (h : n ≤ 2 ^ 64) : n ≤ 2 ^ BodyCtx.tagBits n := by
+  simp only [BodyCtx.tagBits]
+  by_cases h1 : n - 1 < 2 ^ 8
+  · simp only [h1, ↓reduceIte]; omega
+  · by_cases h2 : n - 1 < 2 ^ 16
+    · simp only [h1, h2, ↓reduceIte]; omega
+    · by_cases h3 : n - 1 < 2 ^ 32
+      · simp only [h1, h2, h3, ↓reduceIte]; omega
+      · simp only [h1, h2, h3, ↓reduceIte]; omega
+
+theorem fits_unsigned (bits : Nat) (n : Nat) (h : n < 2 ^ bits) :
+    (⟨bits, false⟩ : IntTy).fits (n : Int) = true := by
+  rw [IntTy.fits_iff]
+  simp only [IntTy.min, IntTy.max, Bool.false_eq_true, ↓reduceIte]
+  have : (n : Int) < 2 ^ bits := by exact_mod_cast h
+  omega
+
+/-- `GetEnumTag` gives the variant of its operand as an integer of `enum_tag_ty`: of a value, its
+    tag; through an access, the tag read (in range, as `loadEnumTag` checks). -/
+theorem evalExpr_getEnumTag (prog : Program) (host : Host ρ σ) (counts : EnumCounts prog)
+    (fr : Frame) (src : Operand) (name : String) (func : Func) (result : ValueId)
+    (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.getEnumTag src) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (henv : EnvTyped prog st.cells fr)
+    (hrun : runI (evalExpr prog host fr (.getEnumTag src)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
+  obtain ⟨ei, hei, rfl⟩ : ∃ ei, prog.types[capTarget prog srcInfo.ty]? = some ei ∧ ei.kind = k := by
+    unfold kindOf at hk
+    split at hk
+    · rename_i i heq; cases hk; exact ⟨i, heq, rfl⟩
+    · simp [throw, throwThe, MonadExceptOf.throw] at hk
+  obtain ⟨ename, ekind, _⟩ := ei
+  cases ekind <;> simp only [Bool.false_eq_true] at hrest
+  all_goals first
+    | (simp [checkThat, throw, throwThe, MonadExceptOf.throw] at hrest; done)
+    | skip
+  rename_i variants
+  have hres := checkThat_ok hrest
+  have hres' : kind? prog info.ty = some (.int (BodyCtx.tagBits variants.size) false) := by simpa using hres
+  obtain ⟨ri, hri, hrk⟩ := kind?_some hres'
+  -- The tag is one of the variants.
+  simp only [evalExpr] at hrun
+  obtain ⟨tag, st₁, s₁, htag, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  have hlt : tag < variants.size := by
+    unfold enumTag at htag
+    obtain ⟨a, st₂, s₂, ha, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ htag
+    obtain ⟨hat, rfl, rfl⟩ := value_typed henv ha hsrc
+    rw [valueTy_eq fr hsrc, pure_bind] at h₂
+    obtain ⟨ti, st₃, s₃, hti, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨hti', rfl, rfl⟩ := typeInfo_run hti
+    obtain ⟨n, hn⟩ : ∃ n, typeFuel prog _ = n + 1 := typeFuel_succ prog _
+    rw [hn] at hat
+    obtain ⟨tname, tkind, _⟩ := ti
+    cases tkind
+    case capability kind target =>
+      have hcap : capTarget prog srcInfo.ty = target := by simp [capTarget, hti']
+      rw [hcap] at hei
+      cases a with
+      | ref rf =>
+        simp only [hasType, hti'] at hat
+        cases n with
+        | zero => simp [refHasType] at hat
+        | succ n =>
+          exact loadEnumTag_lt prog host rf target _ variants hei rfl _ n hat _ _ _ _ _ rfl _ h₃
+      | _ => simp [hasType, hti'] at hat
+    all_goals
+      have hcap : capTarget prog srcInfo.ty = srcInfo.ty := by simp [capTarget, hti']
+      rw [hcap] at hei
+      exact tag_lt hei rfl (by rw [← hn] at hat; exact hat) h₃
+  exact hasType_int_fuel _ _ _ ri _ _ hri hrk _
+    (fits_unsigned _ _ (Nat.lt_of_lt_of_le hlt (tagBits_bound _ (counts _ _ _ hei rfl))))
 
 end Fe.Sem
