@@ -222,4 +222,212 @@ theorem emptyValue_typed (prog : Program) : ∀ (n : Nat) (ty : TypeId) (st : In
       exact hall i _ _ (by simp) (by simp) cells
     · exact absurd h₂ (runI_throw_ne'' _ _ _ _ _ _ _)
 
+/-! ## The roots -/
+
+/-- The location `enter` gave `root`: a fresh cell between `lo` and `hi` holding nothing (a
+    local slot, an owned parameter), the caller's effect argument for its provider, a fresh cell
+    holding the root object, or none (a temporary, a capability representation). -/
+def RootRel (prog : Program) (effects : Array (Nat × Ref)) (lo : Nat) (cells : Array (Option Value))
+    (root : RootInfo) (res : Option Ref) : Prop :=
+  match root.kind with
+  | .localSlot _ | .paramPlace _ =>
+    ∃ c, res = some (.cell c []) ∧ lo ≤ c ∧ cells[c]? = some none
+  | .provider b =>
+    (∃ p, effects.find? (·.1 == b.provider) = some p ∧ res = some p.2) ∨
+    (∃ c v, res = some (.cell c []) ∧ lo ≤ c ∧ cells[c]? = some (some v) ∧
+      ∀ cs, hasType prog cs (prog.types.size + 2) root.ty v = true)
+  | .temporary _ | .capabilityRepresentation _ => res = none
+
+theorem RootRel.mono {prog : Program} {effects : Array (Nat × Ref)} {lo lo' : Nat}
+    {cells cells' : Array (Option Value)} {root : RootInfo} {res : Option Ref}
+    (h : RootRel prog effects lo cells root res) (hlo : lo' ≤ lo) (hc : CellsExtend cells cells') :
+    RootRel prog effects lo' cells' root res := by
+  rcases hk : root.kind with _ | _ | b | _ | _ <;> simp only [RootRel, hk] at h ⊢
+  · obtain ⟨c, h1, h2, h3⟩ := h
+    exact ⟨c, h1, by omega, hc _ _ h3⟩
+  · obtain ⟨c, h1, h2, h3⟩ := h
+    exact ⟨c, h1, by omega, hc _ _ h3⟩
+  · rcases h with h | ⟨c, v, h1, h2, h3, h4⟩
+    · exact Or.inl h
+    · exact Or.inr ⟨c, v, h1, by omega, hc _ _ h3, h4⟩
+  · exact h
+  · exact h
+
+/-- The effect arguments name cells below `lo`. -/
+def EffectsBelow (effects : Array (Nat × Ref)) (lo : Nat) : Prop :=
+  ∀ p ∈ effects, ∀ c path, p.2 = .cell c path → c < lo
+
+/-- A cell `RootRel` gives at or above `lo`, the effect arguments naming cells below it, is a
+    fresh one. -/
+theorem rootRel_cell_ge {prog : Program} {effects : Array (Nat × Ref)} {lo : Nat}
+    {cells : Array (Option Value)} {root : RootInfo} {res : Option Ref} {c : Nat}
+    (h : RootRel prog effects lo cells root res) (heff : EffectsBelow effects lo)
+    (hres : res = some (.cell c [])) (hc : lo ≤ c) :
+    (∃ o, cells[c]? = some o) ∧ ∀ p, effects.find? (·.1 == p) = some (p, .cell c []) → False := by
+  have hnot : ∀ p, effects.find? (·.1 == p) = some (p, .cell c []) → False := fun p hp => by
+    have := heff _ (Array.mem_of_find?_eq_some hp) c [] rfl
+    omega
+  refine ⟨?_, hnot⟩
+  rcases hk : root.kind with _ | _ | b | _ | _ <;> simp only [RootRel, hk] at h
+  · obtain ⟨c', h1, -, h3⟩ := h
+    rw [hres] at h1; cases h1; exact ⟨_, h3⟩
+  · obtain ⟨c', h1, -, h3⟩ := h
+    rw [hres] at h1; cases h1; exact ⟨_, h3⟩
+  · rcases h with ⟨p, hp, h1⟩ | ⟨c', v, h1, -, h3, -⟩
+    · rw [hres] at h1
+      have := heff p (Array.mem_of_find?_eq_some hp) c [] (Option.some.inj h1).symm
+      omega
+    · rw [hres] at h1; cases h1; exact ⟨_, h3⟩
+  · rw [hres] at h; cases h
+  · rw [hres] at h; cases h
+
+theorem runI_map {α β : Type} (f : α → β) (x : InterpM ρ σ α) (st : InterpState) (r : ρ) (s : σ)
+    (b : β) (st' : InterpState) (s' : σ)
+    (h : runI (f <$> x) st r s = some (.ok (.ok (b, st'), s'))) :
+    ∃ a, runI x st r s = some (.ok (.ok (a, st'), s')) ∧ b = f a := by
+  rw [map_eq_pure_bind] at h
+  obtain ⟨a, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+  exact ⟨a, h₁, rfl⟩
+
+/-- A fresh cell holding `x`. -/
+theorem newCell_cell_run (x : Option Value) (st : InterpState) (r : ρ) (s : σ) (res : Option Ref)
+    (st' : InterpState) (s' : σ)
+    (h : runI (some <$> (Ref.cell · []) <$> newCell x) st r s = some (.ok (.ok (res, st'), s'))) :
+    res = some (.cell st.cells.size []) ∧ st'.cells = st.cells.push x ∧ s' = s := by
+  obtain ⟨ref, h₁, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h
+  obtain ⟨c, h₂, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₁
+  obtain ⟨rfl, h₃, rfl⟩ := newCell_run _ _ _ _ _ _ _ h₂
+  exact ⟨rfl, h₃, rfl⟩
+
+theorem push_getElem?_size (cells : Array (Option Value)) (x : Option Value) :
+    (cells.push x)[cells.size]? = some x := by simp
+
+/-- One root. -/
+theorem enterRoot_run (prog : Program) (name : String) (effects : Array (Nat × Ref))
+    (root : RootInfo) (st : InterpState) (r : ρ) (s : σ) (res : Option Ref) (st' : InterpState)
+    (s' : σ) (h : runI (enterRoot prog name effects root) st r s = some (.ok (.ok (res, st'), s'))) :
+    RootRel prog effects st.cells.size st'.cells root res ∧
+      (st'.cells = st.cells ∨ (∃ x, st'.cells = st.cells.push x ∧ res = some (.cell st.cells.size []))) ∧
+      s' = s := by
+  unfold enterRoot at h
+  simp only at h
+  rcases hk : root.kind with name' | param | b | v | v <;> simp only [hk] at h
+  · obtain ⟨rfl, h₁, rfl⟩ := newCell_cell_run _ _ _ _ _ _ _ h
+    refine ⟨?_, Or.inr ⟨_, h₁, rfl⟩, rfl⟩
+    simp only [RootRel, hk]
+    exact ⟨_, rfl, Nat.le_refl _, by rw [h₁]; simp⟩
+  · obtain ⟨rfl, h₁, rfl⟩ := newCell_cell_run _ _ _ _ _ _ _ h
+    refine ⟨?_, Or.inr ⟨_, h₁, rfl⟩, rfl⟩
+    simp only [RootRel, hk]
+    exact ⟨_, rfl, Nat.le_refl _, by rw [h₁]; simp⟩
+  · simp only [RootRel, hk]
+    split at h
+    ·
+      obtain ⟨ref, h₁, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h
+      obtain ⟨hf, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
+      refine ⟨Or.inl ?_, Or.inl rfl, rfl⟩
+      cases hp : effects.find? (·.1 == b.provider) with
+      | none => simp [hp] at hf
+      | some p => simp [hp] at hf; exact ⟨p, rfl, by rw [hf]⟩
+    ·
+      obtain ⟨ref, h₁, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h
+      obtain ⟨hf, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
+      refine ⟨Or.inl ?_, Or.inl rfl, rfl⟩
+      cases hp : effects.find? (·.1 == b.provider) with
+      | none => simp [hp] at hf
+      | some p => simp [hp] at hf; exact ⟨p, rfl, by rw [hf]⟩
+    · split at h
+      · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+        rename_i fst r' hp
+        exact ⟨Or.inl ⟨(fst, r'), hp, rfl⟩, Or.inl rfl, rfl⟩
+      · obtain ⟨v, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+        obtain ⟨rfl, rfl, hv⟩ := emptyValue_typed prog _ _ _ _ _ _ _ _ h₁
+        obtain ⟨rfl, h₃, rfl⟩ := newCell_cell_run _ _ _ _ _ _ _ h₂
+        exact ⟨Or.inr ⟨_, v, rfl, Nat.le_refl _, by rw [h₃]; simp, hv⟩, Or.inr ⟨_, h₃, rfl⟩, rfl⟩
+  · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    simp only [RootRel, hk]
+    exact ⟨trivial, Or.inl trivial, trivial⟩
+  · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    simp only [RootRel, hk]
+    exact ⟨trivial, Or.inl trivial, trivial⟩
+
+theorem rootRel_cell_lt {prog : Program} {effects : Array (Nat × Ref)} {lo lo' : Nat}
+    {cells : Array (Option Value)} {root : RootInfo} {res : Option Ref} {c : Nat}
+    (h : RootRel prog effects lo' cells root res) (heff : EffectsBelow effects lo)
+    (hres : res = some (.cell c [])) (hc : c < lo') : c < lo := by
+  rcases hk : root.kind with _ | _ | b | _ | _ <;> simp only [RootRel, hk] at h
+  · obtain ⟨c', h1, h2, -⟩ := h
+    rw [hres] at h1; cases h1; omega
+  · obtain ⟨c', h1, h2, -⟩ := h
+    rw [hres] at h1; cases h1; omega
+  · rcases h with ⟨p, hp, h1⟩ | ⟨c', v, h1, h2, -⟩
+    · rw [hres] at h1
+      exact heff p (Array.mem_of_find?_eq_some hp) c [] (Option.some.inj h1).symm
+    · rw [hres] at h1; cases h1; omega
+  · rw [hres] at h; cases h
+  · rw [hres] at h; cases h
+
+/-- The roots `enter` gives. -/
+theorem enterRoots_run (prog : Program) (name : String) (effects : Array (Nat × Ref)) (lo : Nat)
+    (heff : EffectsBelow effects lo) :
+    ∀ (l : List RootInfo) (st : InterpState) (r : ρ) (s : σ) (rs : List (Option Ref))
+      (st' : InterpState) (s' : σ), lo ≤ st.cells.size →
+      runI (l.mapM (enterRoot prog name effects)) st r s = some (.ok (.ok (rs, st'), s')) →
+      s' = s ∧ rs.length = l.length ∧ CellsExtend st.cells st'.cells ∧
+      (∀ (i : Nat) root res, l[i]? = some root → rs[i]? = some res →
+        RootRel prog effects st.cells.size st'.cells root res) ∧
+      (∀ (i j c : Nat), rs[i]? = some (some (.cell c [])) → rs[j]? = some (some (.cell c [])) →
+        st.cells.size ≤ c → i = j)
+  | [], st, r, s, rs, st', s', _, h => by
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact ⟨rfl, rfl, CellsExtend.refl _, fun i _ _ h => by simp at h, fun i _ _ h => by simp at h⟩
+  | root :: l, st, r, s, rs, st', s', hlo, h => by
+    rw [List.mapM_cons] at h
+    obtain ⟨res, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨rs', st₂, s₂, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
+    obtain ⟨hrel, hcells, rfl⟩ := enterRoot_run prog name effects root st r s res st₁ s₁ h₁
+    have hext₁ : CellsExtend st.cells st₁.cells := by
+      rcases hcells with h | ⟨x, h, -⟩ <;> rw [h]
+      · exact CellsExtend.refl _
+      · exact CellsExtend.push _ _
+    have hsize₁ : st.cells.size ≤ st₁.cells.size := hext₁.size_le
+    obtain ⟨hs, hlen, hext₂, hrels, hinj⟩ :=
+      enterRoots_run prog name effects lo heff l st₁ r s₁ rs' st' s' (by omega) h₃
+    refine ⟨hs, by simp [hlen], hext₁.trans hext₂, ?_, ?_⟩
+    · rintro (_ | i) root' res' hr hres
+      · simp at hr hres; subst hr; subst hres
+        exact hrel.mono (Nat.le_refl _) hext₂
+      · simp at hr hres
+        exact (hrels i root' res' hr hres).mono hsize₁ (CellsExtend.refl _)
+    · -- The head's fresh cell is `st.cells.size`; the tail's cells at or above it are above it.
+      have htail : ∀ (j c : Nat), rs'[j]? = some (some (.cell c [])) → st.cells.size ≤ c →
+          st₁.cells.size ≤ c := by
+        intro j c hj hc
+        obtain ⟨root', hr'⟩ : ∃ root', l[j]? = some root' := by
+          have : j < rs'.length := (List.getElem?_eq_some_iff.mp hj).1
+          exact ⟨l[j]'(by omega), List.getElem?_eq_getElem _⟩
+        rcases Nat.lt_or_ge c st₁.cells.size with hlt | hge
+        · have := rootRel_cell_lt (hrels j root' _ hr' hj) heff rfl hlt
+          omega
+        · exact hge
+      have hhead : ∀ c, res = some (.cell c []) → st.cells.size ≤ c → c < st₁.cells.size := by
+        intro c hc hge
+        obtain ⟨⟨o, ho⟩, -⟩ := rootRel_cell_ge hrel
+          (fun p hp c' path hc' => Nat.lt_of_lt_of_le (heff p hp c' path hc') hlo) hc hge
+        exact (Array.getElem?_eq_some_iff.mp ho).1
+      rintro (_ | i) (_ | j) c hi hj hc
+      · rfl
+      · simp at hi hj
+        have := hhead c hi hc
+        have := htail j c hj hc
+        omega
+      · simp at hi hj
+        have := hhead c hj hc
+        have := htail i c hi hc
+        omega
+      · simp at hi hj
+        exact congrArg (· + 1) (hinj i j c hi hj (htail i c hi hc))
+
 end Fe.Sem
