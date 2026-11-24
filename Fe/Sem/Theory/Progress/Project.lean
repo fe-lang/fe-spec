@@ -25,10 +25,10 @@ theorem zip_all_get {α β : Type} {p : α × β → Bool} {a : Array α} {b : A
   rwa [Array.getElem_zip] at this
 
 /-- A typed value of a product type has the field the type has, of the field's type. -/
-theorem hasType_field {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    {v : Value} (h : hasType prog cells (fuel + 1) ty v = true) {fields : Array TypeId}
+theorem hasType_field {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    {v : Value} (h : hasType prog tys (fuel + 1) ty v = true) {fields : Array TypeId}
     (hpf : productFields prog ty = some fields) {i : Nat} {ty' : TypeId} (hi : fields[i]? = some ty') :
-    ∃ xs : Array Value, v = .agg xs ∧ ∃ hx : i < xs.size, hasType prog cells fuel ty' xs[i] = true := by
+    ∃ xs : Array Value, v = .agg xs ∧ ∃ hx : i < xs.size, hasType prog tys fuel ty' xs[i] = true := by
   have hlt : i < fields.size := (Array.getElem?_eq_some_iff.mp hi).1
   have hget : fields[i] = ty' := (Array.getElem?_eq_some_iff.mp hi).2
   unfold productFields kind? at hpf
@@ -61,10 +61,10 @@ theorem hasType_field {prog : Program} {cells : Array (Option Value)} {fuel : Na
         simpa [hget] using this
 
 /-- A typed value of an array type has every element below the length, of the element type. -/
-theorem hasType_elem {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    {v : Value} (h : hasType prog cells (fuel + 1) ty v = true) {elem : TypeId} {len : Nat}
+theorem hasType_elem {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    {v : Value} (h : hasType prog tys (fuel + 1) ty v = true) {elem : TypeId} {len : Nat}
     (hk : kind? prog ty = some (.array elem len)) {i : Nat} (hi : i < len) :
-    ∃ xs : Array Value, v = .agg xs ∧ ∃ hx : i < xs.size, hasType prog cells fuel elem xs[i] = true := by
+    ∃ xs : Array Value, v = .agg xs ∧ ∃ hx : i < xs.size, hasType prog tys fuel elem xs[i] = true := by
   unfold kind? at hk
   unfold hasType at h
   cases hty : prog.types[ty]? with
@@ -107,11 +107,11 @@ def Step.plain : Step → Bool
 
 /-- `ProjectValue` along a path of fields and constant indices the typing rules accept, of a
     value of the path's start type with fuel for the path. -/
-theorem projectValue_path_noMal (c : BodyCtx) (fr : Frame) (cells : Array (Option Value))
+theorem projectValue_path_noMal (c : BodyCtx) (fr : Frame) (tys : Array TypeId)
     (st : InterpState) (r : ρ) (s : σ) :
     ∀ (path : List Step) (ty ty' : TypeId) (v : Value) (fuel : Nat),
       c.pathTy ty path = .ok ty' → path.all Step.plain = true → path.length < fuel →
-      hasType c.prog cells fuel ty v = true →
+      hasType c.prog tys fuel ty v = true →
       NoMal (path.foldlM (projectValue fr) v : InterpM ρ σ Value) st r s
   | [], _, _, v, _, _, _, _, _ => NoMal.pure v st r s
   | step :: path, ty, ty', v, fuel, hpath, hplain, hlen, hv => by
@@ -122,9 +122,9 @@ theorem projectValue_path_noMal (c : BodyCtx) (fr : Frame) (cells : Array (Optio
     obtain ⟨hp, hplain⟩ := hplain
     simp only [List.length_cons] at hlen
     simp only [List.foldlM_cons]
-    have hnext : ∀ (x : Value), hasType c.prog cells fuel mid x = true →
+    have hnext : ∀ (x : Value), hasType c.prog tys fuel mid x = true →
         NoMal (path.foldlM (projectValue fr) x : InterpM ρ σ Value) st r s := fun x hx =>
-      projectValue_path_noMal c fr cells st r s path mid ty' x fuel hrest hplain (by omega) hx
+      projectValue_path_noMal c fr tys st r s path mid ty' x fuel hrest hplain (by omega) hx
     match step, hp with
     | .field i, _ =>
       simp only [BodyCtx.stepTy] at hstep

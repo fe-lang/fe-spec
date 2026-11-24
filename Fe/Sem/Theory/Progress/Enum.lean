@@ -22,7 +22,7 @@ theorem Value.tag_returns (i : Nat) (xs : Array Value) (st : InterpState) (r : �
     findings C2 and C3 where it does not); a host reference outside contract state needs the
     type's memory layout (finding C7). -/
 def TagReadable (prog : Program) (st : InterpState) (target : TypeId) : Ref → Prop
-  | .cell id path => ∃ v i xs, st.cells[id]? = some (some v) ∧ v.reach path = some (some (.variant i xs))
+  | .cell id path => ∃ v i xs, st.cells[id]? = some (some v) ∧ v.reachPart path = some (some (.variant i xs))
   | .host space _ _ => space = .storage ∨ space = .transient ∨
       ∃ info, prog.types[target]? = some info ∧ info.memory.isSome
   | .entryLane .. => True

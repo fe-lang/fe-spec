@@ -59,8 +59,8 @@ theorem valueTy_ok {c : BodyCtx} {v : ValueId} {ty : TypeId} (h : c.valueTy v = 
   · cases h
 
 /-- A typed value of an integer type is an integer. -/
-theorem hasType_int_shape {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
+theorem hasType_int_shape {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    {v : Value} (h : hasType prog tys fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) {bits : Nat} {signed : Bool}
     (hk : info.kind = .int bits signed) : ∃ n, v = .int n ∧ (⟨bits, signed⟩ : IntTy).fits n := by
   cases fuel with
@@ -74,8 +74,8 @@ theorem hasType_int_shape {prog : Program} {cells : Array (Option Value)} {fuel 
     cases v <;> simp_all
 
 /-- A typed value of a pointer type is a pointer. -/
-theorem hasType_ptr_shape {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
+theorem hasType_ptr_shape {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    {v : Value} (h : hasType prog tys fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) {pointee : TypeId} {space : AddressSpace}
     (hk : info.kind = .ptr pointee space) : ∃ a, v = .ptr a := by
   cases fuel with
@@ -89,8 +89,8 @@ theorem hasType_ptr_shape {prog : Program} {cells : Array (Option Value)} {fuel 
     cases v <;> simp_all
 
 /-- A typed value of an enum type is a variant of it. -/
-theorem hasType_enum_shape {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
+theorem hasType_enum_shape {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    {v : Value} (h : hasType prog tys fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) {variants : Array VariantInfo}
     (hk : info.kind = .enum variants) : ∃ i xs, v = .variant i xs ∧ i < variants.size := by
   cases fuel with
@@ -178,7 +178,7 @@ theorem evalExpr_arrayRepeat_noMal (name : String) (func : Func) (result : Value
 
 /-- `Unary`: an integer operand is of an integer type (`hasType`). -/
 theorem evalExpr_unary_noMal (op : UnOp) (value : Operand) (info : ValueInfo)
-    (hinfo : fr.body.values[value.value]? = some info) (henv : EnvTyped prog st.cells fr)
+    (hinfo : fr.body.values[value.value]? = some info) (henv : EnvTyped prog st.tys fr)
     (h : Defined fr value.value) :
     NoMal (evalExpr prog host fr (.unary op value)) st r s := by
   obtain ⟨x, hx⟩ := h
@@ -193,7 +193,7 @@ theorem evalExpr_unary_noMal (op : UnOp) (value : Operand) (info : ValueInfo)
 
 /-- `Binary`: as `Unary`, for the left operand, whose type `binaryValue` takes. -/
 theorem evalExpr_binary_noMal (op : BinOp) (lhs rhs : Operand) (info : ValueInfo)
-    (hinfo : fr.body.values[lhs.value]? = some info) (henv : EnvTyped prog st.cells fr)
+    (hinfo : fr.body.values[lhs.value]? = some info) (henv : EnvTyped prog st.tys fr)
     (hl : Defined fr lhs.value) (hr : Defined fr rhs.value) :
     NoMal (evalExpr prog host fr (.binary op lhs rhs)) st r s := by
   obtain ⟨x, hx⟩ := hl
@@ -213,7 +213,7 @@ theorem evalExpr_binary_noMal (op : BinOp) (lhs rhs : Operand) (info : ValueInfo
 theorem evalExpr_pointerCast_noMal (name : String) (func : Func) (result : ValueId)
     (value : Operand) (to : TypeId) (info : ValueInfo)
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.pointerCast value to) = .ok ())
-    (hinfo : fr.body.values[value.value]? = some info) (henv : EnvTyped prog st.cells fr)
+    (hinfo : fr.body.values[value.value]? = some info) (henv : EnvTyped prog st.tys fr)
     (h : Defined fr value.value) :
     NoMal (evalExpr prog host fr (.pointerCast value to)) st r s := by
   obtain ⟨x, hx⟩ := h

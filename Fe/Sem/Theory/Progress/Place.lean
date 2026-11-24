@@ -13,8 +13,8 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-theorem newCell_returns (v : Option Value) (st : InterpState) (r : ρ) (s : σ) :
-    Returns (newCell v : InterpM ρ σ Nat) st r s st.cells.size ⟨st.cells.push v⟩ s := rfl
+theorem newCell_returns (ty : TypeId) (v : Option Value) (st : InterpState) (r : ρ) (s : σ) :
+    Returns (newCell ty v : InterpM ρ σ Nat) st r s st.cells.size ⟨st.cells.push v, st.tys.push ty⟩ s := rfl
 
 theorem Frame.setRoot_returns (fr : Frame) (root : RootId) (ref : Ref) (h : root < fr.roots.size)
     (st : InterpState) (r : ρ) (s : σ) :
@@ -50,7 +50,7 @@ theorem placeBase_root_noMal (prog : Program) (fr : Frame) (place : Place) (root
       rcases hk with hk | hk <;> simp only [hk] <;>
       · refine NoMal.bind_returns (Returns.pure v st r s) ?_
         refine NoMal.bind_returns (Frame.value_returns fr v x hx st r s) ?_
-        refine NoMal.bind_returns (newCell_returns _ st r s) ?_
+        refine NoMal.bind_returns (newCell_returns _ _ st r s) ?_
         exact NoMal.bind_returns (Frame.setRoot_returns fr root _ hlt _ r s) (NoMal.pure _ _ _ _)
 
 /-- A capability target base: the carrier is defined, of a capability type

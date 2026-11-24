@@ -90,7 +90,7 @@ theorem c2_checked : CheckedButDefinedness c2Body :=
 
 def c2Machine : Machine := ⟨[frame c2Body 1 #[some (.variant 0 #[]), none] #[]]⟩
 
-theorem c2_typed : (Machine.violation (program c2Body) #[] c2Machine).isNone = true := by
+theorem c2_typed : (Machine.violation (program c2Body) {} c2Machine).isNone = true := by
   decide +kernel
 
 /-- The step fails: "a value of variant 0 projected as variant 1". -/
@@ -122,9 +122,9 @@ theorem c3_checked : CheckedButDefinedness c3Body :=
 
 def c3Machine : Machine := ⟨[frame c3Body 0 #[none] #[some (.cell 0 [])]]⟩
 
-def c3State : InterpState := ⟨#[none]⟩
+def c3State : InterpState := ⟨#[none], #[1]⟩
 
-theorem c3_typed : (Machine.violation (program c3Body) c3State.cells c3Machine).isNone = true := by
+theorem c3_typed : (Machine.violation (program c3Body) c3State c3Machine).isNone = true := by
   decide +kernel
 
 /-- Two steps fail: "read of cell 0 before it is initialized". -/
@@ -153,7 +153,7 @@ theorem c17_checked : CheckedButDefinedness c17Body :=
 
 def c17Machine : Machine := ⟨[frame c17Body 1 #[some (.variant 0 #[])] #[]]⟩
 
-theorem c17_typed : (Machine.violation (program c17Body) #[] c17Machine).isNone = true := by
+theorem c17_typed : (Machine.violation (program c17Body) {} c17Machine).isNone = true := by
   decide +kernel
 
 /-- The step fails: "no case for variant 0". -/
@@ -172,7 +172,7 @@ theorem c18_checked : CheckedButDefinedness c18Body :=
 
 def c18Machine : Machine := ⟨[frame c18Body 0 #[] #[]]⟩
 
-theorem c18_typed : (Machine.violation (program c18Body) #[] c18Machine).isNone = true := by
+theorem c18_typed : (Machine.violation (program c18Body) {} c18Machine).isNone = true := by
   decide +kernel
 
 theorem c18_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
@@ -181,8 +181,8 @@ theorem c18_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
 
 /-! ## No frame: the theorem needs a structural invariant -/
 
-theorem empty_typed (prog : Program) (cells : Array (Option Value)) :
-    Machine.violation prog cells ⟨[]⟩ = none := rfl
+theorem empty_invariant (prog : Program) : Machine.Invariant prog {} ⟨[]⟩ :=
+  ⟨by simp [Machine.violation, cellViolation], fun _ h => by cases h⟩
 
 theorem empty_malformed {ρ σ : Type} (prog : Program) (host : Host ρ σ) (st : InterpState) (r : ρ)
     (s : σ) : ∃ what, runI (step prog host ⟨[]⟩) st r s = some (.ok (.error (.malformed what), s)) :=

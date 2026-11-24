@@ -45,8 +45,8 @@ theorem intTyOf_returns (prog : Program) (ty : TypeId) (t : IntTy) (h : intTy? p
   exact Returns.pure t st r s
 
 /-- An integer of type `ty` makes `ty` an integer type, which it fits. -/
-theorem intTy?_of_hasType_int (prog : Program) (cells : Array (Option Value)) (fuel : Nat)
-    (ty : TypeId) (n : Int) (h : hasType prog cells fuel ty (.int n) = true) :
+theorem intTy?_of_hasType_int (prog : Program) (tys : Array TypeId) (fuel : Nat)
+    (ty : TypeId) (n : Int) (h : hasType prog tys fuel ty (.int n) = true) :
     ∃ t, intTy? prog ty = some t ∧ t.fits n = true := by
   cases fuel with
   | zero => simp [hasType] at h
@@ -63,18 +63,34 @@ theorem IntTy.nonneg_of_fits (bits : Nat) (n : Int) (h : (⟨bits, false⟩ : In
 
 /-! ## The cell store -/
 
+/-- What `path` reaches of `v`: `some (some part)`, `some none` through a variant the value is
+    not, `none` off its shape (the former `Value.reach` of `Typing.lean`). -/
+def Value.reachPart : Value → List CellStep → Option (Option Value)
+  | v, [] => some (some v)
+  | .agg fields, .field i :: rest | .agg fields, .index i :: rest =>
+    match fields[i]? with
+    | some f => reachPart f rest
+    | none => none
+  | .variant idx fields, .variant v i :: rest =>
+    if idx == v then
+      match fields[i]? with
+      | some f => reachPart f rest
+      | none => none
+    else some none
+  | _, _ :: _ => none
+
 /-- A path that reaches a part of a value reads it. -/
 theorem Value.get_of_reach : ∀ (path : List CellStep) (v p : Value),
-    v.reach path = some (some p) → v.get path = .ok p
-  | [], v, p, h => by simp_all [Value.reach, Value.get, pure, Except.pure]
+    v.reachPart path = some (some p) → v.get path = .ok p
+  | [], v, p, h => by simp_all [Value.reachPart, Value.get, pure, Except.pure]
   | .field i :: rest, .agg fields, p, h | .index i :: rest, .agg fields, p, h => by
-    simp only [Value.reach] at h
+    simp only [Value.reachPart] at h
     simp only [Value.get]
     cases hf : fields[i]? with
     | none => simp [hf] at h
     | some f => simp only [hf] at h ⊢; exact Value.get_of_reach rest f p h
   | .variant var i :: rest, .variant tag fields, p, h => by
-    simp only [Value.reach] at h
+    simp only [Value.reachPart] at h
     simp only [Value.get]
     by_cases ht : tag = var
     · subst ht
@@ -93,14 +109,14 @@ theorem Value.get_of_reach : ∀ (path : List CellStep) (v p : Value),
   | .variant .. :: _, .int _, _, h | .variant .. :: _, .bool _, _, h
   | .variant .. :: _, .word _, _, h | .variant .. :: _, .agg _, _, h
   | .variant .. :: _, .ptr _, _, h | .variant .. :: _, .ref _, _, h
-  | .variant .. :: _, .item, _, h => by simp [Value.reach] at h
+  | .variant .. :: _, .item, _, h => by simp [Value.reachPart] at h
 
 /-- A path that reaches a part of a value can be written. -/
 theorem Value.set_of_reach : ∀ (path : List CellStep) (v p x : Value),
-    v.reach path = some (some p) → ∃ v', v.set path x = .ok v'
+    v.reachPart path = some (some p) → ∃ v', v.set path x = .ok v'
   | [], v, p, x, _ => ⟨x, rfl⟩
   | .field i :: rest, .agg fields, p, x, h | .index i :: rest, .agg fields, p, x, h => by
-    simp only [Value.reach] at h
+    simp only [Value.reachPart] at h
     simp only [Value.set]
     cases hf : fields[i]? with
     | none => simp [hf] at h
@@ -109,7 +125,7 @@ theorem Value.set_of_reach : ∀ (path : List CellStep) (v p x : Value),
       obtain ⟨w, hw⟩ := Value.set_of_reach rest f p x h
       exact ⟨.agg (fields.set! i w), by simp [hw, bind, Except.bind, pure, Except.pure]⟩
   | .variant var i :: rest, .variant tag fields, p, x, h => by
-    simp only [Value.reach] at h
+    simp only [Value.reachPart] at h
     simp only [Value.set]
     by_cases ht : tag = var
     · subst ht
@@ -131,11 +147,11 @@ theorem Value.set_of_reach : ∀ (path : List CellStep) (v p x : Value),
   | .variant .. :: _, .int _, _, _, h | .variant .. :: _, .bool _, _, _, h
   | .variant .. :: _, .word _, _, _, h | .variant .. :: _, .agg _, _, _, h
   | .variant .. :: _, .ptr _, _, _, h | .variant .. :: _, .ref _, _, _, h
-  | .variant .. :: _, .item, _, _, h => by simp [Value.reach] at h
+  | .variant .. :: _, .item, _, _, h => by simp [Value.reachPart] at h
 
 /-- A read of a cell that holds a value the path reaches into. -/
 theorem readCell_returns (id : Nat) (path : List CellStep) (v p : Value) (st : InterpState)
-    (hcell : st.cells[id]? = some (some v)) (hreach : v.reach path = some (some p)) (r : ρ) (s : σ) :
+    (hcell : st.cells[id]? = some (some v)) (hreach : v.reachPart path = some (some p)) (r : ρ) (s : σ) :
     Returns (readCell id path : InterpM ρ σ Value) st r s p st s := by
   unfold readCell
   rw [Returns, runI_bind_eq]
@@ -151,7 +167,7 @@ theorem readCell_returns (id : Nat) (path : List CellStep) (v p : Value) (st : I
     that part.  The `refHasType` cases it leaves out (a cell holding nothing; a path through a
     variant the value is not now) are findings C3 and C2. -/
 theorem readCell_noMal_of_reach (id : Nat) (path : List CellStep) (st : InterpState)
-    (h : ∃ v p, st.cells[id]? = some (some v) ∧ v.reach path = some (some p)) (r : ρ) (s : σ) :
+    (h : ∃ v p, st.cells[id]? = some (some v) ∧ v.reachPart path = some (some p)) (r : ρ) (s : σ) :
     NoMal (readCell id path : InterpM ρ σ Value) st r s := by
   obtain ⟨v, p, hcell, hreach⟩ := h
   exact NoMal.of_returns (readCell_returns id path v p st hcell hreach r s)
@@ -159,7 +175,7 @@ theorem readCell_noMal_of_reach (id : Nat) (path : List CellStep) (st : InterpSt
 /-- A write into a cell that holds a value the path reaches into, or a whole write into a cell
     that exists. -/
 theorem writeCell_noMal (id : Nat) (path : List CellStep) (x : Value) (st : InterpState)
-    (h : (∃ v p, st.cells[id]? = some (some v) ∧ v.reach path = some (some p)) ∨
+    (h : (∃ v p, st.cells[id]? = some (some v) ∧ v.reachPart path = some (some p)) ∨
       (st.cells[id]? = some none ∧ path = [])) (r : ρ) (s : σ) :
     NoMal (writeCell id path x : InterpM ρ σ Unit) st r s := by
   have hlt : id < st.cells.size := by
