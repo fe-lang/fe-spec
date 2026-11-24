@@ -1,5 +1,6 @@
 import Fe.Sem.Lemmas.Run
 import Fe.Sem.Lemmas.Layout
+import Fe.Sem.Lemmas.Machine
 
 /-!
 # Symbolic execution tactics
@@ -127,5 +128,43 @@ macro_rules | `(tactic| fe_step [$ts,*]) => `(tactic| (rw [go_run]; fe_look [$ts
 syntax "fe_run" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
 macro_rules | `(tactic| fe_run) => `(tactic| fe_run [fe_sem])
 macro_rules | `(tactic| fe_run [$ts,*]) => `(tactic| repeat fe_step [$ts,*])
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+open Lean Elab Tactic Meta
+
+/-- Whether the goal's next machine (the first `run _ _ m` in it) has one frame, at the start of
+    block `b` with no work items: the head of a loop, where an induction hypothesis applies. -/
+def atBlockStart (b : Nat) : TacticM Bool := do
+  let goal ← instantiateMVars (← getMainTarget)
+  let some e := goal.find? (fun e => e.isAppOfArity ``run 5) | return false
+  let m := e.appArg!
+  let_expr Machine.mk frames := m | return false
+  let_expr List.cons _ fr rest := frames | return false
+  unless rest.isAppOf ``List.nil do return false
+  let args := fr.getAppArgs
+  unless fr.isAppOf ``Frame.mk && args.size ≥ 4 do return false
+  let some blk := (← whnfR args[2]!).rawNatLit? <|> (args[2]!.nat?) | return false
+  let some stmt := (← whnfR args[3]!).rawNatLit? <|> (args[3]!.nat?) | return false
+  let workEmpty := args.size > 9 && (args[9]!.isAppOf ``List.nil)
+  return blk == b && stmt == 0 && workEmpty
+
+/-- `fe_run_to b [lemmas]`: at least one machine step, then steps until the machine is at the
+    start of block `b` (`atBlockStart`), or no step applies. -/
+syntax "fe_run_to " num (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
+
+elab_rules : tactic
+  | `(tactic| fe_run_to $b:num $[[$ts,*]]?) => do
+    let stepTac ← match ts with
+      | some ts => `(tactic| fe_step [$ts,*])
+      | none => `(tactic| fe_step)
+    evalTactic stepTac
+    let mut fuel := 10000
+    while fuel > 0 do
+      fuel := fuel - 1
+      if ← atBlockStart b.getNat then return
+      try evalTactic stepTac catch _ => return
 
 end Fe.Sem
