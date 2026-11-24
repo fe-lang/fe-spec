@@ -607,6 +607,10 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
         let .int n := w | malformed "keccak of a word that is no integer"
         pure (bytes ++ natBytes n.toNat 32)
       res (← liftHost (host.keccak256 bytes))
+    -- An implementation-defined constant: whether the target destroys a value of the type.
+    | .NeedsDrop => do
+      let ty ← expectSome "needs_drop without a type argument" tyArgs[0]?
+      pure (.bool (← typeInfo prog ty).needsDrop)
     | .PtrOffsetBytes => res (((← word 0) + (← word 1)) % wordMod)
     | .PtrEq => pure (.bool ((← word 0) == (← word 1)))
     | .Revert => liftHost (Fe.M.revert (← mem (← word 0) (← word 1)))

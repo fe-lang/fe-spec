@@ -159,25 +159,25 @@ def codecProgram : Program := {
   types := #[
     { name := "u8", kind := .int 8 false, memory := some ⟨1, none⟩,
       storage := some ⟨1, none, some 1, #[]⟩, pinned := none, dynString := false,
-      dropGlue := false, dropImpl := none },
+      dropGlue := false, needsDrop := false, dropImpl := none },
     { name := "i8", kind := .int 8 true, memory := some ⟨1, none⟩,
       storage := some ⟨1, none, some 1, #[]⟩, pinned := none, dynString := false,
-      dropGlue := false, dropImpl := none },
+      dropGlue := false, needsDrop := false, dropImpl := none },
     { name := "bool", kind := .bool, memory := some ⟨1, none⟩,
       storage := some ⟨1, none, some 1, #[]⟩, pinned := none, dynString := false,
-      dropGlue := false, dropImpl := none },
+      dropGlue := false, needsDrop := false, dropImpl := none },
     { name := "E", kind := .enum #[⟨some "A", #[]⟩, ⟨some "B", #[]⟩],
       memory := some ⟨1, some (.enum 1 1 (some #[#[], #[]]))⟩,
       storage := some ⟨1, none, none, #[]⟩, pinned := none, dynString := false,
-      dropGlue := false, dropImpl := none },
+      dropGlue := false, needsDrop := false, dropImpl := none },
     -- An `Address`-like newtype: a `u256` field in a lane of 20 bytes.
     { name := "Address", kind := .struct #[⟨some "inner", 5⟩],
       memory := some ⟨32, some (.product (some #[0]))⟩,
       storage := some ⟨1, some #[⟨0, none, false, false, false⟩], some 20, #[true]⟩,
-      pinned := none, dynString := false, dropGlue := false, dropImpl := none },
+      pinned := none, dynString := false, dropGlue := false, needsDrop := false, dropImpl := none },
     { name := "u256", kind := .int 256 false, memory := some ⟨32, none⟩,
       storage := some ⟨1, none, none, #[]⟩, pinned := none, dynString := false,
-      dropGlue := false, dropImpl := none }]
+      dropGlue := false, needsDrop := false, dropImpl := none }]
   funcs := #[]
   contract := default }
 
@@ -454,6 +454,7 @@ def u256Info : TypeInfo where
   pinned := none
   dynString := false
   dropGlue := false
+  needsDrop := false
   dropImpl := none
 
 def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string }

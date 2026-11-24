@@ -106,6 +106,9 @@ structure TypeInfo where
   pinned : Option AddressSpace
   dynString : Bool
   dropGlue : Bool
+  /-- Whether destroying a value of the type does anything on the target: the compiler's
+      `runtime_needs_drop`, which `core::mem::needs_drop` is. -/
+  needsDrop : Bool
   /-- The `Drop::drop` instance that destroys a value of the type, if it implements `Drop`. -/
   dropImpl : Option FuncId
   deriving Repr, BEq, Inhabited
