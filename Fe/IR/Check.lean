@@ -19,9 +19,10 @@ import Fe.IR.Program
 
 * every use of a value is defined on every path to it (`checkDefinedBeforeUse`).
 
-The typing of expressions, places and statements (`verify.rs`'s rules) is not checked here yet, nor that every `Drop`
-has drop elaboration: the compiler gives none for a drop it finds unreachable, such as one after
-a call that never returns, and the interpreter reports one it reaches without it.
+* every `Drop` that can run has drop elaboration, and a body that cannot return reaches no
+  `Return` (`checkExecutable`).
+
+The typing of expressions, places and statements (`verify.rs`'s rules) is not checked here yet.
 -/
 
 namespace Fe.IR
@@ -268,6 +269,47 @@ def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
     for v in terminatorUses b.terminator do
       checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
 
+/-- The statement at which block `b` calls a callee that cannot return (`divergence` of the
+    access analysis, `check.rs`): its later statements and terminator never run. -/
+def divergence (prog : Program) (b : Block) : Option Nat :=
+  b.statements.findIdx? fun s => match s.kind with
+    | .define _ (.call _ callee _ _) => prog.funcs[callee]?.map (·.mayReturn) == some false
+    | _ => false
+
+/-- The blocks that can run: those reached from the entry along successors of blocks that do not
+    diverge (`executable_flow`, `control.rs`). -/
+def reachedBlocks (prog : Program) (body : Body) : Array Bool := Id.run do
+  let mut reached := (Array.replicate body.blocks.size false).set! body.entry true
+  let mut stack := [body.entry]
+  for _ in [0:body.blocks.size] do
+    let mut next := []
+    for b in stack do
+      let some block := body.blocks[b]? | continue
+      if (divergence prog block).isSome then continue
+      for succ in successors block.terminator do
+        if !reached[succ]! then
+          reached := reached.set! succ true
+          next := succ :: next
+    stack := next
+  reached
+
+/-- What the drop elaboration and `mayReturn` promise of the blocks that can run.  The
+    elaboration (`drop_elaboration`, `check.rs`) covers the statements of reached blocks up to a
+    diverging call, so every `Drop` among them has its parts; a body whose `mayReturn` is false
+    reaches no `Return` or `Yield` (`semantic_may_return`, `control.rs`).  `mayReturn` of an
+    intrinsic is taken as given. -/
+def checkExecutable (prog : Program) (f : Func) (body : Body) : CheckM Unit := do
+  let reached := reachedBlocks prog body
+  for (b, i) in body.blocks.zipIdx do
+    unless reached[i]! do continue
+    let cut := divergence prog b
+    for (s, j) in b.statements.zipIdx do
+      if cut.all (j ≤ ·) && s.kind matches .drop _ then
+        checkThat (body.drops.any (·.drops.any (·.statement == s.id))) fun _ =>
+          s!"{f.name}: the drop at statement {s.id} of block {i} has no drop elaboration"
+    if cut.isNone && !f.mayReturn && b.terminator matches .return _ | .yield .. then
+      throw s!"{f.name}: block {i} returns from a body that cannot return"
+
 /-- Whether function `f` is a body of owner `owner`. -/
 def Program.isBody (prog : Program) (f : FuncId) (owner : Owner) : Bool :=
   match prog.funcs[f]? with
@@ -287,6 +329,7 @@ def Program.check (prog : Program) : CheckM Unit := do
       checkTy prog f.name result
       checkBody prog f.name body
       checkDefinedBeforeUse f.name body
+      checkExecutable prog f body
   let c := prog.contract
   c.fields.forM fun field => checkTy prog s!"field {field.name}" field.ty
   checkThat (prog.isBody c.init.func .init) fun _ => "the entry plan's init is no init body"

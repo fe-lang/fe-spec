@@ -585,7 +585,7 @@ def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
   version := 1
   target := ⟨"evm", 256⟩
   types := #[u256Info, stringInfo]
-  funcs := #[⟨"f", .body .func false false 0 (miniBody blocks values inputs roots)⟩]
+  funcs := #[⟨"f", true, .body .func false false 0 (miniBody blocks values inputs roots)⟩]
   contract := default
 
 def fieldProvider : RootInfo where
@@ -638,6 +638,23 @@ def malformedTests : TestM Unit := do
   check "a use defined on one path only is rejected" (!defined
     (#[⟨#[], #[], .branch ⟨1, .copy⟩ ⟨1, #[]⟩ ⟨2, #[]⟩⟩,
       ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  -- Drops that can run, and bodies that cannot return (`checkExecutable`): f1 cannot return.
+  let executable := fun (mayReturn : Bool) (blocks : Array Block) =>
+    let p := mini blocks 2
+    let f := { p.funcs[0]! with mayReturn }
+    let p := { p with funcs := #[f, { f with name := "g", mayReturn := false }] }
+    checkExecutable p f (miniBody blocks 2 #[] #[]) matches .ok ()
+  let stop : Statement := ⟨0, .define 1 (.call "" 1 #[] #[])⟩
+  let drop : Statement := ⟨1, .drop (.value 0)⟩
+  check "a drop after a call that cannot return needs no elaboration" (executable true
+    #[⟨#[], #[stop, drop], ret⟩])
+  check "a drop before a call that cannot return needs elaboration" (!executable true
+    #[⟨#[], #[drop, stop], ret⟩])
+  check "a drop reached only past a call that cannot return needs no elaboration"
+    (executable true #[⟨#[], #[stop], .goto ⟨1, #[]⟩⟩, ⟨#[], #[drop], ret⟩])
+  check "a body that cannot return reaches no return" (!executable false #[⟨#[], #[], ret⟩])
+  check "a body that cannot return may end in a call that cannot" (executable false
+    #[⟨#[], #[stop], ret⟩])
 
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 
