@@ -189,3 +189,31 @@ theorem empty_malformed {ρ σ : Type} (prog : Program) (host : Host ρ σ) (st 
   ⟨_, rfl⟩
 
 end Fe.Sem.Counterexamples
+
+namespace Fe.Sem.Counterexamples
+
+open Fe.IR
+
+/-- Each counterexample machine satisfies the redesigned invariant (`Machine.Invariant`: no
+    violation, and every frame runs the body of its function). -/
+theorem frame_ofProgram (b : Body) (stmt : Nat) (env : Array (Option Value))
+    (roots : Array (Option Ref)) : Frame.ofProgram (program b) 1024 (frame b stmt env roots) :=
+  ⟨⟨_, .init, false, false, 0, rfl, rfl⟩, fun _ h => by simp [frame] at h⟩
+
+theorem c2_invariant : Machine.Invariant (program c2Body) {} c2Machine :=
+  ⟨Option.isNone_iff_eq_none.mp c2_typed, fun fr h => by
+    simp [c2Machine] at h; subst h; exact frame_ofProgram _ _ _ _⟩
+
+theorem c3_invariant : Machine.Invariant (program c3Body) c3State c3Machine :=
+  ⟨Option.isNone_iff_eq_none.mp c3_typed, fun fr h => by
+    simp [c3Machine] at h; subst h; exact frame_ofProgram _ _ _ _⟩
+
+theorem c17_invariant : Machine.Invariant (program c17Body) {} c17Machine :=
+  ⟨Option.isNone_iff_eq_none.mp c17_typed, fun fr h => by
+    simp [c17Machine] at h; subst h; exact frame_ofProgram _ _ _ _⟩
+
+theorem c18_invariant : Machine.Invariant (program c18Body) {} c18Machine :=
+  ⟨Option.isNone_iff_eq_none.mp c18_typed, fun fr h => by
+    simp [c18Machine] at h; subst h; exact frame_ofProgram _ _ _ _⟩
+
+end Fe.Sem.Counterexamples
