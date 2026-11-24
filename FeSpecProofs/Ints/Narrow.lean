@@ -1,4 +1,4 @@
-import Proofs.Programs.Ints
+import FeSpecProofs.Programs.Ints
 import Fe.Sem.Lemmas.Tactic
 
 /-!

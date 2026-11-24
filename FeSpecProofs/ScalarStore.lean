@@ -1,4 +1,4 @@
-import Proofs.Programs.ScalarStore
+import FeSpecProofs.Programs.ScalarStore
 import Fe.Sem.Lemmas.Tactic
 import Fe.Host.Reference
 import Fe.Sem.Contract
@@ -192,9 +192,7 @@ theorem get_entry_spec (host : Host ρ σ) (s : InterpState) :
       scalarStore.types_get_0 rfl rfl]
     have e1 : ∀ p : Nat, (p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 + 0) % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
       intro p; omega
-    have e2 : ∀ w : Nat, (((w % 115792089237316195423570985008687907853269984665640564039457584007913129639936 : Nat) : Int) % 115792089237316195423570985008687907853269984665640564039457584007913129639936).toNat = w % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
-      intro w; omega
-    simp only [e1, e2]
+    simp only [e1]
     apply bind_congr; intro u2
     fe_run [Nat.mod_mod]
     apply bind_congr; intro d
@@ -251,8 +249,6 @@ theorem set_entry_spec (host : Host ρ σ) (s : InterpState) :
       fe_simp [entryEffects, fieldRef, callFunc]
       fe_run [storeState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false _
         (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
-      apply bind_congr; intro u
-      fe_run
   · fe_simp [hcv]
 
 /-- FeScalarStore's runtime entry on any host, as host operations. -/

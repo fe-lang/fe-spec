@@ -1,10 +1,10 @@
 import Tests.Support
-import Proofs.Programs.ScalarStore
-import Proofs.Programs.Ints
-import Proofs.Programs.Enums
-import Proofs.Programs.Loops
-import Proofs.Programs.LaneHolds
-import Proofs.Programs.Erc20
+import FeSpecProofs.Programs.ScalarStore
+import FeSpecProofs.Programs.Ints
+import FeSpecProofs.Programs.Enums
+import FeSpecProofs.Programs.Loops
+import FeSpecProofs.Programs.LaneHolds
+import FeSpecProofs.Programs.Erc20
 
 /-!
 # The loader against the runtime reader

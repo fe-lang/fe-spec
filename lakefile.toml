@@ -1,6 +1,6 @@
 name = "fe-spec"
 version = "0.1.0"
-defaultTargets = ["Fe", "Proofs"]
+defaultTargets = ["Fe", "FeSpecProofs"]
 testDriver = "FeSpecTests"
 
 # The library is exactly these modules, with no root: a package that depends on this one (the
@@ -26,4 +26,4 @@ name = "fe-spec-probe"
 root = "Tools.Probe"
 
 [[lean_lib]]
-name = "Proofs"
+name = "FeSpecProofs"

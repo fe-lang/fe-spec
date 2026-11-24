@@ -39,7 +39,7 @@ This document is the hand-off for later phases. It is kept current with the code
 | `fixtures/*.json` | Serializer output, checked in (copies of `crates/lean-export/tests/golden/ir/*.json`). |
 | `Fe/IR/Load.lean` | `fe_program p from "x.json"`: a serialized program as Lean constants, with lookup lemmas (`fe_prog`). |
 | `Fe/Sem/Lemmas/*.lean`, `Fe/Sem/Partial.lean` | The proof library: monad, codec and machine lemmas (`fe_sem`), the symbolic-execution tactics, admissibility and `run_partial`. |
-| `Proofs/` | Lean library `Proofs`: the fixtures as constants (`Proofs/Programs/`) and correspondence theorems on a generic host. |
+| `FeSpecProofs/` | Lean library `FeSpecProofs` (not `Proofs`: EquiVM has a library of that name): the fixtures as constants (`FeSpecProofs/Programs/`) and correspondence theorems on a generic host. |
 
 No dependencies beyond Lean's own library.
 
@@ -422,7 +422,7 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 
 ### Programs as constants
 
-`fe_program scalarStore from "fixtures/scalar_store.json"` (in `Proofs/Programs/*.lean`) parses
+`fe_program scalarStore from "fixtures/scalar_store.json"` (in `FeSpecProofs/Programs/*.lean`) parses
 the file at elaboration time with the runtime reader (`Program.ofJson`) and adds, in the current
 namespace, one constant per type (`scalarStore.ty_i`), per function (`fn_i`), per body
 (`fn_i_body`) and per block (`fn_i_blk_j`), the contract plan, and `scalarStore : Program`
@@ -450,7 +450,7 @@ the Fe source and checked against the exporter's golden model.  It is an equalit
 computations, so every host operation the interpreter makes appears, in order, on the shallow
 side (`ScalarStore.get_spec`: one `host.sload 0`); a pure function's shallow side is pure.  It
 says the interpreter never gives up (`SpecError`) on these arguments.  Proved so far
-(`Proofs/`): `ints` `Narrow`; `enums` `Area` (a call and an enum match) and `Grow` (a local slot,
+(`FeSpecProofs/`): `ints` `Narrow`; `enums` `Area` (a call and an enum match) and `Grow` (a local slot,
 a `mut` borrow of its payload); `loops` `Triangle` (`while` over local slots) and `Collatz`
 (`loop` with `break`, a call and an `Option` match per iteration); FeScalarStore's runtime
 dispatcher (`dispatch_spec`), the `get` arm's whole entry through the standard library's ABI
@@ -484,9 +484,9 @@ applies.  The `facts` normalize what the interpreter computes to the shallow sid
 `((x.fdiv 2 % 256).toNat &&& 15) % 256 = x / 2 % 16` for a `u8`, `Int.tdiv_eq_ediv_of_nonneg`.
 
 Costs (this machine, Lean 4.35.0, `lake env lean` of one module): loading a fixture 3–8 s,
-`.olean` 8.6–17 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `Proofs/Ints/Narrow`
-(5 branches × 13 statements) 9 s; `Proofs/Enums` (two arms, 7 branches) 28 s; `Proofs/Loops`
-(both loops, their arms) 48 s; `Proofs/ScalarStore` (dispatcher, the `get` entry's ~300 steps)
+`.olean` 8.6–17 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `FeSpecProofs/Ints/Narrow`
+(5 branches × 13 statements) 9 s; `FeSpecProofs/Enums` (two arms, 7 branches) 28 s; `FeSpecProofs/Loops`
+(both loops, their arms) 48 s; `FeSpecProofs/ScalarStore` (dispatcher, the `get` entry's ~300 steps)
 100 s.  Writing a proof is mostly finding, at each stop, the fact or lemma the next step needs;
 an exploration of the `get` entry took 3–8 minutes per iteration.
 
