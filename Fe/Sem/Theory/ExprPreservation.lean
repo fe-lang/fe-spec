@@ -652,4 +652,135 @@ theorem evalExpr_getEnumTag (prog : Program) (host : Host ρ σ) (counts : EnumC
   exact hasType_int_fuel _ _ _ ri _ _ hri hrk _
     (fits_unsigned _ _ (Nat.lt_of_lt_of_le hlt (tagBits_bound _ (counts _ _ _ hei rfl))))
 
+theorem zip_all_transfer {α β γ : Type} (xs : Array α) (ys : Array β) (zs : Array γ)
+    (p : α × γ → Bool) (q : β × γ → Bool) (hsize : xs.size = ys.size)
+    (hpq : ∀ i (hx : i < xs.size) (hy : i < ys.size) (hz : i < zs.size),
+      p (xs[i], zs[i]) = true → q (ys[i], zs[i]) = true)
+    (h : (xs.zip zs).all p = true) : (ys.zip zs).all q = true := by
+  rw [Array.all_eq_true] at h ⊢
+  intro i hi
+  simp only [Array.size_zip] at hi
+  have := h i (by simp only [Array.size_zip]; omega)
+  simp only [Array.getElem_zip] at this ⊢
+  exact hpq i (by omega) (by omega) (by omega) this
+
+/-- A value of a type is a value of every type of its shape (`sameShape`), at the same fuel. -/
+theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : BodyCtx)
+    (hc : c.prog = prog) :
+    ∀ g f a b v, c.sameShape g a b = true → hasType prog cells f a v = true →
+      hasType prog cells f b v = true
+  | 0, _, _, _, _, h, _ => by simp [BodyCtx.sameShape] at h
+  | g + 1, f, a, b, v, h, hv => by
+    unfold BodyCtx.sameShape at h
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | h
+    · exact hv
+    cases f with
+    | zero => simp [hasType] at hv
+    | succ f =>
+    subst hc
+    cases ha : c.prog.types[a]? with
+    | none => simp [hasType, ha] at hv
+    | some ia =>
+    cases hb : c.prog.types[b]? with
+    | none => simp [kind?, hb] at h
+    | some ib =>
+    obtain ⟨_, ka, _⟩ := ia
+    obtain ⟨_, kb, _⟩ := ib
+    simp only [kind?, ha, hb, Option.map_some] at h
+    cases ka <;> cases kb <;> simp only [Bool.and_eq_true, beq_iff_eq, reduceCtorEq,
+      Bool.false_eq_true] at h
+    case bool.bool | item.item => cases v <;> simp_all [hasType]
+    case string.string | ptr.ptr => subst h; cases v <;> simp_all [hasType]
+    case int.int => obtain ⟨rfl, rfl⟩ := h; cases v <;> simp_all [hasType]
+    case capability.capability k x l y =>
+      obtain ⟨rfl, hs⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      rename_i rf
+      cases f with
+      | zero => simp [refHasType] at hv
+      | succ f =>
+      cases rf with
+      | cell id path =>
+        simp only [refHasType] at hv ⊢
+        revert hv; split
+        · split
+          · exact hasType_sameShape c.prog cells c rfl g f x y _ hs
+          · exact fun h => h
+          · exact fun h => h
+        · exact fun h => h
+        · exact fun h => h
+      | host => simpa [refHasType] using hv
+      | entryLane => simpa [refHasType] using hv
+    case array.array e n f' m =>
+      obtain ⟨rfl, hs⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv ⊢
+      exact ⟨hv.1, fun x hx => hasType_sameShape c.prog cells c rfl g f e f' x hs (hv.2 x hx)⟩
+    case tuple.tuple xs ys | closure.closure xs ys =>
+      obtain ⟨hsz, hall⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      simp only [Bool.and_eq_true, beq_iff_eq] at hv ⊢
+      refine ⟨by omega, zip_all_transfer _ _ _ _ _ hsz (fun i hx hy hz hp => ?_) hv.2⟩
+      rw [Array.all_eq_true] at hall
+      have := hall i (by simp only [Array.size_zip]; omega)
+      simp only [Array.getElem_zip] at this
+      exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+    case struct.struct xs ys =>
+      obtain ⟨hsz, hall⟩ := h
+      simp only [Array.size_map] at hsz
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      simp only [Bool.and_eq_true, beq_iff_eq] at hv ⊢
+      refine ⟨by omega, zip_all_transfer _ _ _ _ _ hsz (fun i hx hy hz hp => ?_) hv.2⟩
+      rw [Array.all_eq_true] at hall
+      have := hall i (by simp only [Array.size_zip, Array.size_map]; omega)
+      simp only [Array.getElem_zip, Array.getElem_map] at this
+      exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+    case enum.enum xs ys =>
+      obtain ⟨hsz, hall⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      rename_i i vals
+      rw [Array.all_eq_true] at hall
+      revert hv
+      cases hx : xs[i]? with
+      | none => simp
+      | some xv =>
+        obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hx
+        have hy : ys[i]? = some ys[i] := Array.getElem?_eq_getElem (by omega)
+        simp only [hy, Bool.and_eq_true, beq_iff_eq]
+        intro ⟨hvs, hvall⟩
+        have := hall i (by simp only [Array.size_zip]; omega)
+        simp only [Array.getElem_zip, Bool.and_eq_true, beq_iff_eq] at this
+        obtain ⟨hfs, hfall⟩ := this
+        refine ⟨by omega, zip_all_transfer _ _ _ _ _ hfs (fun j hx' hy' hz hp => ?_) hvall⟩
+        rw [Array.all_eq_true] at hfall
+        have := hfall j (by simp only [Array.size_zip]; omega)
+        simp only [Array.getElem_zip] at this
+        exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+
+/-- `StructuralRepack` forwards its source, which is of the result's type: the typing rule makes
+    the two types of one shape. -/
+theorem evalExpr_structuralRepack (prog : Program) (host : Host ρ σ) (fr : Frame) (src : Operand)
+    (mapping : Array RepackField) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.structuralRepack src mapping) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (henv : EnvTyped prog st.cells fr)
+    (hrun : runI (evalExpr prog host fr (.structuralRepack src mapping)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  have hshape := checkThat_ok hty
+  simp only [evalExpr] at hrun
+  obtain ⟨a, st₁, s₁, ha, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hat, rfl, rfl⟩ := value_typed henv ha hsrc
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  exact hasType_sameShape prog _ _ rfl _ _ _ _ _ hshape hat
+
 end Fe.Sem
