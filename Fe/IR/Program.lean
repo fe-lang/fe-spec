@@ -103,6 +103,8 @@ structure ContractField where
     lies) or the root object. -/
 structure EntryEffect where
   provider : Nat
+  /-- The provider's type. -/
+  ty : TypeId
   source : ProviderSource
   deriving Repr, BEq, Inhabited
 

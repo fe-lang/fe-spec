@@ -44,11 +44,11 @@ structure VariantInfo where
 
 /-- The shape of a type.  `item` is a zero-sized function or contract item; `constArg` a type
     argument that is a value, such as an array length, which only appears as a type argument;
-    `string` is a fixed `String<capacity>`. -/
+    `string` is a fixed `String<capacity>` (the capacity where the compiler has evaluated it). -/
 inductive TyKind where
   | never
   | bool
-  | string (capacity : Nat)
+  | string (capacity : Option Nat)
   | item
   | constArg
   | int (bits : Nat) (signed : Bool)

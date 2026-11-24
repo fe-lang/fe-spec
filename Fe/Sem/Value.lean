@@ -44,9 +44,9 @@ inductive Ref where
   | host (space : AddressSpace) (addr : Nat) (lane : Option Lane)
   /-- An element a collection packs into a lane: the word at `slot` of `space`, read with the
       collection's `LaneCodec::get` and written with its `set` at bit `offset`; the element is
-      of type `ty`. -/
+      of type `ty`, and the reference reaches its part at `path`. -/
   | entryLane (space : AddressSpace) (slot : Nat) (offset : Nat) (get : FuncId) (set : FuncId)
-      (ty : TypeId)
+      (ty : TypeId) (path : List CellStep)
   deriving Repr, BEq, Inhabited
 
 inductive Value where

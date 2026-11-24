@@ -559,7 +559,7 @@ def u256Info : TypeInfo where
   needsDrop := false
   dropImpl := none
 
-def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string 3 }
+def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string (some 3) }
 
 def miniValue : ValueInfo where
   ty := 0

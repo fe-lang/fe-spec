@@ -37,14 +37,16 @@ def rootObject (prog : Program) : InterpM ρ σ Value := do
 
 /-- The effect arguments the entry code passes an arm or `init`, by provider: each contract
     field where it lies, as a reference (`synthetic.rs`'s `emit_entry_effect_args` makes a
-    `MakeContractFieldRef` of each; no copy), and the root object. -/
-def entryEffects (prog : Program) (host : Host ρ σ) (root : Value) (effects : Array EntryEffect) :
+    `MakeContractFieldRef` of each; no copy), and a root object, which holds no data. -/
+def entryEffects (prog : Program) (host : Host ρ σ) (effects : Array EntryEffect) :
     InterpM ρ σ (Array (Nat × Ref)) :=
   effects.mapM fun effect => do
-    match effect.source, root with
-    | .contractField field, _ => pure (effect.provider, ← fieldRef prog host field)
-    | .rootProvider, .ref r => pure (effect.provider, r)
-    | _, _ => malformed s!"entry effect of provider {effect.provider}"
+    match effect.source with
+    | .contractField field => pure (effect.provider, ← fieldRef prog host field)
+    | .rootProvider =>
+      pure (effect.provider,
+        .cell (← newCell (some (← emptyValue prog (prog.types.size + 1) effect.ty))) [])
+    | .usesParam _ => malformed s!"entry effect of provider {effect.provider}"
 
 /-- The entry of a recv arm. -/
 def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ σ Empty := do
@@ -56,7 +58,7 @@ def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ �
         | malformed s!"{arm.name}: decoded message is no struct"
       arm.argFields.mapM fun field => expectSome s!"{arm.name}: no field {field}" fields[field]?
     | none => pure #[]
-  let result ← callFunc prog host arm.func args (← entryEffects prog host root arm.effects)
+  let result ← callFunc prog host arm.func args (← entryEffects prog host arm.effects)
   match arm.returnValue with
   | some returnValue => do
     let _ ← callFunc prog host returnValue #[root, result]
@@ -114,7 +116,6 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
   -- starts out as the zero of its type.
   let words := prog.contract.codeSlotCount * 32
   let buffer ← if words > 0 then liftHost (host.alloc words) else pure 0
-  let root ← rootObject prog
   let effects ← plan.effects.mapM fun effect => do
     match effect.source with
     | .contractField index => do
@@ -123,10 +124,9 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
         let cell ← newCell (some (← zeroValue prog (prog.types.size + 1) field.ty))
         pure ((effect.provider, Ref.cell cell []), some (field, cell))
       else pure ((effect.provider, ← fieldRef prog host index), none)
-    | .rootProvider =>
-      let .ref r := root | malformed "a root object that is no reference"
-      pure ((effect.provider, r), none)
-    | .usesParam _ => malformed s!"entry effect of provider {effect.provider}"
+    | _ => do
+      let given ← expectSome "an entry effect" (← entryEffects prog host #[effect])[0]?
+      pure (given, none)
   let _ ← callFunc prog host plan.func args (effects.map (·.1))
   -- Each immutable field, at its word of the buffer, as it lies in memory
   -- (`serialize_init_immutables_into_buffer`).

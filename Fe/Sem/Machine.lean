@@ -238,7 +238,13 @@ def refStep (prog : Program) (fr : Frame) (r : Ref) (ty : TypeId) (step : Step) 
           let stride := (← memLayout (← typeInfo prog part)).size
           pure (Ref.host space ((addr + n * stride) % wordMod) none)
         | _, _ => unsupported s!"step {repr step} of {info.name} in {repr space}"
-    | .entryLane .. => unsupported "a part of an element a collection packs into a lane"
+    | .entryLane space slot offset get set elementTy path => do
+      let cellStep ← match step with
+        | .field i => pure (CellStep.field i)
+        | .variantField v i => pure (CellStep.variant v i)
+        | .index index => CellStep.index <$> indexNat fr index
+        | .entry _ => malformed "an entry step outside `walkPlace`"
+      pure (Ref.entryLane space slot offset get set elementTy (path ++ [cellStep]))
   pure (pinRef prog part r', part)
 
 /-- The value the next call of the statement in progress returns: a statement that locates an
@@ -277,7 +283,7 @@ def entryRef (prog : Program) (fr : Frame) (r : Ref) (ty : TypeId) (key : ValueI
   let .agg #[.int at_, .int offset] := location | malformed "a location of no slot and offset"
   let space := entry.space.getD space
   let r := match entry.codec with
-    | some codec => Ref.entryLane space at_.toNat offset.toNat codec.get codec.set entry.entryTy
+    | some codec => Ref.entryLane space at_.toNat offset.toNat codec.get codec.set entry.entryTy []
     | none => Ref.host space at_.toNat none
   pure (pinRef prog entry.entryTy r, entry.entryTy)
 
@@ -327,8 +333,9 @@ def resolvePlace (prog : Program) (fr : Frame) (place : Place) : InterpM ρ σ (
 def loadAt (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) (ty : TypeId) :
     InterpM ρ σ Value :=
   match r with
-  | .entryLane space slot offset get _ _ => do
-    callFor fr get #[.int (← stateRead host space slot), .int offset]
+  | .entryLane space slot offset get _ _ path => do
+    let element ← callFor fr get #[.int (← stateRead host space slot), .int offset]
+    expect (element.get path)
   | r => loadRef prog host r ty
 
 /-- Store `v` of type `ty` at `r`; an element a collection packs is stored as the word its
@@ -336,8 +343,13 @@ def loadAt (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) (ty : Typ
 def storeAt (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) (ty : TypeId) (v : Value) :
     InterpM ρ σ Unit :=
   match r with
-  | .entryLane space slot offset _ set _ => do
-    let .int word ← callFor fr set #[.int (← stateRead host space slot), .int offset, v]
+  | .entryLane space slot offset get set _ path => do
+    let word := ← stateRead host space slot
+    -- A part of the element is written into the element as it is.
+    let element ← if path.isEmpty then pure v else do
+      let element ← callFor fr get #[.int word, .int offset]
+      expect (element.set path v)
+    let .int word ← callFor fr set #[.int word, .int offset, element]
       | malformed "a lane codec's `set` returned no word"
     stateWrite host space slot word.toNat
   | r => storeRef prog host r ty v
