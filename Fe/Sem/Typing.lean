@@ -173,12 +173,13 @@ def frameShapeViolation (innermost : Bool) (fr : Frame) : Option String :=
     some s!"f{fr.func}: the innermost frame waits for a call"
   else none
 
+mutual
+
 /-- The first value of `fr` (or of a frame suspended in its sessions) that is not of its type:
     its defined values, its roots, its lane copies, and the values and references its work
     holds. -/
-def frameViolation (prog : Program) (st : InterpState) : Nat → Frame → Option String
-  | 0, _ => some "sessions nested too deep"
-  | fuel + 1, fr =>
+def frameViolation (prog : Program) (st : InterpState) : Frame → Option String
+  | fr@{ sessions := ⟨sessions⟩, .. } =>
     let typed := hasType prog st.tys (typeFuel prog)
     let refTyped := refHasType prog st.tys
     let own := (fr.env.zip fr.body.values).zipIdx.findSome? fun ((v, info), i) =>
@@ -206,9 +207,17 @@ def frameViolation (prog : Program) (st : InterpState) : Nat → Frame → Optio
         if typed ty x then none else some s!"f{fr.func}: work item value {repr x} is no {ty}") <|>
       (itemRefs prog item).findSome? fun (ty, r) =>
         if refTyped ty r then none else some s!"f{fr.func}: work item reference {repr r} is no {ty}"
-    own <|> roots <|> copies <|> work <|>
-      fr.sessions.findSome? fun (_, suspended, _) =>
-        frameShapeViolation false suspended <|> frameViolation prog st fuel suspended
+    own <|> roots <|> copies <|> work <|> sessionsViolation prog st sessions
+
+/-- The first violation of the frames suspended in sessions, their shape included. -/
+def sessionsViolation (prog : Program) (st : InterpState) :
+    List (ValueId × Frame × Array LaneCopy) → Option String
+  | [] => none
+  | (_, suspended, _) :: rest =>
+    frameShapeViolation false suspended <|> frameViolation prog st suspended <|>
+      sessionsViolation prog st rest
+
+end
 
 /-- The first cell that does not hold nothing or a value of its type. -/
 def cellViolation (prog : Program) (st : InterpState) : Option String :=
@@ -238,18 +247,26 @@ def Machine.violation (prog : Program) (st : InterpState) (m : Machine) : Option
       | _, _ => some s!"f{caller.func}: v{result} waits for no function's result"
     | _ => none) <|>
   (m.frames.zipIdx.findSome? fun (fr, i) => frameShapeViolation (i == 0) fr) <|>
-  m.frames.findSome? (frameViolation prog st 1024)
+  m.frames.findSome? (frameViolation prog st)
+
+mutual
 
 /-- A frame's body, and every suspended frame's, is the body of its function. -/
-def Frame.ofProgram (prog : Program) : Nat → Frame → Prop
-  | 0, _ => False
-  | fuel + 1, fr =>
+def Frame.ofProgram (prog : Program) : Frame → Prop
+  | fr@{ sessions := ⟨sessions⟩, .. } =>
     (∃ f owner projection dropImpl result, prog.funcs[fr.func]? = some f ∧
       f.kind = .body owner projection dropImpl result fr.body) ∧
-    ∀ s ∈ fr.sessions.toList, Frame.ofProgram prog fuel s.2.1
+    Frame.sessionsOfProgram prog sessions
+
+/-- Every frame suspended in these sessions runs a body of the program. -/
+def Frame.sessionsOfProgram (prog : Program) : List (ValueId × Frame × Array LaneCopy) → Prop
+  | [] => True
+  | (_, suspended, _) :: rest => Frame.ofProgram prog suspended ∧ Frame.sessionsOfProgram prog rest
+
+end
 
 /-- The typing invariant: no ill-typed value, and every frame runs a body of the program. -/
 def Machine.Invariant (prog : Program) (st : InterpState) (m : Machine) : Prop :=
-  m.violation prog st = none ∧ ∀ fr ∈ m.frames, Frame.ofProgram prog 1024 fr
+  m.violation prog st = none ∧ ∀ fr ∈ m.frames, Frame.ofProgram prog fr
 
 end Fe.Sem
