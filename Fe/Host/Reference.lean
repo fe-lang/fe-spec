@@ -11,7 +11,7 @@ transient storage as maps from slots to words, logs, a static-call flag that mak
 change fail with `Exit.static`, and the call's context.  It makes no message calls.
 -/
 
-namespace Fe.Host.Ref
+namespace Fe.Host.Reference
 
 open Fe.Host
 
@@ -106,4 +106,4 @@ def host : Host Env World where
   log topics data := changing fun w => { w with logs := w.logs.push (topics, data) }
   messageCall := none
 
-end Fe.Host.Ref
+end Fe.Host.Reference

@@ -783,13 +783,31 @@ def run (prog : Program) (host : Host ρ σ) (m : Machine) : InterpM ρ σ Value
   | .inr v => pure v
 partial_fixpoint
 
-/-- Run the machine for at most `fuel` steps: `none` if it is still running then. -/
-def runFuel (prog : Program) (host : Host ρ σ) : Nat → Machine → InterpM ρ σ (Option Value)
-  | 0, _ => pure none
+/-- Run the machine for at most `fuel` steps: the machine as it then stands if it is still
+    running, or the value its outermost frame returns. -/
+def runFuel (prog : Program) (host : Host ρ σ) : Nat → Machine → InterpM ρ σ (Machine ⊕ Value)
+  | 0, m => pure (.inl m)
   | fuel + 1, m => do
     match ← step prog host m with
     | .inl m => runFuel prog host fuel m
-    | .inr v => pure (some v)
+    | .inr v => pure (.inr v)
+
+/-- A bounded run agrees with `run`: running `fuel` steps and then `run` from where the
+    machine stopped is `run`. -/
+theorem runFuel_run (prog : Program) (host : Host ρ σ) (fuel : Nat) (m : Machine) :
+    (runFuel prog host fuel m >>= fun
+      | .inl m => run prog host m
+      | .inr v => pure v) = run prog host m := by
+  induction fuel generalizing m with
+  | zero => simp [runFuel]
+  | succ fuel ih =>
+    rw [run.eq_def]
+    simp only [runFuel, bind_assoc]
+    congr 1
+    funext r
+    cases r with
+    | inl m' => simpa using ih m'
+    | inr v => simp
 
 /-- Call the body of `func` on `args`, with no effect arguments. -/
 def callFunc (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value) :

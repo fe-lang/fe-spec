@@ -1,0 +1,343 @@
+import Tests.Support
+
+/-!
+# Tests
+
+`lake test` runs these.  Each check says where its expected value comes from: a hand
+computation from the Fe source, the exported model (`FeProofs/ScalarStore/Exported.lean`,
+`FeProofs/Lib/Exported.lean` and `Fe/EVM/World.lean` of fe-equivm-proofs-model), the compiler's
+lowering, or a published test vector.
+-/
+
+open Fe.IR Fe.Sem Fe.Host Tests
+
+structure Results where
+  passed : Nat := 0
+  failed : Array String := #[]
+
+abbrev TestM := StateT Results IO
+
+def check (name : String) (ok : Bool) (detail : String := "") : TestM Unit := do
+  if ok then modify fun r => { r with passed := r.passed + 1 }
+  else
+    IO.println s!"FAIL {name} {detail}"
+    modify fun r => { r with failed := r.failed.push name }
+
+def hex (bytes : ByteArray) : String :=
+  let digits := "0123456789abcdef".toList.toArray
+  String.join (bytes.toList.map fun b =>
+    s!"{digits[b.toNat / 16]!}{digits[b.toNat % 16]!}")
+
+instance : BEq (OpResult Int) where
+  beq
+    | .ok a, .ok b => a == b
+    | .error a, .error b => a == b
+    | _, _ => false
+
+def stopsWith (o : Outcome Empty) (data : ByteArray) : Bool :=
+  match o with
+  | .exit (.stop out _) => out == data
+  | _ => false
+
+def reverts (o : Outcome α) (data : ByteArray) : Bool :=
+  match o with
+  | .exit (.revert out) => out == data
+  | _ => false
+
+def panics (o : Outcome α) (code : Nat) : Bool :=
+  match o with
+  | .exit (.panic c) => c == code
+  | _ => false
+
+def stopWorld : Outcome Empty → Option Reference.World
+  | .exit (.stop _ w) => some w
+  | _ => none
+
+def describe (o : Outcome α) : String := o.describe fun _ => ""
+
+/-- The selector of the arm named `name`. -/
+def selectorOf (prog : Program) (name : String) : Nat :=
+  ((prog.contract.runtime.arms.find? (·.name == name)).bind (·.selector)).getD 0
+
+/-- A word of a signed integer: its two's complement. -/
+def signed (n : Int) : Nat := (n % (2 ^ 256 : Int)).toNat
+
+/-! ## Keccak-256 -/
+
+def keccakTests : TestM Unit := do
+  -- The empty string and "abc": the published Keccak-256 vectors.
+  check "keccak256 empty"
+    (hex (Keccak.keccak256 ByteArray.empty) ==
+      "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470")
+  check "keccak256 abc"
+    (hex (Keccak.keccak256 "abc".toUTF8) ==
+      "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45")
+  -- The same sponge with SHA3's padding, against Python's `hashlib.sha3_256` of the bytes
+  -- `i % 256` for `i < n`, around the 136-byte rate.
+  let vectors := [
+    (0, "a7ffc6f8bf1ed76651c14756a061d662f580ff4de43b49fa82d80a4b80f8434a"),
+    (1, "5d53469f20fef4f8eab52b88044ede69c77a6a68a60728609fc4a65ff531e7d0"),
+    (135, "fded8fd9d6551c601eeb3b7c6bc5e5cfd8aad1d015b7e9aaa9c9b9475231d5e2"),
+    (136, "cf3ccff92480a29160c2d38317c430e14749bfee1788106957dfe73f8c4930e5"),
+    (137, "ce9d7dc90913ee5d92745019479a5352c6d6279bef18ed07dc0a83ee8084daca"),
+    (272, "0b21ec4a8eff6d179e09ba9fe0ab08515b24e0923fbf419f5c30a38e64577db5"),
+    (300, "815c06bbeb8520ce61add33a5f47bc558bf00e6361a5640c972d5d4634c58101")]
+  for (n, digest) in vectors do
+    let input : ByteArray := ⟨(List.range n).toArray.map (·.toUInt8)⟩
+    check s!"sha3_256 {n}" (hex (Keccak.sha3_256 input) == digest)
+
+/-! ## Arithmetic (`Fe/Sem/Int.lean`)
+
+Expected values by hand, from the rules `lower_runtime.rs` and `Fe/EVM/Int.lean` give. -/
+
+def arithTests : TestM Unit := do
+  let u8 : IntTy := ⟨8, false⟩
+  let i8 : IntTy := ⟨8, true⟩
+  let u256 : IntTy := ⟨256, false⟩
+  let i256 : IntTy := ⟨256, true⟩
+  check "u8 checked add overflows" (u8.arith (.add .checked) 255 1 == .error (.panic 0x11))
+  check "u8 checked add" (u8.arith (.add .checked) 254 1 == .ok 255)
+  check "u8 wrapping add" (u8.arith (.add .wrapping) 255 2 == .ok 1)
+  check "u256 wrapping add" (u256.arith (.add .wrapping) (2 ^ 256 - 1) 1 == .ok 0)
+  check "u8 checked sub underflows" (u8.arith (.sub .checked) 0 1 == .error (.panic 0x11))
+  check "i8 checked sub" (i8.arith (.sub .checked) (-128) 1 == .error (.panic 0x11))
+  check "i8 wrapping sub" (i8.arith (.sub .wrapping) (-128) 1 == .ok 127)
+  check "i8 checked mul" (i8.arith (.mul .checked) (-16) 8 == .ok (-128))
+  check "i8 checked mul overflows" (i8.arith (.mul .checked) 16 8 == .error (.panic 0x11))
+  check "i8 wrapping mul" (i8.arith (.mul .wrapping) 16 8 == .ok (-128))
+  -- Division rounds towards zero; only MIN / -1 overflows; a zero divisor is Panic(0x12).
+  check "i8 div rounds to zero" (i8.arith (.div .checked) (-7) 2 == .ok (-3))
+  check "i8 MIN / -1 overflows" (i8.arith (.div .checked) (-128) (-1) == .error (.panic 0x11))
+  check "i8 wrapping MIN / -1" (i8.arith (.div .wrapping) (-128) (-1) == .ok (-128))
+  check "div by zero" (u8.arith (.div .wrapping) 1 0 == .error (.panic 0x12))
+  check "rem by zero" (u8.arith .rem 1 0 == .error (.panic 0x12))
+  check "i8 rem has the dividend's sign" (i8.arith .rem (-7) 2 == .ok (-1))
+  check "i256 rem" (i256.arith .rem 7 (-2) == .ok 1)
+  -- Signed right shift is floor division; a shift count is its bit pattern, so a negative
+  -- count shifts every bit out.
+  check "i8 shr floors" (i8.arith .shr (-7) 1 == .ok (-4))
+  check "i8 shr by a negative count" (i8.arith .shr (-7) (-1) == .ok (-1))
+  check "u8 shl drops bits" (u8.arith .shl 0x81 1 == .ok 2)
+  check "i8 shl into the sign" (i8.arith .shl 64 1 == .ok (-128))
+  check "i8 shl by a negative count" (i8.arith .shl 1 (-1) == .ok 0)
+  check "u256 shl by 256" (u256.arith .shl 1 256 == .ok 0)
+  -- Checked pow: a negative exponent reverts with no data; overflow is Panic(0x11).
+  check "pow negative exponent" (i8.arith (.pow .checked) 2 (-1) == .error .revertEmpty)
+  check "pow" (i8.arith (.pow .checked) (-2) 7 == .ok (-128))
+  check "pow overflows" (i8.arith (.pow .checked) 2 7 == .error (.panic 0x11))
+  check "pow of -1" (u256.arith (.pow .checked) 3 0 == .ok 1)
+  check "u256 pow big exponent" (u256.arith (.pow .checked) 2 1000 == .error (.panic 0x11))
+  -- Wrapping pow reads both operands as bit patterns: 254 ^ 255 mod 256 = 0.
+  check "i8 wrapping pow" (i8.arith (.pow .wrapping) (-2) (-1) == .ok 0)
+  check "u8 wrapping pow" (u8.arith (.pow .wrapping) 3 5 == .ok (243 : Int))
+  check "u256 wrapping pow" (u256.arith (.pow .wrapping) 2 256 == .ok 0)
+  check "i8 bitand" (i8.arith .bitAnd (-1) 5 == .ok 5)
+  check "i8 bitor" (i8.arith .bitOr (-128) 1 == .ok (-127))
+  check "i8 bitxor" (i8.arith .bitXor (-1) 1 == .ok (-2))
+  check "i8 bitnot" (i8.bitNot 0 == -1)
+  check "u8 bitnot" (u8.bitNot 0 == 255)
+  check "i8 checked neg" (i8.neg .checked (-128) == .error (.panic 0x11))
+  check "i8 wrapping neg" (i8.neg .wrapping (-128) == .ok (-128))
+  check "u8 saturating add" (u8.saturating .add 200 100 == 255)
+  check "i8 saturating sub" (i8.saturating .sub (-100) 100 == -128)
+  -- A cast keeps a value the target has and wraps one it lacks.
+  check "cast -1 to u8" (u8.wrap (-1) == 255)
+  check "cast 255 to i8" (i8.wrap 255 == -1)
+  check "cast -1 to u256" (u256.wrap (-1) == 2 ^ 256 - 1)
+  check "leading zeros" (u8.leadingZeros 1 == 7)
+  check "trailing zeros" (u8.trailingZeros 0 == 8)
+
+/-! ## Host-boundary codecs (`Fe/Sem/Layout.lean`)
+
+A hand-made type table, and the reference host.  The rules are the compiler's
+(`lower_runtime.rs`'s `load_scalar`, `store_to_ptr`, `load_enum_from_ptr` and packed-lane writes;
+`Fe/EVM/Storage.lean`). -/
+
+def codecProgram : Program := {
+  version := 1
+  target := ⟨"evm", 256⟩
+  types := #[
+    { name := "u8", kind := .int 8 false, memory := some ⟨1, none⟩,
+      storage := some ⟨1, none, some 1, #[]⟩, pinned := none, dynString := false,
+      dropGlue := false, dropImpl := none },
+    { name := "i8", kind := .int 8 true, memory := some ⟨1, none⟩,
+      storage := some ⟨1, none, some 1, #[]⟩, pinned := none, dynString := false,
+      dropGlue := false, dropImpl := none },
+    { name := "bool", kind := .bool, memory := some ⟨1, none⟩,
+      storage := some ⟨1, none, some 1, #[]⟩, pinned := none, dynString := false,
+      dropGlue := false, dropImpl := none },
+    { name := "E", kind := .enum #[⟨some "A", #[]⟩, ⟨some "B", #[]⟩],
+      memory := some ⟨1, some (.enum 1 1 (some #[#[], #[]]))⟩,
+      storage := some ⟨1, none, none, #[]⟩, pinned := none, dynString := false,
+      dropGlue := false, dropImpl := none },
+    -- An `Address`-like newtype: a `u256` field in a lane of 20 bytes.
+    { name := "Address", kind := .struct #[⟨some "inner", 5⟩],
+      memory := some ⟨32, some (.product (some #[0]))⟩,
+      storage := some ⟨1, some #[⟨0, none, false, false, false⟩], some 20, #[true]⟩,
+      pinned := none, dynString := false, dropGlue := false, dropImpl := none },
+    { name := "u256", kind := .int 256 false, memory := some ⟨32, none⟩,
+      storage := some ⟨1, none, none, #[]⟩, pinned := none, dynString := false,
+      dropGlue := false, dropImpl := none }]
+  funcs := #[]
+  contract := default }
+
+def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
+  exec m {} world
+
+def codecTests : TestM Unit := do
+  let p := codecProgram
+  let h := Reference.host
+  let fuel := p.types.size + 1
+  let word := fun (w : Reference.World) (slot : Nat) => Reference.lookup w.storage slot
+  -- A narrow signed integer is stored zero-extended: -1 as i8 is 0xff.
+  match run' (storeState p h fuel .storage 0 none 1 (.int (-1))) with
+  | .ok _ w => check "i8 store zero-extends" (word w 0 == 0xff) s!"{word w 0}"
+  | o => check "i8 store zero-extends" false (describe o)
+  -- A narrow integer is loaded truncated: 0x105 as u8 is 5, 0xff as i8 is -1.
+  let with_ := fun (slot w : Nat) => ({ storage := [(slot, w)] } : Reference.World)
+  match run' (loadState p h fuel .storage 0 none 0) (with_ 0 0x105) with
+  | .ok v _ => check "u8 load truncates" (v == .int 5) (repr v |>.pretty)
+  | o => check "u8 load truncates" false (describe o)
+  match run' (loadState p h fuel .storage 0 none 1) (with_ 0 0xff) with
+  | .ok v _ => check "i8 load sign" (v == .int (-1)) (repr v |>.pretty)
+  | o => check "i8 load sign" false (describe o)
+  -- A bool with its slot to itself is `word ≠ 0`; in a lane it is the lane's byte.
+  match run' (loadState p h fuel .storage 0 none 2) (with_ 0 0x100) with
+  | .ok v _ => check "bool word path" (v == .bool true)
+  | o => check "bool word path" false (describe o)
+  match run' (loadState p h fuel .storage 0 (some ⟨1, 1, true, true⟩) 2) (with_ 0 0x00ff) with
+  | .ok v _ => check "bool lane path" (v == .bool false)
+  | o => check "bool lane path" false (describe o)
+  -- An enum's tag is truncated to its tag bits before the range check (Panic(0x21)).
+  match run' (loadState p h fuel .storage 0 none 3) (with_ 0 0x101) with
+  | .ok v _ => check "enum tag truncated" (v == .variant 1 #[])
+  | o => check "enum tag truncated" false (describe o)
+  check "enum tag out of range" (panics (run' (loadState p h fuel .storage 0 none 3) (with_ 0 2))
+    0x21)
+  -- A narrowed newtype in a shared lane: a value the lane lacks reverts with no data; one it
+  -- has keeps the slot's other bytes.
+  let lane : Lane := ⟨0, 20, true, true⟩
+  check "narrowed lane store reverts"
+    (reverts (run' (storeState p h fuel .storage 0 (some lane) 4 (.agg #[.int (2 ^ 160)])))
+      ByteArray.empty)
+  match run' (storeState p h fuel .storage 0 (some lane) 4 (.agg #[.int 5]))
+      (with_ 0 (7 * 2 ^ 160 + 9)) with
+  | .ok _ w => check "narrowed lane store" (word w 0 == 7 * 2 ^ 160 + 5) s!"{word w 0}"
+  | o => check "narrowed lane store" false (describe o)
+  -- The newtype as a whole field alone in its slot lies in its own 20-byte lane.
+  match run' (loadState p h fuel .storage 0 none 4) (with_ 0 (2 ^ 200 + 3)) with
+  | .ok v _ => check "newtype lane load" (v == .agg #[.int 3])
+  | o => check "newtype lane load" false (describe o)
+  -- In memory a bool is its byte: the top byte of the word at its address.
+  match run' (do storeBytes p h fuel 0 5 (.int 1); loadBytes p h fuel .memory 0 2) with
+  | .ok v _ => check "bool in memory is the top byte" (v == .bool false)
+  | o => check "bool in memory is the top byte" false (describe o)
+  match run' (do storeBytes p h fuel 0 1 (.int (-2)); loadBytes p h fuel .memory 0 1) with
+  | .ok v _ => check "i8 in memory" (v == .int (-2))
+  | o => check "i8 in memory" false (describe o)
+
+/-! ## FeScalarStore
+
+Expected behaviour from the exported model: `init` stores its argument in `Field.stored`
+(slot 0), `recv_Get` returns `Evm_return_value_Sol_u256` of the slot, one ABI word in a fresh
+32-byte buffer, `recv_Set` stores and returns no data, `runtime` reverts with no data on
+calldata shorter than a selector or an unknown selector, and `nonPayable` reverts with no data
+under call value; `sstore` in a static call fails with `Exit.static` (`Fe/EVM/World.lean`). -/
+
+def scalarStoreTests : TestM Unit := do
+  let p ← loadProgram "fixtures/scalar_store.json"
+  let get := calldata (selectorOf p "recv_Get") []
+  let setTo := fun v => calldata (selectorOf p "recv_Set") [v]
+  check "selectors" (selectorOf p "recv_Get" == 0x6d4ce63c && selectorOf p "recv_Set" == 0x60fe47b1)
+  match deploy p [42] with
+  | .ok out w =>
+    check "init stores its argument" (w.storage == [(0, 42)] && out.isEmpty) s!"{w.storage}"
+    check "get after init" (stopsWith (call p get w) (word 42)) (describe (call p get w))
+    match stopWorld (call p (setTo 7) w) with
+    | some w' =>
+      check "set returns no data" (stopsWith (call p (setTo 7) w) ByteArray.empty)
+      check "get after set" (stopsWith (call p get w') (word 7)) (describe (call p get w'))
+    | none => check "set" false (describe (call p (setTo 7) w))
+    check "wrong selector reverts" (reverts (call p (calldata 0x12345678 []) w) ByteArray.empty)
+    check "short calldata reverts" (reverts (call p ⟨#[0x6d, 0x4c, 0xe6]⟩ w) ByteArray.empty)
+    -- `set` with no argument word: `Sol::validate_runtime_head` reverts with no data.
+    check "set without its argument reverts"
+      (reverts (call p (calldata 0x60fe47b1 []) w) ByteArray.empty)
+    check "callvalue on get reverts" (reverts (call p get w { callValue := 1 }) ByteArray.empty)
+    check "set in a static call" (match call p (setTo 7) w { static := true } with
+      | .exit .static => true
+      | _ => false) (describe (call p (setTo 7) w { static := true }))
+    -- `get` changes no state, so it succeeds in a static call.
+    check "get in a static call" (stopsWith (call p get w { static := true }) (word 42))
+  | o => check "init" false (describe o)
+  check "init with call value reverts" (reverts (deploy p [42] { callValue := 1 }) ByteArray.empty)
+  -- Constructor arguments missing: the decoder's bounds check reverts with no data.
+  check "init without its argument reverts" (reverts (deploy p []) ByteArray.empty)
+    (describe (deploy p []))
+
+/-! ## Integer arms (`tests/fixtures/ints.fe`), by hand from the source -/
+
+def intsTests : TestM Unit := do
+  let p ← loadProgram "fixtures/ints.json"
+  let armIn := fun (env : Reference.Env) (name : String) (args : List Nat) =>
+    call p (calldata (selectorOf p name) args) {} env
+  let arm := armIn {}
+  -- sum = 13, low = (13 >> 1) & 0x0f = 6, (13 - 6) * 2 / 3 % 7 = 4.
+  check "narrow" (stopsWith (arm "recv_Narrow" [10, 3]) (word 4)) (describe (arm "recv_Narrow" [10, 3]))
+  -- 200 + 100 overflows u8.
+  check "narrow overflows" (panics (arm "recv_Narrow" [200, 100]) 0x11)
+  -- An argument out of its type's range is rejected by the decoder.
+  check "narrow argument out of range" (reverts (arm "recv_Narrow" [256, 1]) ByteArray.empty)
+  -- a < b: -a.
+  check "signed negates" (stopsWith (arm "recv_Signed" [signed (-3), 5]) (word 3))
+  -- wrapping(7, -2) = (7 * -2) << 3 = -112; 7 / -2 = -3; 7 % -2 = 1: -112 - 3 - 1 - 5 = -121.
+  check "signed" (stopsWith (arm "recv_Signed" [7, signed (-2)]) (word (signed (-121))))
+    (describe (arm "recv_Signed" [7, signed (-2)]))
+  -- (-9 >> 2) ** 2 = (-3) ** 2 = 9; small = -9; bits = 300; !(-9) = 8: 308.
+  check "mixed" (stopsWith (arm "recv_Mixed" [signed (-9), 300]) (word 308))
+    (describe (arm "recv_Mixed" [signed (-9), 300]))
+  -- address ^ value ^ origin ^ block number, with value 0 and block number 0.
+  check "context" (stopsWith (armIn { address := 0x1234, origin := 0x5678 } "recv_Context" [])
+    (word (0x1234 ^^^ 0x5678)))
+
+/-! ## Enums (`tests/fixtures/enums.fe`), by hand from the source -/
+
+def enumsTests : TestM Unit := do
+  let p ← loadProgram "fixtures/enums.json"
+  let arm := fun (name : String) (args : List Nat) =>
+    call p (calldata (selectorOf p name) args) {}
+  check "area of an empty shape" (stopsWith (arm "recv_Area" [0, 5]) (word 0))
+  check "area of a square" (stopsWith (arm "recv_Area" [4, 4]) (word 16))
+  check "area of a rect" (stopsWith (arm "recv_Area" [2, 3]) (word 6))
+    (describe (arm "recv_Area" [2, 3]))
+  check "half of an even value" (stopsWith (arm "recv_Half" [10]) (word 5))
+  check "half of an odd value" (stopsWith (arm "recv_Half" [7]) (word 7))
+  -- `mut inner` binds the payload where it lies in `current`, so `inner += 1` makes `current`
+  -- `Square(6)`: the exported `recv_Grow` (`golden/enums.lean`) writes `current.set_Square_0`.
+  check "grow" (stopsWith (arm "recv_Grow" [5]) (word 6)) (describe (arm "recv_Grow" [5]))
+
+/-! ## Loops (`tests/fixtures/loops.fe`), by hand from the source -/
+
+def loopsTests : TestM Unit := do
+  let p ← loadProgram "fixtures/loops.json"
+  let arm := fun (name : String) (args : List Nat) =>
+    call p (calldata (selectorOf p name) args) {}
+  check "triangle 10" (stopsWith (arm "recv_Triangle" [10]) (word 55))
+    (describe (arm "recv_Triangle" [10]))
+  check "triangle 0" (stopsWith (arm "recv_Triangle" [0]) (word 0))
+  -- 6 3 10 5 16 8 4 2 1: eight steps.
+  check "collatz" (stopsWith (arm "recv_Collatz" [6, 100]) (word 8))
+    (describe (arm "recv_Collatz" [6, 100]))
+  check "collatz at its limit" (stopsWith (arm "recv_Collatz" [6, 3]) (word 3))
+
+def main : IO UInt32 := do
+  let ((), results) ← (do
+    keccakTests
+    arithTests
+    codecTests
+    scalarStoreTests
+    intsTests
+    enumsTests
+    loopsTests : TestM Unit).run {}
+  IO.println s!"{results.passed} passed, {results.failed.size} failed"
+  pure (if results.failed.isEmpty then 0 else 1)
