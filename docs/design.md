@@ -372,8 +372,8 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | --- | --- | --- |
 | `Forward`, `ProjectValue`, `Load`, `Borrow`, `MakeView` | yes | yes |
 | Place steps: field, variant field, index, `Entry` (incl. maps of maps, packed elements and their parts, pinned spaces) | yes | yes |
-| `StructuralRepack` | yes | – (not reached in the corpus) |
-| `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only | – (not reached in the corpus) |
+| `StructuralRepack` | yes | yes for products and arrays (unverified, not reached in the corpus); an enum's is unsupported: `verify_repack`'s mapping names no leaf of a fieldless variant, so the variant is not determined |
+| `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only | yes: a zero-sized item, and the region the host finds by the root's name (unverified, not reached in the corpus) |
 | `Const`: unit, bool, int, string, byte arrays, struct, tuple, array, enum, reified descriptions and evidence | yes | yes |
 | `Const`: `DynString` literal | yes | yes (unverified: the literal's memory layout) |
 | `Const` ref | yes (the compiler's value) | yes when evaluated |
@@ -381,7 +381,8 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | `Call` of a body, closure, `init`, recv arm, projection | yes | yes |
 | Builtins: memory, storage, transient, calldata, code, return data, context, keccak, keccak of words, logs, halts, reverts, panics, arithmetic builtins, `needs_drop`, `clear`, `realloc` (EVM), byte order (EVM) | yes | yes |
 | Builtins: message calls, precompile calls, creation, self-destruct, `extcodecopy` | yes | through the host; the reference host makes calls from its table, no creations |
-| Builtins: `Sha256Compress`, `PanicWithValue` | yes | – (not reached in the corpus) |
+| Builtins: `Sha256Compress` | yes | yes (FIPS 180-4 vector) |
+| `panic_with_value::<T>` | as the call of `std::evm::revert` or `revert_error` MIR lowers it to (`panic_payload_revert_key`) | yes |
 | Numeric intrinsics, `__bitcast` | yes | yes |
 | Contract metadata (`init_code_offset`/`len`) | yes | through the host |
 | `Store`, `End` (borrows, sessions), `CheckIndex`, `Drop` (flags, `Drop::drop`, field-wise) | yes | yes |
@@ -445,7 +446,7 @@ example an `Index::index` that always reverts, if that call is synthesized witho
 
 1. Creation on the reference host (it needs the creation code of the contracts deployed, which
    only bytecode gives).
-2. `StructuralRepack`, code regions, `Sha256Compress`, `PanicWithValue`'s callee.
+2. A structural repack of an enum.
 3. Memory offsets for targets other than EVM: the compiler's aligned layout
    (`RuntimeMemoryLayout`) is not exposed; on EVM the serializer's packed offsets agree with it.
 4. Types, `pinned` and `drop_impl` are resolved in the contract `init` instance's scope with no

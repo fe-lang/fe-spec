@@ -828,6 +828,31 @@ By hand: an empty write leaves memory as it is, even past its end; a `DynString`
 fresh memory holding its length word and its bytes padded to a word, also inside a tuple. -/
 
 def cornerTests : TestM Unit := do
+  -- A structural repack, by hand: the swap of a pair's fields, and an array's elements.
+  let pair : TypeInfo := { u256Info with name := "(u256, u256)", kind := .tuple #[0, 0] }
+  let arr : TypeInfo := { u256Info with name := "[(u256, u256); 2]", kind := .array 1 2 }
+  let pr : Program := { mini #[] 0 with types := #[u256Info, pair, arr] }
+  let swap : Array RepackField := #[⟨#[.field 0], #[.field 1]⟩, ⟨#[.field 1], #[.field 0]⟩]
+  let repacked := fun (ty : TypeId) (mapping : Array RepackField) (v : Value) =>
+    exec (repack pr default v mapping 4 ty [] [] : InterpM Reference.Env Reference.World Value) {} {}
+  let p12 : Value := .agg #[.int 1, .int 2]
+  -- A code region's offset and length in the running code, as the host finds it.
+  let env : Reference.Env := { code := ⟨#[1, 2, 7, 8, 9]⟩, creationCodes := [("root", ⟨#[7, 8]⟩)] }
+  let region := CodeRegionTarget.resolved (.manualContractRoot (some "root"))
+  check "a code region's offset and length" (match
+      exec (do pure ((← evalExpr pr Reference.host default (.codeRegionOffset region)).1,
+        (← evalExpr pr Reference.host default (.codeRegionLen region)).1)) env {} with
+    | .ok (o, l) _ => o == .int 2 && l == .int 2
+    | _ => false)
+  check "a repack swaps a pair" (match repacked 1 swap p12 with
+    | .ok v _ => v == .agg #[.int 2, .int 1]
+    | _ => false)
+  check "a repack of an array maps each element" (match repacked 2
+      #[⟨#[.index (.const 0), .field 0], #[.index (.const 0), .field 1]⟩,
+        ⟨#[.index (.const 0), .field 1], #[.index (.const 0), .field 0]⟩]
+      (.agg #[p12, .agg #[.int 3, .int 4]]) with
+    | .ok v _ => v == .agg #[.agg #[.int 2, .int 1], .agg #[.int 4, .int 3]]
+    | _ => false)
   -- `sha256_compress` of the one padded block of "abc" from the initial state is the digest of
   -- "abc" (FIPS 180-4's example), word by word.
   let u32 : TypeInfo := { u256Info with name := "u32", kind := .int 32 false }
