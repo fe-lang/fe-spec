@@ -1,4 +1,5 @@
 import Fe.Sem.Theory.Progress
+import Fe.Host.Reference
 
 /-!
 # Checked programs that reach `malformed`
@@ -215,5 +216,65 @@ theorem c17_invariant : Machine.Invariant (program c17Body) {} c17Machine :=
 theorem c18_invariant : Machine.Invariant (program c18Body) {} c18Machine :=
   ⟨Option.isNone_iff_eq_none.mp c18_typed, fun fr h => by
     simp [c18Machine] at h; subst h; exact frame_ofProgram _ _ _ _⟩
+
+end Fe.Sem.Counterexamples
+
+namespace Fe.Sem.Counterexamples
+
+open Fe.IR
+
+/-! ## Whole checks
+
+Since `abc28e0` `checkDefinedBeforeUse` is a bounded loop, so the kernel runs all of
+`Program.check`. -/
+
+theorem c2_check : (program c2Body).check = .ok () := ok_of_matches (by decide +kernel)
+theorem c3_check : (program c3Body).check = .ok () := ok_of_matches (by decide +kernel)
+theorem c17_check : (program c17Body).check = .ok () := ok_of_matches (by decide +kernel)
+theorem c18_check : (program c18Body).check = .ok () := ok_of_matches (by decide +kernel)
+
+/-! ## C20: `castValue` runs out of fuel on a cast between nested newtypes
+
+`castValue` peels the one-field products of the source type, then wraps those of the target
+type, one fuel unit a layer, with fuel `types.size + 1`.  A cast of `N4 = N4(N3(N2(N1(u8))))`
+to itself takes eight layers with a table of six types (fuel 7), and fails `malformed "type
+nesting"`; `Verify.expr .scalarCast` accepts it (both are scalars through one-field products).
+The fuel must cover both chains (`2 * (types.size + 1)`), or the cast peel and wrap in two
+fuelled passes.
+
+```
+v0 : N4 := N4(N3(N2(N1(7))))
+v1 : N4 := ScalarCast v0 N4
+```
+-/
+
+def castTypes : Array TypeInfo := #[ty "()" (.tuple #[]), ty "u8" (.int 8 false),
+  ty "N1" (.struct #[⟨some "x", 1⟩]), ty "N2" (.struct #[⟨some "x", 2⟩]),
+  ty "N3" (.struct #[⟨some "x", 3⟩]), ty "N4" (.struct #[⟨some "x", 4⟩])]
+
+def castBody : Body := body
+  #[⟨5, false, .statement 0 0, none⟩, ⟨5, false, .statement 0 1, none⟩] #[]
+  #[{ params := #[], terminator := .return none, statements := #[
+      ⟨0, .define 0 (.const (.value (.struct 5 #[.struct 4 #[.struct 3 #[.struct 2 #[.int 1 ⟨7⟩]]]])))⟩,
+      ⟨1, .define 1 (.scalarCast ⟨0, .copy⟩ 5)⟩] }]
+
+def castProg : Program := { program castBody with types := castTypes }
+
+def castMachine : Machine :=
+  ⟨[frame castBody 1 #[some (.agg #[.agg #[.agg #[.agg #[.int 7]]]]), none] #[]]⟩
+
+/- `castProg.check` evaluates to `.ok ()` (`#eval`), but the kernel's reduction of it gets stuck
+   (in the constant's check, as far as I can tell: the programs above, which have no constant,
+   reduce), so it is not stated as a theorem. -/
+
+theorem cast_invariant : Machine.Invariant castProg {} castMachine :=
+  ⟨Option.isNone_iff_eq_none.mp (by decide +kernel), fun fr h => by
+    simp [castMachine] at h; subst h
+    exact ⟨⟨_, .init, false, false, 0, rfl, rfl⟩, fun _ h => by simp [frame] at h⟩⟩
+
+theorem cast_malformed :
+    (match runI (step castProg Fe.Host.Reference.host castMachine) {} default default with
+      | some (.ok (.error (.malformed _), _)) => true
+      | _ => false) = true := by decide +kernel
 
 end Fe.Sem.Counterexamples

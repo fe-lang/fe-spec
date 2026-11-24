@@ -93,7 +93,8 @@ their call sites; the table lists those call sites with the site that raises.
 | 458 | `peelScalar` | type nesting | (a) | `checkTypeTable` (fuel lemma, open) |
 | 470 | `toWord` | word of a value that is no scalar | (c) | the value is of a builtin's declared parameter type; nothing checks that the intrinsic declarations of the builtins (`IntrinsicKind.builtin`) take scalars where `intrinsic` takes words: C9 |
 | 485, 487 | `ofWord` | type nesting; word as a non-scalar | (a); (c) | the result type of a builtin that returns a word: C9 |
-| 508, 512, 518 | `castValue`, `zeroValue` | type nesting | (a) | `checkTypeTable` (fuel lemma, open) |
+| 508, 512 | `castValue` | type nesting | (c) | the fuel `types.size + 1` covers one chain of one-field products, but a cast peels the source's chain and then wraps the target's: C20 (proved reachable) |
+| 518 | `zeroValue` | type nesting | (a) | `checkTypeTable_acyclic` (applying it: open) |
 | 531, 533 | `zeroValue` | enum of no variants; zero of a capability/never/… | (c) | `zeroValue` runs for `Clear`'s parameter type and for immutable contract fields; nothing checks those types have a zero (no capability, no empty enum): C10 |
 | 546–547 | `hexBytes` | no hex; odd length | (a) | `checkConst .bytes` (`checkWellFormed`): even length, lower-case hex digits |
 | 573 | `constValue` | constant out of range | (a) | `checkConst .int` (its `fits` is `IntTy.fits`) |
@@ -252,6 +253,10 @@ machine are proved in `Fe/Sem/Theory/Progress/Counterexamples.lean`.
 * **C18. `Unreachable` terminators.**  Reached in a checked program whose entry block ends in
   `Unreachable`.  This is the compiler's obligation; it is a Fe trap in MIR (`invalid`)?  If so,
   the semantics could make it a Fe exit rather than `malformed`.
+* **C20. `castValue`'s fuel.**  `ScalarCast` of `N4(N3(N2(N1(u8))))` to itself, in a table of
+  six types, takes eight fuelled layers against fuel seven and fails `malformed "type nesting"`
+  (`Counterexamples.cast_malformed`, from a machine satisfying `Machine.Invariant`).  An
+  interpreter bug: give the cast fuel for both chains, or peel and wrap in separate passes.
 * **C19. Projections where the semantics wants a plain body.**  Nothing checks that recv arms,
   `init`, entry helpers, codecs, locates and destructors are not projections (`.body _ true ..`):
   a yield there reaches "a yield of the outermost frame" or "a yield to a frame that made no
