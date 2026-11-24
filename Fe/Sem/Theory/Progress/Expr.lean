@@ -208,6 +208,50 @@ theorem evalExpr_binary_noMal (op : BinOp) (lhs rhs : Operand) (info : ValueInfo
   obtain ⟨t, ht, _⟩ := intTy?_of_hasType_int prog _ _ _ n (henv _ _ _ hx hinfo)
   simp [ht]
 
+/-- `PointerCast`: `Verify.expr .pointerCast` allows a pointer to a pointer or an integer, and an
+    integer to a pointer; the value is of its type (`hasType`). -/
+theorem evalExpr_pointerCast_noMal (name : String) (func : Func) (result : ValueId)
+    (value : Operand) (to : TypeId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.pointerCast value to) = .ok ())
+    (hinfo : fr.body.values[value.value]? = some info) (henv : EnvTyped prog st.cells fr)
+    (h : Defined fr value.value) :
+    NoMal (evalExpr prog host fr (.pointerCast value to)) st r s := by
+  obtain ⟨x, hx⟩ := h
+  have hxty := henv _ _ _ hx hinfo
+  simp only [evalExpr]
+  refine NoMal.bind_returns (Frame.value_returns fr _ x hx st r s) ?_
+  cases hres : fr.body.values[result]? with
+  | none => simp [BodyCtx.expr, BodyCtx.valueTy, hres, throw, throwThe, MonadExceptOf.throw,
+      bind, Except.bind] at hty
+  | some resInfo =>
+  cases hto : prog.types[to]? with
+  | none =>
+    cases hfrom : prog.types[info.ty]? with
+    | none => simp [BodyCtx.expr, BodyCtx.operandTy, BodyCtx.valueTy, hres, hinfo, kind?, hfrom,
+        hto, checkThat, bind, Except.bind, pure, Except.pure, throw, throwThe,
+        MonadExceptOf.throw] at hty
+    | some fromInfo =>
+      cases hk : fromInfo.kind <;>
+      simp [BodyCtx.expr, BodyCtx.operandTy, BodyCtx.valueTy, hres, hinfo, kind?, hfrom, hto, hk,
+        isInt, checkThat, bind, Except.bind, pure, Except.pure, throw, throwThe,
+        MonadExceptOf.throw] at hty
+  | some toInfo =>
+    refine NoMal.bind_returns (typeInfo_returns prog to toInfo hto st r s) ?_
+    cases hfrom : prog.types[info.ty]? with
+    | none =>
+      cases hk' : toInfo.kind <;>
+      simp [BodyCtx.expr, BodyCtx.operandTy, BodyCtx.valueTy, hres, hinfo, kind?, hfrom, hto, hk',
+        isInt, checkThat, bind, Except.bind, pure, Except.pure, throw, throwThe,
+        MonadExceptOf.throw] at hty
+    | some fromInfo =>
+      cases hk : fromInfo.kind <;> cases hk' : toInfo.kind <;>
+      simp [BodyCtx.expr, BodyCtx.operandTy, BodyCtx.valueTy, hres, hinfo, kind?, hfrom, hto, hk,
+        hk', isInt, checkThat, bind, Except.bind, pure, Except.pure, throw, throwThe,
+        MonadExceptOf.throw] at hty <;>
+      first
+      | exact (hasType_ptr hxty hfrom hk).elim fun a ha => by subst ha; exact NoMal.pure _ _ _ _
+      | exact (hasType_int hxty hfrom hk).elim fun n ⟨hn, _⟩ => by subst hn; exact NoMal.pure _ _ _ _
+
 end
 
 end Fe.Sem
