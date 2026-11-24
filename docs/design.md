@@ -536,20 +536,60 @@ semantics.
 
 ### On the EVM host: the bytecode refines the interpreter
 
-In the proofs repository (branch `spec-capstone`, worktree `~/code/fe-equivm-proofs-capstone`,
-whose fe-spec path dependency is this branch): `FeProofs/ScalarStore/SpecBytes.lean` relates
-fe-spec's `bytesNat`/`natBytes` and the EVM host's `readWithPadding` to EVMLean's
-`fromByteArrayBigEndian`, `UInt256.toByteArray` and `readBytes`;
-`FeProofs/ScalarStore/SpecCorrect.lean` instantiates `runtime_spec` at `specHost 0 []` and proves
-`runtime_endsAs` (the interpreter's runtime entry, from reserved memory, ends as the hand-written
-model's `Model.runtime` does: same exit, return data, accounts, logs and calls; memory differs) for
-every call with calldata below `2 ^ 64` bytes, then `feScalarStoreRefinesSpec : RefinesOn .P0
-feScalarStoreBytecode contract CalldataFits`, where `contract` is the model's with the
-interpreter as its runtime entry.  `runtime_endsAs` uses only Lean's standard axioms; the
-certificate inherits the bytecode proof's `native_decide` steps, as `feScalarStoreRefinesExported`
-does.  `simp` cannot unfold `specHost` (its `messageCall` matches array literals), so the host's
-operations are stated as `rfl` lemmas there.  Deployment is not covered: the contract keeps the
-model's `init`.
+The capstone, in the proofs repository (branch `spec-capstone`, worktree
+`~/code/fe-equivm-proofs-capstone`, whose fe-spec path dependency is this branch,
+`../fe-spec-proofs`):
+
+```
+theorem FeProofs.ScalarStore.Spec.feScalarStoreRefinesSpec :
+    RefinesOn .P1 feScalarStoreBytecode contract CalldataFits
+-- contract := { Exported.contract with runtime := specEntry (Fe.Sem.runtime scalarStore (specHost 0 [])) }
+```
+
+The runtime bytecode of FeScalarStore refines fe-spec's interpreter of its serialized program on
+the EVM host at profile `P1` (exit kind, return data, accounts, logs and revert payloads: `P1` is
+the strongest profile `Fe/EVM/Refine.lean` has), on calldata below `2 ^ 64` bytes.  It depends
+on `propext`, `Classical.choice` and `Quot.sound` only.  Route:
+
+1. `runtime_spec` (here, host-generic): the runtime entry as the host operations it makes.
+2. `SpecCorrect.lean`: at `specHost`, one `EndsAs` per branch (`get_endsAs`, `set_endsAs`,
+   `short_endsAs`, `noMatch_endsAs`) against the hand-written `Model.runtime`, using the model's
+   own lemmas (`runtime_get`, `runtime_set`, …) for its side; `runtime_endsAs` combines them.
+3. `RefinesOn.of_common` with the exported contract's `P1` certificate
+   (`Sonatina.feScalarStoreRefinesExportedP1`, through the Sonatina sidecar) and its
+   `Exported.runtime_endsAs`: both the interpreter and the exported entry end as `Model.runtime`
+   does, so the bytecode's agreement transfers (`Agrees.to_endsAs`, `Agrees.of_endsAs_common`).
+
+Memory is not compared (`EndsAs`): the interpreter allocates its return buffer in its own place.
+Deployment is the exported contract's in `contract`; the interpreter's `initEntry` is not proved.
+
+`Fe/EVM/SpecHostLemmas.lean` (proofs repository) is the reusable part: `specHost`'s operations as
+`rfl` equations (needed because `simp` cannot unfold `specHost`: its `messageCall` and
+`createAccount` match on array literals; the refactor is the same as for the interpreter, list
+patterns or size tests), `bytesNat_eq`, `natBytes_eq`, `readBytes_zero_32`, `selector_eq`,
+`calldataWord_eq`, `specEntry`, `Agrees.to_endsAs`, `Agrees.of_endsAs_common`,
+`RefinesOn.of_common`.
+
+Recipe for the next contract: load its JSON with `fe_program`; prove a host-generic
+`runtime_spec` (dispatcher plus one `…_entry_spec` per arm with `fe_run`); at `specHost`, one
+`EndsAs` per branch against the contract's hand-written or exported model, rewriting with
+`runtime_spec` and the `SpecHostLemmas`; `runtime_endsAs` by the selector case split; one
+`RefinesOn.of_common` with the contract's existing certificate.  FeScalarStore's took about
+60 lines per arm.
+
+### Merging `main` (hand-off)
+
+`main` now has the provability requests 1–3 (`5908f33` list patterns, `4d36219` structural
+`constValue`, `502dd8c` codec fuel only on aggregate parts) and the revised host laws (`d000756`).
+The merge is parked on branch `proofs-merge-wip` (`3ab52ab`, does not build):
+`Fe/Sem/Lemmas/Layout.lean` is adapted (the codec lemmas now hold at any fuel, by `rw [loadState]`);
+in `Fe/Sem/Lemmas/Machine.lean` `peelScalar_scalar`, `ofWord_scalar` are reproved on the new
+definitions, and `castValue_int'` times out at elaboration (`isDefEq`, at the application of
+`intTy?_isSome`), which is where it stopped.  Still to do there: finish `Machine.lean` (or drop
+the workarounds the new equations make unnecessary, checking that unfolding `peelScalar`,
+`ofWord` and `castValue` with a numeral fuel does not unroll), rerun `FeSpecProofs/*` (the
+`fe_simp` set may now include `intrinsic`), move `set_then_get` onto `StorageLaws` (it then needs
+`valid` and is stated on `runM`), add the `decide +kernel` test of a concrete run, and re-measure.
 
 ### Not proved yet
 
