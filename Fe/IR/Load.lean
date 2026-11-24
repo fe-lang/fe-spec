@@ -19,6 +19,7 @@ kernel and `simp` can work with:
 and `rfl` lemmas, in the simp set `fe_prog`, that reduce a lookup with a literal index to the named
 constant without unfolding the rest of the program:
 
+* `p.ty_i_eq` and `p.contractPlan_eq`: a type and the contract plan unfold to their literals;
 * `p.types_get_i : p.types[i]? = some p.ty_i`, `p.funcs_get_i : p.funcs[i]? = some p.fn_i`,
   `p.types_size`, `p.funcs_size`, `p.contract_eq : p.contract = p.contractPlan`;
 * `p.fn_i_kind : p.fn_i.kind = .body … p.fn_i_body` (or the intrinsic it is), `p.fn_i_name`;
@@ -184,6 +185,8 @@ open Load in
     addRflSimp (n "types_size") (← `(($pId).types.size = $(quote prog.types.size)))
     addRflSimp (n "funcs_size") (← `(($pId).funcs.size = $(quote prog.funcs.size)))
     addRflSimp (n "contract_eq") (← `(($pId).contract = $(nId "contractPlan")))
+    -- The contract plan is small: it unfolds to its literal, so that `find?` on its arms reduces.
+    addRflSimpEq (n "contractPlan_eq") (mkConst (n "contractPlan")) (toExpr prog.contract)
     for i in [0:prog.types.size] do
       addRflSimp (n s!"types_get_{i}") (← `(($pId).types[$(quote i)]? = some $(nId s!"ty_{i}")))
       let tyE := mkConst (n s!"ty_{i}")

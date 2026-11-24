@@ -1,4 +1,5 @@
 import Fe.Sem.Lemmas.Run
+import Fe.Sem.Lemmas.Layout
 
 /-!
 # Symbolic execution tactics
@@ -76,47 +77,55 @@ simproc_decl fe_closed_dite (dite _ _ _) := fun e => do
 
 /-- The lookups of `step` only. -/
 syntax "fe_look" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
-macro_rules | `(tactic| fe_look) => `(tactic| fe_look [])
+macro_rules | `(tactic| fe_look) => `(tactic| fe_look [fe_sem])
 macro_rules | `(tactic| fe_look [$ts,*]) => `(tactic| simp only [fe_closed_beq, fe_closed_decide, fe_closed_ite, fe_closed_dite, $ts,*, fe_prog, fe_sem,
   step, Option.bind_eq_bind, Option.bind_some, pure_bind, bind_assoc, List.getElem?_toArray,
-  List.getElem?_cons_zero, List.getElem?_cons_succ])
+  List.getElem?_cons_zero, List.getElem?_cons_succ, List.getElem?_nil])
 
 /-- The interpreter's definitions for the statement or terminator at hand. -/
 syntax "fe_simp" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
-macro_rules | `(tactic| fe_simp) => `(tactic| fe_simp [])
+macro_rules | `(tactic| fe_simp) => `(tactic| fe_simp [fe_sem])
 macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, fe_closed_decide, fe_closed_ite, fe_closed_dite, $ts,*,
   -- monad and program
   fe_prog, fe_sem, pure_bind, bind_assoc, Option.bind_eq_bind, Option.bind_some,
   Bool.false_eq_true, Bool.true_and, Bool.and_true, Bool.and_false, Bool.false_and, Bool.not_true,
   Bool.not_false, and_self, and_true, true_and, and_false, false_and, not_true_eq_false,
-  not_false_eq_true, decide_true, decide_false, ite_true, ite_false, dite_true, dite_false,
+  not_false_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, beq_self_eq_true, decide_true, decide_false, ite_true, ite_false, dite_true, dite_false,
   -- arrays and lists of literals
   Array.getElem?_setIfInBounds, Array.size_setIfInBounds, Array.getElem?_set, Array.size_set, Array.size_replicate, Array.getElem?_replicate,
   Array.size_push, Array.getElem?_push, Array.getElem_set, List.getElem?_toArray,
-  List.getElem?_cons_zero, List.getElem?_cons_succ, List.size_toArray, List.length_cons,
+  List.getElem?_cons_zero, List.getElem?_cons_succ, List.getElem?_nil, List.size_toArray, List.length_cons,
   List.length_nil, List.foldlM_toArray', List.foldlM_nil, List.foldlM_cons, Array.foldlM_empty,
   List.mapM_toArray, List.mapM_nil, List.mapM_cons, List.forM_toArray', List.forM_nil,
   List.forM_cons, List.find?_toArray, List.find?_cons, List.find?_nil, List.zip_toArray,
   List.zip_cons_cons, List.zip_nil_left, List.zip_nil_right, List.map_toArray, List.map_cons,
-  List.map_nil, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none,
+  List.map_nil, Option.orElse_eq_orElse, Option.orElse_some, Option.orElse_none, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none,
   -- the machine
-  execStatement, statementWork, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
+  execStatement, statementWork, stepWork, enter, projectValue, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
   Frame.define, Frame.next, Frame.applyFlags, typeInfo, intTyOf, intTy?, constValue,
-  binaryValue, unaryValue, liftOp, materialize, enumValue,
+  binaryValue, unaryValue, liftOp, materialize, enumValue, zipExact,
+  -- (not `intrinsic` or `peelScalar`: Lean cannot generate the equations of their matches on
+  -- array literals, `#[a, b]`, so `simp` fails on them; see docs/design.md)
+  -- places and cells
+  wholeRef, packedLane?, selectAccess, indexNat, fieldTys, unitValue, placeBase, walkPlain, afterPlace, loadRef, storeRef, refStep, stepTy, pinRef, pinnedSpace,
+  readCell, writeCell, Value.get, Value.set, Array.getElem_push_eq, Array.getElem?_push_size, Array.size_setIfInBounds, Nat.lt_irrefl,
+  Nat.lt_add_one, Nat.lt_add_right_iff_pos, Nat.zero_lt_one, Nat.add_lt_add_iff_left,
+  Array.size_push, Nat.lt_add_one, List.isEmpty_nil, List.cons_append, List.nil_append, List.append_nil,
+  Array.set!_eq_setIfInBounds, List.setIfInBounds_toArray, List.set_cons_zero, List.set_cons_succ,
   -- arithmetic
-  IntTy.arith, IntTy.checked, IntTy.fits, IntTy.min, IntTy.max, IntTy.bitwise, IntTy.shr,
+  IntTy.arith, IntTy.checked, IntTy.min, IntTy.max, IntTy.bitwise, IntTy.shr,
   IntTy.shl, IntTy.pattern, IntTy.ofPattern, IntTy.wrap, IntTy.compare, IntTy.neg, IntTy.bitNot,
   Int.reducePow, Int.reduceSub, Int.reduceAdd, Int.reduceNeg, Nat.reducePow, Nat.reduceSub,
   Nat.reduceAdd, Nat.reduceMul, Nat.ToInt.natCast_ofNat, Int.reduceMod, Int.reduceToNat, Nat.reduceMod])
 
 /-- One machine step. -/
 syntax "fe_step" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
-macro_rules | `(tactic| fe_step) => `(tactic| fe_step [])
+macro_rules | `(tactic| fe_step) => `(tactic| fe_step [fe_sem])
 macro_rules | `(tactic| fe_step [$ts,*]) => `(tactic| (rw [go_run]; fe_look [$ts,*]; fe_simp [$ts,*]))
 
 /-- Machine steps while there is a run to unfold. -/
 syntax "fe_run" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
-macro_rules | `(tactic| fe_run) => `(tactic| fe_run [])
+macro_rules | `(tactic| fe_run) => `(tactic| fe_run [fe_sem])
 macro_rules | `(tactic| fe_run [$ts,*]) => `(tactic| repeat fe_step [$ts,*])
 
 end Fe.Sem

@@ -52,8 +52,7 @@ theorem narrow_spec (host : Host ρ σ) (a b : Int) (hb : 0 ≤ b ∧ b ≤ 255)
     (s : InterpState) :
     (callFunc ints host 1 #[.int a, .int b]).result s =
       (fun x => .ok (Value.int x)) <$> narrow a b := by
-  simp [InterpM.result, -StateT.run_bind, callFunc, enter, Frame.applyFlags,
-    Frame.define, materialize, typeInfo, Frame.valueTy, fe_prog]
+  fe_simp [InterpM.result, callFunc]
   have hlow : ∀ x : Int, 0 ≤ x → x ≤ 255 →
       ((((x.fdiv 2 % 256).toNat &&& 15) % 256 : Nat) : Int) = x / 2 % 16 := by
     intro x h0 h1

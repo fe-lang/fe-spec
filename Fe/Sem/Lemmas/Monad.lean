@@ -228,3 +228,60 @@ theorem ite_of_neg {c : Prop} [Decidable c] (h : ¬c) {α : Sort _} (t e : α) :
     (if c then t else e) = e := by simp [h]
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+/-- `fits` as the proposition it decides, so that a condition on it is a range on the value. -/
+@[fe_sem] theorem IntTy.fits_eq_true (t : IntTy) (n : Int) :
+    (t.fits n = true) = (t.min ≤ n ∧ n ≤ t.max) := by
+  simp [IntTy.fits]
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+/-- A write of the cell just made. -/
+@[fe_sem] theorem push_setIfInBounds_size {α : Type} (xs : Array α) (a b : α) :
+    (xs.push a).setIfInBounds xs.size b = xs.push b := by
+  simp [Array.setIfInBounds, Array.set_push]
+
+/-- A write of the last cell, at an index `simp` shows is the last. -/
+@[fe_sem] theorem push_setIfInBounds_of_eq {α : Type} (xs : Array α) (a b : α) (i : Nat)
+    (h : i = xs.size) : (xs.push a).setIfInBounds i b = xs.push b := by
+  subst h; exact push_setIfInBounds_size xs a b
+
+/-- A write of an earlier cell, under the cells made after it. -/
+@[fe_sem] theorem push_setIfInBounds_of_lt {α : Type} (xs : Array α) (a b : α) (i : Nat)
+    (h : i < xs.size) : (xs.push a).setIfInBounds i b = (xs.setIfInBounds i b).push a := by
+  simp only [Array.setIfInBounds, Array.size_push, h, Nat.lt_succ_of_lt h, ↓reduceDIte,
+    Array.set_push]
+
+/-- A read of the last cell. -/
+@[fe_sem] theorem push_getElem_of_eq {α : Type} (xs : Array α) (a : α) (i : Nat) (hi)
+    (h : i = xs.size) : (xs.push a)[i]'hi = a := by
+  subst h; simp
+
+/-- A read of an earlier cell. -/
+@[fe_sem] theorem push_getElem_of_lt {α : Type} (xs : Array α) (a : α) (i : Nat) (hi)
+    (h : i < xs.size) : (xs.push a)[i]'hi = xs[i] := by
+  simp [Array.getElem_push, h]
+
+@[fe_sem] theorem push_getElem?_of_eq {α : Type} (xs : Array α) (a : α) (i : Nat)
+    (h : i = xs.size) : (xs.push a)[i]? = some a := by
+  subst h; simp
+
+@[fe_sem] theorem push_getElem?_of_lt {α : Type} (xs : Array α) (a : α) (i : Nat)
+    (h : i < xs.size) : (xs.push a)[i]? = xs[i]? := by
+  simp [Array.getElem?_push, h, Nat.ne_of_lt h]
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+@[simp, fe_sem] theorem except_ok_bind {ε α β : Type} (a : α) (f : α → Except ε β) :
+    (Except.ok a >>= f) = f a := rfl
+
+@[simp, fe_sem] theorem except_error_bind {ε α β : Type} (e : ε) (f : α → Except ε β) :
+    (Except.error e >>= f) = Except.error e := rfl
+
+end Fe.Sem
