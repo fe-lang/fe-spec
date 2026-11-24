@@ -1,4 +1,5 @@
 import Tests.Support
+import Tests.Load
 
 /-!
 # Tests
@@ -529,6 +530,7 @@ def main : IO UInt32 := do
     loopsTests
     laneTests
     erc20Tests
-    malformedTests : TestM Unit).run {}
+    malformedTests
+    for (name, ok) in ← loadChecks do check name ok : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)
