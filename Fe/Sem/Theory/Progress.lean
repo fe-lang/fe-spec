@@ -257,6 +257,25 @@ machine are proved in `Fe/Sem/Theory/Progress/Counterexamples.lean`.
   a yield there reaches "a yield of the outermost frame" or "a yield to a frame that made no
   call".
 
+## Against the redesigned invariant (store typing, announced 2026-11-23)
+
+`main` is replacing `Machine.violation` with a store typing: each cell has a declared type,
+`hasType` is structural (no fuel), references are typed along their path against the declared
+type, a cell holds nothing or a value of its type, every root is checked, effect arguments are
+typed, frames are tied to `prog.funcs[fr.func]`, and host and entry-lane references are typed.
+Here is what each class (b) entry and each structural gap becomes under it:
+
+* (b) "no cell" (`readCell`/`writeCell`), "access that is no reference", "deref of no pointer",
+  `Value.tag`, `intTyOf` on an integer operand, `zipExact` of a typed value, the store-back's
+  `readCell`: covered by the typing of values, references and cells.
+* `Frame.valueTy`, `define`, `jump`, `stepTy`, `placeBase` lookups: covered by "frames tied to the
+  program", which makes the body's checks (`check_funcs`) apply.
+* Still not covered (sent to the owner): definedness of SSA values (with C1); the work-item shape
+  (`WorkWf`); `MachineWf` (a frame, callers waiting); the frame's array sizes, `rootsSome`,
+  being at a reached block; the bound on session nesting (today it comes only from
+  `frameViolation`'s fuel 1024).  Not coverable by any invariant (path-sensitive or dynamic):
+  C2, C3, C4, C15, C17, C18.  Checker gaps: C5–C14, C16, C19, and the acyclic-depth lemma.
+
 ## What is proved (`Fe/Sem/Theory/Progress/*.lean`)
 
 Every lemma concludes `NoMal x st r s` (the run of `x` from `st`, `r`, `s` is not
