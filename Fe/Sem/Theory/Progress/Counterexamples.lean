@@ -199,8 +199,9 @@ open Fe.IR
 /-- Each counterexample machine satisfies the redesigned invariant (`Machine.Invariant`: no
     violation, and every frame runs the body of its function). -/
 theorem frame_ofProgram (b : Body) (stmt : Nat) (env : Array (Option Value))
-    (roots : Array (Option Ref)) : Frame.ofProgram (program b) 1024 (frame b stmt env roots) :=
-  ⟨⟨_, .init, false, false, 0, rfl, rfl⟩, fun _ h => by simp [frame] at h⟩
+    (roots : Array (Option Ref)) : Frame.ofProgram (program b) (frame b stmt env roots) := by
+  simp only [frame, Frame.ofProgram, Frame.sessionsOfProgram]
+  exact ⟨⟨_, .init, false, false, 0, rfl, rfl⟩, trivial⟩
 
 theorem c2_invariant : Machine.Invariant (program c2Body) {} c2Machine :=
   ⟨Option.isNone_iff_eq_none.mp c2_typed, fun fr h => by
@@ -234,14 +235,12 @@ theorem c3_check : (program c3Body).check = .ok () := ok_of_matches (by decide +
 theorem c17_check : (program c17Body).check = .ok () := ok_of_matches (by decide +kernel)
 theorem c18_check : (program c18Body).check = .ok () := ok_of_matches (by decide +kernel)
 
-/-! ## C20: `castValue` runs out of fuel on a cast between nested newtypes
+/-! ## C20 (fixed): `castValue` ran out of fuel on a cast between nested newtypes
 
-`castValue` peels the one-field products of the source type, then wraps those of the target
-type, one fuel unit a layer, with fuel `types.size + 1`.  A cast of `N4 = N4(N3(N2(N1(u8))))`
-to itself takes eight layers with a table of six types (fuel 7), and fails `malformed "type
-nesting"`; `Verify.expr .scalarCast` accepts it (both are scalars through one-field products).
-The fuel must cover both chains (`2 * (types.size + 1)`), or the cast peel and wrap in two
-fuelled passes.
+`castValue` peeled the one-field products of the source type, then wrapped those of the target
+type, with one fuel budget of `types.size + 1` for both; a cast of `N4 = N4(N3(N2(N1(u8))))` to
+itself (eight layers, six types) failed `malformed "type nesting"`.  Fixed on `main` by
+`2d4589c` (separate fuel for the two halves); the machine below now steps without `malformed`.
 
 ```
 v0 : N4 := N4(N3(N2(N1(7))))
@@ -264,18 +263,15 @@ def castProg : Program := { program castBody with types := castTypes }
 def castMachine : Machine :=
   ⟨[frame castBody 1 #[some (.agg #[.agg #[.agg #[.agg #[.int 7]]]]), none] #[]]⟩
 
-/- `castProg.check` evaluates to `.ok ()` (`#eval`), but the kernel's reduction of it gets stuck
-   (in the constant's check, as far as I can tell: the programs above, which have no constant,
-   reduce), so it is not stated as a theorem. -/
-
 theorem cast_invariant : Machine.Invariant castProg {} castMachine :=
   ⟨Option.isNone_iff_eq_none.mp (by decide +kernel), fun fr h => by
     simp [castMachine] at h; subst h
-    exact ⟨⟨_, .init, false, false, 0, rfl, rfl⟩, fun _ h => by simp [frame] at h⟩⟩
+    simp only [frame, Frame.ofProgram, Frame.sessionsOfProgram]
+    exact ⟨⟨_, .init, false, false, 0, rfl, rfl⟩, trivial⟩⟩
 
-theorem cast_malformed :
+theorem cast_not_malformed :
     (match runI (step castProg Fe.Host.Reference.host castMachine) {} default default with
-      | some (.ok (.error (.malformed _), _)) => true
-      | _ => false) = true := by decide +kernel
+      | some (.ok (.error (.malformed _), _)) => false
+      | _ => true) = true := by decide +kernel
 
 end Fe.Sem.Counterexamples
