@@ -32,7 +32,7 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Host/Reference.lean` | The reference host. |
 | `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
 | `Fe/Sem/Typing.lean` | `hasType` and `Machine.violation`: the runtime typing invariant. |
-| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write), `Codec` (scalar round-trips at the word), `HostCodec` (`StorageLaws`/`MemoryLaws`; the reference host satisfies both), `StateCodec` (scalars, lanes and newtypes in storage and transient storage), `MemCodec`, `MemAggregate` (memory: scalars, and every value through `storeRef`/`loadRef`), `Run` (shared run and typing lemmas), `Preservation`, `ExprPreservation` (`evalExpr` forms). See "Metatheory". |
+| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write), `Codec` (scalar round-trips at the word), `HostCodec` (`StorageLaws`/`MemoryLaws`; the reference host satisfies both), `StateCodec` (scalars, lanes and newtypes in storage and transient storage), `MemCodec`, `MemAggregate` (memory: scalars, and every value through `storeRef`/`loadRef`), `Run` (shared run and typing lemmas), `Store` (store monotonicity, one copy), `Preservation`, `ExprPreservation` (`evalExpr` forms), `StmtPreservation/` (statements and work items), `FramePreservation/` (terminators and frame transitions), `Progress`, `Progress/` (no `malformed`), `Shaped`, `YieldShape`, `Compose`; `All` imports every one of them so a clash of names fails the build. See "Metatheory". |
 | `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
@@ -548,15 +548,50 @@ check as a `Prop`).
 
 | Area | Open, and what blocks it |
 | --- | --- |
-| Composable expression preservation (review 5 C4) | `evalExpr_typed` concludes typing at an existential fuel and drops `fr' = fr ∧ st' = st`; restating it at `typeFuel prog` needs that an acyclic table bounds a typed value's nesting (`checkTypeTable_acyclic` on the `progress` branch) and `IntWidths`/`EnumCounts` derived from `Program.check` (not done: `checkTypeTable`'s `for` loops in `Except` need their lemma) |
+| Composable expression preservation (review 5 C4) | `evalExpr_typed` concludes typing at an existential fuel and drops `fr' = fr ∧ st' = st`. Under `TypeDepth` (a depth strictly decreasing along `containedTys`) `hasType_typeFuel_of_depth` (`StmtPreservation/Depth.lean`) puts it at `typeFuel`, and `exprSound_of_typed` (`StmtPreservation/ExprDefine.lean`) composes it for `Define`, given `ExprKeeps` (`evalExpr` returns its frame, `evalExpr_frame` in `Progress/Terminator.lean`, and keeps the interpreter state: not proved). Open: `TypeDepth` from `checkTypeTable_acyclic` (no containment chain of length `types.size`; the depth function is not built), `IntWidths`/`EnumCounts` from `Program.check` |
 | Expressions | `Const` (`checkConst` now checks aggregate constants' shapes and parts' types and the unit constant's result type; what is left is the proof that a checked constant's `constValue` is typed), `ScalarCast` (`castValue`), `CodeRegionRef` (the checker allows any capability-free result type, the value is `.item`; C2.4) |
 | Checker gaps (review 5 C2) | call effect arguments' place types against the callee's provider roots; `boundaryCompatible` strips nested capabilities; `.deref` of a pointer whose pointee has no layout in its space; entry-lane codec function ids unchecked |
 | Invariant gaps (review 5 C3) | `itemValues` drops a drop's value once `dropParts` becomes `dropPart`/`destroy`, and omits `.got _ (.write v)`; `itemRefs` omits the `r` of `.got r _`; the definedness clause above |
 | Session nesting | (Done: `frameViolation`, `Frame.ofProgram` and `frameCopies` recurse structurally on the frame with `sessionsViolation`, `Frame.sessionsOfProgram`, `sessionsCopies`; no fuel.) |
-| Statements, items, terminators, `step` | Being proved on separate branches (statement kinds and items; terminators and frame transitions; no-`malformed`) |
 | Checker vs program | `IntWidths` and `EnumCounts` are hypotheses; `MemWF` is decided by `memWF?` (`memWF?_sound`) and holds for every fixture (a test) and all 260 corpus programs, but `Program.check` does not include it |
 | Codecs | Aggregates in storage and transient storage (products with coalesced lanes, arrays, enums) and their frame rule; `loadRef`/`storeRef` at an `entryLane` (a packed element goes through its codec's calls, which are machine steps, not a codec function) |
-| No-`malformed` | Being proved on a separate branch; the frontend obligations are excluded by design |
+
+**Statements, work items, terminators, `step`** (on `integrate`, each against the current
+definitions). "Typing" is the typing half of the invariant: `Frames.Typing` (`cellViolation` and
+every frame's `frameViolation`, `FramePreservation/Cells.lean`) or `Machine.violation = none`
+(the statement lemmas, which also keep the shape half). Composed theorems are marked.
+
+| Case family | Proved (theorem) | Hypotheses besides `Program.check` and the invariant | Open, and what blocks it |
+| --- | --- | --- | --- |
+| **Composed: `step` at `Goto`/`Branch`/`MatchEnum`** | `Frames.step_atJump_typing` (`Compose.lean`): `prog.check = .ok ()`, `Machine.Invariant prog st m`, `AtJump m` (the innermost frame has no work, no statement left, and its block ends in `Goto`, `Branch` or `MatchEnum`), and `step` yields `.inl m'` in `st'`, then `Frames.Typing prog st' m'` | none | the shape half for these steps (`execTerminator_{goto,branch,matchEnum}_shaped` in `Progress/Shape.lean` prove the progress branch's `Machine.Shaped`, not `frameShapeViolation`) |
+| `jump`, `Goto`, `Branch`, `MatchEnum` | `Frames.jump_violation`, `execTerminator_goto`, `execTerminator_branch`, `execTerminator_matchEnum`; check facts `terminator_*_typed`, `check_terminator` (`FramePreservation/Check.lean`) | `SuccessorTyped` (discharged by the check facts) | — |
+| `Return` | `Frames.execTerminator_return_outer`, `_define`, `_slide`, `_item` (`FramePreservation/Return.lean`) | `_define`: `hret` (the returned operand has the caller's value type); `_item`: `DeliverKeeps` | `hret` from the invariant's pending clause and `terminator_return_typed` composes except when the callee's result is `never` (the clause allows any value type then); `deliver` not proved |
+| `Yield` | `Fe.Sem.execTerminator_yield_typed` (`YieldShape.lean`; the fuel-1023 hypothesis is gone with structural sessions, the suspended frame's shape is proved by `jump_shape`) | the yielding frame's `FrameShaped` and `frameShapeViolation` (from the invariant: `shaped_of_invariant`), flag updates in range (`checkDrops`), `hty` (the yielded operand has the caller's value type) | `hty`, as for `Return` |
+| `End` of a session | `Frames.statementWork_end_session` (`FramePreservation/Sessions.lean`) | none | — |
+| `enter` | `Frames.enter_typed` (`FramePreservation/Enter.lean`): the callee frame typed and running its body, store extended | `ArgsTyped`, `EffectsTyped`, `InputRootsFresh` (from `check_inputRoots`), `LoadTyped host`, `EmptyValueTyped` | not yet bridged to the statement proofs' `EnterTyped` (`StmtPreservation/Calls.lean`), which also asks the callee's `frameShapeViolation true` and is stated from `argTypes`/`effectTypes`: needs `enter`'s shape and `argTypes ⇒ ArgsTyped` (input parameter indices unique) |
+| `step` at a terminator | `Frames.step_at_terminator`, `typing_withFlags` (`FramePreservation/Step.lean`) | — | — |
+| Statements | `statementWork_checkIndex`, `statementWork_end_none`, `statementWork_end_borrow`, `statementWork_drop`, `statementWork_define_expr`, `statementWork_define_call_body` (`StmtPreservation/`) | `ExprSound` (see C4 above), `EnterTyped`, `CallArgsChecked` (the checker's call rule, `typing_blocks`), `TypeDepth` | the `Load`, `Borrow`, `MakeView` and `Store` statements (which start the place walks proved as work items), `Define` of an intrinsic call |
+| Work items | `stepWork_finish`, `_define`, `_release`, `_storeBacks_nil`, `_storeBacks_host`, `_dropParts_nil`, `_dropParts_cons`, `_dropPart_nil`, `_dropPart_value`, `_destroy_value`, `_invoke`, `_call_body`, `_waits`, `_walk_store_host`, `_walk_store_cell`, `_walk_load_cell`, `_walk_borrow_cell` (`StmtPreservation/`) | `_invoke`: `EnterTyped`, `hcallres` (the pending result's type is the callee's `funcResult` or `never`: the checker's call rule via `typing_blocks`); cell walks: `StorePlaceTy`; `WorkShape` where a non-call item is dropped | invariant clauses still to add (not in `Typing.lean`): `StorePlaceTy` (a walk item's type is its place type along the cell path, indices in range) and `WorkShape` (every waiting item comes right after a `.call`; the statements prover's failing state: innermost work `[release c, located …]` satisfies `Machine.violation`, and after `release` violates the shape check); store-backs into cells, walks through host and packed locations, `deliver`, `located`/`got`, destructor calls |
+| Shape half | `shaped_of_invariant` (`Shaped.lean`): `Machine.Invariant` gives the progress branch's `Machine.Shaped`; `jump_shape` (`YieldShape.lean`) | — | preservation of `frameShapeViolation` by the terminator lemmas (the statement lemmas keep it) |
+
+**No `malformed`.** The inventory of every `malformed` site, its class and what rules it out, is
+the doc comment of `Fe/Sem/Theory/Progress.lean`; kernel-checked counterexamples are in
+`Progress/Counterexamples.lean` (C20, `castValue`'s shared fuel, is fixed on `main` by `2d4589c`
+and is now checked not to fail: `cast_not_malformed`). Proved: the dispatch `step_noMal`
+(`Progress/Step.lean`: `step` does not fail `malformed` if the piece it runs does not), the pure
+layers (`Progress/Pure.lean`), constants (`constValue_noMal`, `Progress/Const.lean`), eleven
+`evalExpr` forms (`evalExpr_*_noMal`, `Progress/Expr.lean`), `define`, `Load`, `Borrow`,
+`MakeView`, `Store`, `End` (`statementWork_*_noMal`, `Progress/Place.lean`), `Goto`, `Branch`,
+`Fail`, `Return`, `MatchEnum` (`Progress/Terminator.lean`, `Enum.lean`), six work items
+(`Progress/Work.lean`), and check facts `check_funcs`, `typing_blocks`, `checkTypeTable_acyclic`,
+`check_parts` (`Progress/CheckFacts.lean`). Their structural hypothesis `Machine.Shaped` is
+discharged by `shaped_of_invariant`. Open: the composed theorem; `toWord`/`ofWord`, the codecs,
+`refStep` and walks, `deliver`, `enter`, calls and intrinsics, drops with parts; definedness at
+use from the bounded dataflow (an invariant clause); the static checker gaps C5, C7 to C14, C16,
+C19 of the inventory. The frontend obligations are excluded by design.
+
+**Not ported.** Nothing: every module of the three branches builds on `integrate` against `main`
+`3451bc9` (`Fe/Sem/Theory/Unported/` is not needed).
 
 **Proof patterns that worked.**
 
