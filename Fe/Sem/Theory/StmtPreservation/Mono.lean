@@ -139,11 +139,4 @@ theorem cellsOk_withCell {prog : Program} {st : InterpState} (h : CellsOk prog s
     simp only [hid, ↓reduceIte] at ht
     exact hasType_ext prog (TysExt.push _ _) _ _ _ (h.2 id x t hx ht)
 
-/-- A typed machine stays typed in an extension of its store whose cells are typed. -/
-theorem violation_ext (prog : Program) {st st' : InterpState} (hc : StoreExt st st')
-    (hcells : CellsOk prog st') {m : Machine} (h : Machine.violation prog st m = none) :
-    Machine.violation prog st' m = none := by
-  rw [violation_eq_none] at h ⊢
-  exact ⟨hcells, fun fr hfr => (h.2 fr hfr).ext hc⟩
-
 end Fe.Sem

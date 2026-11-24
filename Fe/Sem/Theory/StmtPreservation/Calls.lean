@@ -17,57 +17,47 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-/-- The effect arguments of a call of `func` are references of the types the callee's provider
-    roots have.  (The invariant does not carry this: an `invoke` item's effects are no
-    `itemRefs`.) -/
-def EffectsTyped (prog : Program) (cells : Array (Option Value)) (func : FuncId)
-    (effects : Array (Nat × Ref)) : Prop :=
-  ∀ f owner projection dropImpl result body, prog.funcs[func]? = some f →
-    f.kind = .body owner projection dropImpl result body →
-    ∀ root ∈ body.roots, ∀ binding, root.kind = .provider binding →
-      ∀ r, (effects.find? (·.1 == binding.provider)).map (·.2) = some r →
-        refHasType prog st (typeFuel prog st) root.ty r = true
-
-/-- What `preserve-frames` proves of `enter`: from arguments of the callee's parameters' types
-    (`argTypes`) and effect arguments of its providers' types, `enter` makes a typed frame, and
-    only adds cells. -/
+/-- What `preserve-frames` proves of `enter`: from typed cells, arguments of the callee's
+    parameters' types (`argTypes`) and effect arguments of its providers' types (`effectTypes`),
+    `enter` makes a typed and shaped frame, and only adds cells, of their types. -/
 def EnterTyped (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value)
     (effects : Array (Nat × Ref)) : Prop :=
   ∀ st r s callee st' s', RunsTo (enter prog host func args effects) st r s callee st' s' →
-    (∀ p ∈ argTypes prog func args, hasType prog st (typeFuel prog st) p.1 p.2 = true) →
-    EffectsTyped prog st func effects →
-    Extends st.cells st'.cells ∧ FrameOk prog st' 1023 callee
-
-theorem effectsTyped_empty (prog : Program) (cells : Array (Option Value)) (func : FuncId) :
-    EffectsTyped prog st func #[] := by
-  intro _ _ _ _ _ _ _ _ _ _ _ _ r hr
-  simp at hr
+    CellsOk prog st →
+    (∀ p ∈ argTypes prog func args, hasType prog st.tys (typeFuel prog) p.1 p.2 = true) →
+    (∀ p ∈ effectTypes prog func effects, refHasType prog st.tys p.1 p.2 = true) →
+    StoreExt st st' ∧ CellsOk prog st' ∧ FrameOk prog st' 1023 callee ∧ FrameShape true callee
 
 theorem stepWork_invoke (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (result : ValueId) (func : FuncId) (args : Array Value)
     (effects : Array (Nat × Ref)) (copies : Array LaneCopy) (items : List Item)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (henter : EnterTyped prog host func args effects)
-    (heffects : EffectsTyped prog st func effects)
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .invoke result func args effects copies :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.invoke result func args effects copies) items)
       st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  have hall := (violation_eq_none _ _ _).1 hviol
-  rw [hm] at hall
-  have hfr := hall fr List.mem_cons_self
+  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
   have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
   simp only [stepWork] at hrun
   obtain ⟨callee, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
-  obtain ⟨hext, hcallee⟩ := henter _ _ _ _ _ _ h₁ hitem.1 heffects
-  rw [violation_eq_none]
+  obtain ⟨hext, hc', hcallee, hshape⟩ := henter _ _ _ _ _ _ h₁ hc hitem.1 hitem.2
+  have hts := (frameShape_iff _ _).1 ht
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨?_, (frameShape_iff _ _).2 hshape, ?_⟩, hc', hcallee, ?_⟩
+  · intro f hf
+    rcases List.mem_cons.1 hf with rfl | hf
+    · rfl
+    · exact hca f hf
+  · intro f hf
+    rcases List.mem_cons.1 hf with rfl | hf
+    · exact (frameShape_iff _ _).2 ⟨hts.env, hts.roots, hts.flags, hts.block, hts.located,
+        by simp [GotOk], by simp⟩
+    · exact hsh f hf
   intro f hf
-  simp only [List.mem_cons] at hf
-  rcases hf with rfl | rfl | hf
-  · exact hcallee
-  · have h := hfr.extends hext
+  rcases List.mem_cons.1 hf with rfl | hf
+  · have h := hfr.ext hext
     refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => by simp at hi,
       h.sessions⟩
     rw [mem_frameLaneCopies] at hcopy ⊢
@@ -78,7 +68,7 @@ theorem stepWork_invoke (prog : Program) (host : Host ρ σ) (m : Machine) (fr :
     · exact .inr (.inl hcopy)
     · exact .inl (.inr (.inr hcopy))
     · simp at hcopy
-  · exact (hall f (List.mem_cons_of_mem _ hf)).extends hext
+  · exact (hrest f hf).ext hext
 
 theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (func : FuncId) (args : Array Value) (items : List Item) (f : Func)
@@ -90,9 +80,7 @@ theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (f
     (hwork : fr.work = .call func args :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.call func args) items) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  have hall := (violation_eq_none _ _ _).1 hviol
-  rw [hm] at hall
-  have hfr := hall fr List.mem_cons_self
+  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
   have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
   simp only [stepWork] at hrun
   obtain ⟨f', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
@@ -103,13 +91,25 @@ theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (f
   simp only at h₂
   obtain ⟨callee, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
-  obtain ⟨hext, hcallee⟩ := henter _ _ _ _ _ _ h₂ hitem.1 (effectsTyped_empty _ _ _)
-  rw [violation_eq_none]
+  obtain ⟨hext, hc', hcallee, hshape⟩ := henter _ _ _ _ _ _ h₂ hc hitem.1
+    (by simp [effectTypes]; split <;> simp)
+  have hts := (frameShape_iff _ _).1 ht
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨?_, (frameShape_iff _ _).2 hshape, ?_⟩, hc', hcallee, ?_⟩
+  · intro g hg
+    rcases List.mem_cons.1 hg with rfl | hg
+    · rfl
+    · exact hca g hg
+  · intro g hg
+    rcases List.mem_cons.1 hg with rfl | hg
+    · refine (frameShape_iff _ _).2 ⟨hts.env, hts.roots, hts.flags, hts.block, hts.located, ?_,
+        by simp⟩
+      have := hts.got
+      rw [hwork] at this
+      exact this.tail
+    · exact hsh g hg
   intro g hg
-  simp only [List.mem_cons] at hg
-  rcases hg with rfl | rfl | hg
-  · exact hcallee
-  · have h := (frameOk_drop_item hwork hfr).extends hext
+  rcases List.mem_cons.1 hg with rfl | hg
+  · have h := (frameOk_drop_item hwork hfr).ext hext
     refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, h.work, h.sessions⟩
     rw [mem_frameLaneCopies] at hcopy ⊢
     simp only [Option.map_some, Option.getD_some] at hcopy
@@ -118,6 +118,6 @@ theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (f
     · simp at hcopy
     · exact .inl (.inr (.inr hcopy))
     · exact .inr hcopy
-  · exact (hall g (List.mem_cons_of_mem _ hg)).extends hext
+  · exact (hrest g hg).ext hext
 
 end Fe.Sem
