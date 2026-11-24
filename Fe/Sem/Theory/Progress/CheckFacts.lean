@@ -138,4 +138,71 @@ theorem typing_blocks (c : BodyCtx) (h : c.typing = .ok ()) :
     obtain ⟨_, _, hxy⟩ := Except.bind_ok hxy
     cases hxy; rfl
 
+/-! ## The type table has no cycle -/
+
+/-- A chain of `k` containments from `ty`: `ty` holds a part (`containedTys`) from which a chain
+    of `k - 1` starts. -/
+def ContainChain (prog : Program) : Nat → TypeId → Prop
+  | 0, _ => True
+  | k + 1, ty => ∃ t ∈ (containedTys prog ty).toList, ContainChain prog k t
+
+/-- One round of `checkTypeTable`'s frontier. -/
+def frontierStep (prog : Program) (frontier : Array Nat) : Array Nat :=
+  (frontier.flatMap (containedTys prog)).toList.eraseDups.toArray
+
+/-- `g` applied `n` times. -/
+def iter {β : Type} (g : β → β) : Nat → β → β
+  | 0, b => b
+  | n + 1, b => iter g n (g b)
+
+theorem forIn_pure_iterate {ε β : Type} (g : β → β) :
+    ∀ (l : List Nat) (b : β), (forIn l b (fun _ b => pure (ForInStep.yield (g b))) : Except ε β) =
+      .ok (iter g l.length b)
+  | [], b => rfl
+  | _ :: l, b => by
+    rw [List.forIn_cons]
+    show (forIn l (g b) (fun _ b => pure (ForInStep.yield (g b))) : Except ε β) = _
+    rw [forIn_pure_iterate g l (g b)]
+    rfl
+
+theorem chain_mem_frontier (prog : Program) :
+    ∀ (k : Nat) (frontier : Array Nat) (ty : TypeId), ty ∈ frontier.toList → ContainChain prog k ty →
+      ∃ t, t ∈ (iter (frontierStep prog) k frontier).toList
+  | 0, _, ty, h, _ => ⟨ty, h⟩
+  | k + 1, frontier, ty, h, ⟨t, ht, hc⟩ => by
+    apply chain_mem_frontier prog k _ t _ hc
+    simp only [frontierStep, List.mem_eraseDups, Array.toList_flatMap,
+      List.mem_flatMap]
+    exact ⟨ty, h, ht⟩
+
+/-- `checkTypeTable` rules out a chain of `types.size` containments from any type of the table:
+    every fuelled recursion over the parts of a type (codecs, casts, zeros) that starts at a type
+    of the table with fuel `types.size + 1` follows a chain shorter than its fuel. -/
+theorem checkTypeTable_acyclic (prog : Program) (h : checkTypeTable prog = .ok ()) (ty : TypeId)
+    (hty : ty < prog.types.size) : ¬ ContainChain prog prog.types.size ty := by
+  intro hc
+  unfold checkTypeTable at h
+  obtain ⟨_, _, h⟩ := Except.bind_ok h
+  obtain ⟨fin, hloop, hthat⟩ := Except.bind_ok h
+  rw [Std.Legacy.Range.forIn_eq_forIn_range'] at hloop
+  have hl := forIn_pure_iterate (ε := String) (frontierStep prog)
+    (List.range' 0 [:prog.types.size].size [:prog.types.size].step) (List.range prog.types.size).toArray
+  have hsz : (List.range' 0 [:prog.types.size].size [:prog.types.size].step).length = prog.types.size := by
+    simp [Std.Legacy.Range.size]
+  rw [hsz] at hl
+  have heq : fin = iter (frontierStep prog) prog.types.size (List.range prog.types.size).toArray := by
+    have := hloop.symm.trans hl
+    exact Except.ok.inj this
+  have hempty : fin.isEmpty = true := by
+    unfold checkThat at hthat
+    simp only at hthat
+    split at hthat
+    · assumption
+    · cases hthat
+  have hmem : ty ∈ (List.range prog.types.size).toArray.toList := by simpa using hty
+  obtain ⟨t, ht⟩ := chain_mem_frontier prog _ _ ty hmem hc
+  rw [← heq] at ht
+  simp [Array.isEmpty] at hempty
+  simp [hempty] at ht
+
 end Fe.IR
