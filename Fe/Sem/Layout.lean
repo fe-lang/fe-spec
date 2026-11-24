@@ -90,7 +90,7 @@ def pinnedSpace (prog : Program) (ty : TypeId) (space : AddressSpace) : AddressS
 def wordMod : Nat := 2 ^ 256
 
 /-- The big-endian number the bytes are. -/
-def bytesNat (bytes : ByteArray) : Nat := bytes.foldl (fun acc b => acc * 256 + b.toNat) 0
+def bytesNat (bytes : ByteArray) : Nat := bytes.data.foldl (fun acc b => acc * 256 + b.toNat) 0
 
 /-- The low `len` bytes of `n`, big-endian. -/
 def natBytes (n len : Nat) : ByteArray :=
@@ -251,8 +251,8 @@ def storeState (prog : Program) (host : Host ρ σ) :
         at_ := at_ + (← expectSome s!"storage layout of field of {info.name}"
           ((← typeInfo prog fieldTy).storage)).slots
     | .tuple _, .agg xs | .closure _, .agg xs | .struct _, .agg xs =>
-      match newtype? info, xs with
-      | some (width, field), #[x] =>
+      match newtype? info, xs.toList with
+      | some (width, field), [x] =>
         let own : Lane := ⟨0, width, false, false⟩
         storeState prog host fuel space slot (some (lane.getD own)) field x
       | _, _ => do

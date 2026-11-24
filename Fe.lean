@@ -20,3 +20,4 @@ import Fe.IR.Check
 import Fe.Sem.Typing
 import Fe.Sem.Theory.Int
 import Fe.Sem.Theory.Value
+import Fe.Sem.Theory.Codec
