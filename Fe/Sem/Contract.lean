@@ -83,8 +83,8 @@ def runtime (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run p
 /-- A `core::ptr::MemSpan` of `len` bytes at `addr`. -/
 def spanValue (prog : Program) (ty : TypeId) (addr len : Nat) : InterpM ρ σ Value := do
   let info ← typeInfo prog ty
-  match fieldTys info with
-  | some #[ptrTy, lenTy] =>
+  match (fieldTys info).map (·.toList) with
+  | some [ptrTy, lenTy] =>
     match (← typeInfo prog ptrTy).kind, (← typeInfo prog lenTy).kind with
     | .ptr .., .int .. => pure (.agg #[.ptr addr, .int len])
     | _, _ => unsupported s!"span of type {info.name}"

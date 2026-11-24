@@ -65,8 +65,8 @@ def hasCapability : Nat → TypeId → Bool
 def isScalar : Nat → TypeId → Bool
   | 0, _ => false
   | fuel + 1, ty =>
-    match productFields prog ty with
-    | some #[field] => isScalar fuel field
+    match (productFields prog ty).map (·.toList) with
+    | some [field] => isScalar fuel field
     | some _ => false
     | none => isInt prog ty || isBool prog ty || isString prog ty
 

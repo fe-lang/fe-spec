@@ -626,6 +626,21 @@ def isMalformed (o : Outcome α) : Bool :=
   | .spec (.malformed _) => true
   | _ => false
 
+/-- A program whose one function returns the constant `(true, 42)`. -/
+def kernelProg : Program :=
+  let pair : TypeInfo := { u256Info with name := "(bool, u256)", kind := .tuple #[2, 0] }
+  let boolInfo : TypeInfo := { u256Info with name := "bool", kind := .bool }
+  let p := mini #[⟨#[], #[{ id := 0, kind := .define 0 (.const (.value
+    (.tuple 3 #[.bool 2 true, .int 0 ⟨42⟩]))) }], .return (some ⟨0, .copy⟩)⟩] 1
+  { p with types := p.types ++ #[boolInfo, pair] }
+
+/-- The kernel evaluates a concrete run through `runBounded` (`runFuel`): no definition on the way
+    is well-founded.  This keeps kernel evaluation of runs from regressing. -/
+example : (match exec (callFunc kernelProg Reference.host 0 #[]
+    (runner := runBounded 100 kernelProg Reference.host)) {} {} with
+  | .ok (.agg xs) _ => xs.size == 2
+  | _ => false) = true := by decide +kernel
+
 def malformedTests : TestM Unit := do
   let ret : Terminator := .return none
   let constant := fun (result : Nat) (c : ConstValue) =>
