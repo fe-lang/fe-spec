@@ -110,3 +110,23 @@ theorem stepWork_dropParts_nil (prog : Program) (host : Host ρ σ) (m : Machine
   exact violation_drop_item hviol hm hwork
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- An item that waits for a call's result (`located`, `got`, `setWord`, `dropped`) is no item
+    `stepWork` does: `deliver` takes it, when the call returns. -/
+def Item.waits : Item → Prop
+  | .located .. | .got .. | .setWord .. | .dropped => True
+  | _ => False
+
+theorem stepWork_waits (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
+    (rest : List Frame) (item : Item) (items : List Item) (hwait : item.waits) (st : InterpState)
+    (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ) :
+    ¬ RunsTo (stepWork prog host m fr rest item items) st r s m' st' s' := by
+  cases item <;> simp only [Item.waits] at hwait <;> exact runI_malformed _ _ _ _ _ _ _
+
+end Fe.Sem
