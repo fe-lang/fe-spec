@@ -13,8 +13,7 @@ loaded program (`fe_program`, whose lookup lemmas are the simp set `fe_prog`):
 * `fe_simp`: do the statement or terminator found: the interpreter's definitions, the monad
   lemmas (`fe_sem`), and the array and arithmetic facts they need, with `simp only`.
 * `fe_step`: one machine step: `go_run`, then `fe_look`, then `fe_simp`; a call of an intrinsic
-  is unfolded by `dsimp` (Lean generates no equations for `intrinsic`'s match on an array
-  literal, so `simp` cannot unfold it), and `fe_simp` again.
+  is unfolded by `dsimp` and `fe_simp` again.
 * `fe_run`: `fe_step` (or, where no `run` heads the goal, `fe_simp`) until neither applies: the
   machine returned, or it stopped at a branch on a symbolic condition, which the user splits, or
   at a host operation, under which the proof continues with `bind_congr`.
@@ -104,7 +103,7 @@ macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, 
   List.mapM_toArray, List.mapM_nil, List.mapM_cons, List.forM_toArray', List.forM_nil,
   List.forM_cons, List.find?_toArray, List.find?_cons, List.find?_nil, List.zip_toArray,
   List.zip_cons_cons, List.zip_nil_left, List.zip_nil_right, List.map_toArray, List.map_cons,
-  List.map_nil, Option.orElse_eq_orElse, Option.orElse_some, Option.orElse_none, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, Option.isSome_some, Option.isSome_none, Option.bind_none,
+  List.map_nil, Option.orElse_eq_orElse, Option.orElse_some, Option.orElse_none, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, Option.isSome_some, Option.isSome_none, Option.bind_none, Option.any_some, Option.any_none,
   -- the machine
   execStatement, statementWork, stepWork, enter, projectValue, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
   Frame.define, Frame.next, Frame.applyFlags, typeInfo, intTyOf, intTy?, constValue,
@@ -113,8 +112,8 @@ macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, 
   Bool.false_or, List.all_toArray, List.all_cons, List.all_nil, Array.isEmpty_empty, List.isEmpty_toArray, List.isEmpty_nil,
   Array.map_empty,
   List.zip_nil_left, zipExact,
-  -- (not `intrinsic` or `peelScalar`: Lean cannot generate the equations of their matches on
-  -- array literals, `#[a, b]`, so `simp` fails on them; see docs/design.md)
+  -- (not `intrinsic`, unfolded by `fe_intrinsic`, nor `peelScalar`, `ofWord` and `castValue`,
+  -- whose equations at a numeral fuel unroll it: `Fe/Sem/Lemmas/Machine.lean`)
   -- places and cells
   wholeRef, packedLane?, selectAccess, indexNat, fieldTys, unitValue, placeBase, walkPlain, afterPlace, loadRef, storeRef, refStep, stepTy, pinRef, pinnedSpace,
   readCell, writeCell, Value.get, Value.set, Array.getElem_push_eq, Array.getElem?_push_size, Array.size_setIfInBounds, Nat.lt_irrefl,

@@ -33,7 +33,7 @@ def nonPayable (host : Host ρ σ) : InterpM ρ σ Unit := do
     data. -/
 def rootObject (prog : Program) : InterpM ρ σ Value := do
   let ty ← expectSome "a contract with no root provider" prog.contract.runtime.rootProvider
-  pure (.ref (.cell (← newCell (some (← emptyValue prog (prog.types.size + 1) ty))) []))
+  pure (.ref (.cell (← newCell ty (some (← emptyValue prog (prog.types.size + 1) ty))) []))
 
 /-- The effect arguments the entry code passes an arm or `init`, by provider: each contract
     field where it lies, as a reference (`synthetic.rs`'s `emit_entry_effect_args` makes a
@@ -45,7 +45,7 @@ def entryEffects (prog : Program) (host : Host ρ σ) (effects : Array EntryEffe
     | .contractField field => pure (effect.provider, ← fieldRef prog host field)
     | .rootProvider =>
       pure (effect.provider,
-        .cell (← newCell (some (← emptyValue prog (prog.types.size + 1) effect.ty))) [])
+        .cell (← newCell effect.ty (some (← emptyValue prog (prog.types.size + 1) effect.ty))) [])
     | .usesParam _ => malformed s!"entry effect of provider {effect.provider}"
 
 /-- The entry of a recv arm. -/
@@ -83,8 +83,8 @@ def runtime (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run p
 /-- A `core::ptr::MemSpan` of `len` bytes at `addr`. -/
 def spanValue (prog : Program) (ty : TypeId) (addr len : Nat) : InterpM ρ σ Value := do
   let info ← typeInfo prog ty
-  match fieldTys info with
-  | some #[ptrTy, lenTy] =>
+  match (fieldTys info).map (·.toList) with
+  | some [ptrTy, lenTy] =>
     match (← typeInfo prog ptrTy).kind, (← typeInfo prog lenTy).kind with
     | .ptr .., .int .. => pure (.agg #[.ptr addr, .int len])
     | _, _ => unsupported s!"span of type {info.name}"
@@ -124,7 +124,7 @@ def initEntry (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run
     | .contractField index => do
       let field ← expectSome s!"no contract field {index}" prog.contract.fields[index]?
       if field.space == .code then
-        let cell ← newCell (some (← zeroValue prog (prog.types.size + 1) field.ty))
+        let cell ← newCell field.ty (some (← zeroValue prog (prog.types.size + 1) field.ty))
         pure ((effect.provider, Ref.cell cell []), some (field, cell))
       else pure ((effect.provider, ← fieldRef prog host index), none)
     | _ => do

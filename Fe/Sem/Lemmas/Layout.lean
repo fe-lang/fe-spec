@@ -20,38 +20,31 @@ variable {ρ σ : Type}
 theorem loadState_int (prog : Program) (host : Host ρ σ) (fuel : Nat)
     (space : AddressSpace) (slot : Nat) (ty : TypeId) (info : TypeInfo) (bits : Nat)
     (signed : Bool) (h : prog.types[ty]? = some info) (hk : info.kind = .int bits signed) :
-    (loadState prog host (fuel + 1) space slot none ty) =
+    (loadState prog host fuel space slot none ty) =
       (do let w ← stateRead host space slot
           pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern (w % 2 ^ bits)))) := by
-  simp only [loadState, typeInfo, h, expectSome_some, pure_bind, hk]
+  rw [loadState, typeInfo, h, expectSome_some, pure_bind]
+  simp only [hk]
 
 /-- An integer stored in a whole slot: its bit pattern. -/
 theorem storeState_int (prog : Program) (host : Host ρ σ) (fuel : Nat)
     (space : AddressSpace) (slot : Nat) (ty : TypeId) (info : TypeInfo) (bits : Nat)
     (signed : Bool) (n : Int) (h : prog.types[ty]? = some info)
     (hk : info.kind = .int bits signed) :
-    (storeState prog host (fuel + 1) space slot none ty (.int n)) =
+    (storeState prog host fuel space slot none ty (.int n)) =
       stateWrite host space slot ((⟨bits, signed⟩ : IntTy).pattern n) := by
-  -- Lean generates no equations for `storeState` (a match on an array literal, `#[x]`), so
-  -- it is unfolded definitionally, one level.
-  delta storeState
-  dsimp only [Nat.brecOn, Nat.rec]
-  delta storeState._f
-  dsimp only
-  rw [typeInfo, h, expectSome_some, pure_bind]
-  rw [hk]
+  rw [storeState, typeInfo, h, expectSome_some, pure_bind]
+  simp only [hk]
 
 /-- An integer stored in memory: its bit pattern as its `memory.size` bytes, big-endian. -/
 theorem storeBytes_int (prog : Program) (host : Host ρ σ) (fuel : Nat) (ty : TypeId)
     (info : TypeInfo) (bits : Nat) (signed : Bool) (layout : MemLayout)
     (h : prog.types[ty]? = some info) (hk : info.kind = .int bits signed)
     (hm : info.memory = some layout) (addr : Nat) (n : Int) :
-    storeBytes prog host (fuel + 1) addr ty (.int n) =
+    storeBytes prog host fuel addr ty (.int n) =
       liftHost (host.memWrite addr (natBytes ((⟨bits, signed⟩ : IntTy).pattern n) layout.size)) := by
-  delta storeBytes
-  dsimp only [Nat.brecOn, Nat.rec]
-  delta storeBytes._f
-  dsimp only
-  rw [typeInfo, h, expectSome_some, pure_bind, memLayout, hm, expectSome_some, pure_bind, hk]
+  rw [storeBytes, typeInfo, h, expectSome_some, pure_bind, memLayout, hm, expectSome_some,
+    pure_bind]
+  simp only [hk]
 
 end Fe.Sem

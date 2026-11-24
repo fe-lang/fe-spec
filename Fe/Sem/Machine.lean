@@ -240,14 +240,19 @@ def unitValue : Value := .agg #[]
 
 /-- The value of a type that holds no data, such as the root object `Evm`. -/
 def emptyValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
-  | 0, _ => malformed "type nesting"
-  | fuel + 1, ty => do
+  | fuel, ty => do
     let info ← typeInfo prog ty
     match info.kind with
     | .item => pure .item
     | .tuple fields | .closure fields =>
-      .agg <$> fields.mapM (emptyValue prog fuel)
-    | .struct fields => .agg <$> fields.mapM (emptyValue prog fuel ·.ty)
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 =>
+          .agg <$> fields.mapM (emptyValue prog fuel)
+    | .struct fields =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => .agg <$> fields.mapM (emptyValue prog fuel ·.ty)
     | _ => unsupported s!"a value of {info.name} that holds no data"
 
 /-- `v` where a value of `ty` is expected: an access is a reference, so a value passed for an
@@ -256,7 +261,7 @@ def emptyValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
 def materialize (prog : Program) (ty : TypeId) (v : Value) : InterpM ρ σ Value := do
   match (← typeInfo prog ty).kind, v with
   | .capability .., .ref _ => pure v
-  | .capability .., v => pure (.ref (.cell (← newCell (some v)) []))
+  | .capability _ target, v => pure (.ref (.cell (← newCell target (some v)) []))
   | _, v => pure v
 
 /-- The part `step` reaches of the value `v`. -/
@@ -265,10 +270,11 @@ def projectValue (fr : Frame) (v : Value) (step : Step) : InterpM ρ σ Value :=
   | .agg fields, .field i => expectSome s!"no field {i}" fields[i]?
   | .variant idx fields, .variantField variant i =>
     if idx == variant then expectSome s!"no field {i} of variant {variant}" fields[i]?
-    else malformed s!"a value of variant {idx} projected as variant {variant}"
+    else obligation .wrongVariant s!"a value of variant {idx} projected as variant {variant}"
   | .agg elems, .index index => do
     let i ← indexValue index
-    expectSome s!"no element {i}" elems[i]?
+    let some e := elems[i]? | obligation .indexOutOfRange s!"no element {i}"
+    pure e
   | _, .entry _ => unsupported "entry of a value"
   | v, step => malformed s!"step {repr step} of {repr v}"
 where
@@ -382,7 +388,7 @@ def placeBase (prog : Program) (fr : Frame) (place : Place) :
       let source ← match info.kind with
         | .temporary value | .capabilityRepresentation value => pure value
         | _ => malformed s!"root r{root} names no location"
-      let cell ← newCell (some (← fr.value source))
+      let cell ← newCell info.ty (some (← fr.value source))
       let r := Ref.cell cell []
       pure (r, info.ty, place.path.toList, ← fr.setRoot root r)
     | none => malformed s!"no root r{root}"
@@ -445,12 +451,14 @@ def heldCopies (m : Machine) (fr : Frame) : InterpM ρ σ (List LaneCopy) := do
 /-- A value of `ty` with the one-field products around a scalar peeled off: the scalar's type
     and value. -/
 def peelScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (TypeId × Value)
-  | 0, _, _ => malformed "type nesting"
-  | fuel + 1, ty, v => do
+  | fuel, ty, v => do
     let info ← typeInfo prog ty
-    match fieldTys info, v with
-    | some #[field], .agg #[x] => peelScalar prog fuel field x
-    | _, v => pure (ty, v)
+    match oneField info, v.single? with
+    | some field, some x =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => peelScalar prog fuel field x
+    | _, _ => pure (ty, v)
 
 /-- A scalar of type `ty` as a host word: its bit pattern at 256 bits (a signed integer
     sign-extended); a one-field product as its field. -/
@@ -464,8 +472,7 @@ def toWord (prog : Program) (ty : TypeId) (v : Value) : InterpM ρ σ Nat := do
 
 /-- A host word as a value of `ty`. -/
 def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
-  | 0, _, _ => malformed "type nesting"
-  | fuel + 1, ty, w => do
+  | fuel, ty, w => do
     let info ← typeInfo prog ty
     match info.kind with
     | .int bits signed => pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern w))
@@ -473,16 +480,18 @@ def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
     | .ptr .. => pure (.ptr (w % wordMod))
     | .string _ => pure (.word (w % wordMod))
     | _ =>
-      match fieldTys info with
-      | some #[field] => do pure (.agg #[← ofWord prog fuel field w])
-      | _ => malformed s!"word as {info.name}"
+      match oneField info with
+      | some field =>
+        match fuel with
+        | 0 => malformed "type nesting"
+        | fuel + 1 => do pure (.agg #[← ofWord prog fuel field w])
+      | none => malformed s!"word as {info.name}"
 
 /-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
     or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
     its field. -/
 def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
-  | 0, _, _, _ => malformed "type nesting"
-  | fuel + 1, from_, to, v => do
+  | fuel, from_, to, v => do
     let fromInfo ← typeInfo prog from_
     let toInfo ← typeInfo prog to
     match fromInfo.kind, toInfo.kind, v with
@@ -493,14 +502,17 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .string _, .int bits signed, .word w => pure (.int ((⟨bits, signed⟩ : IntTy).wrap w))
     | .int .., .string _, .int n => pure (.word (n % (wordMod : Int)).toNat)
     | .string _, .string _, v => pure v
-    | _, _, .agg #[x] =>
-      match fieldTys fromInfo with
-      | some #[field] => castValue prog fuel field to x
-      | _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
     | _, _, v =>
-      match fieldTys toInfo with
-      | some #[field] => do pure (.agg #[← castValue prog fuel from_ field v])
-      | _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+      match v.single?, oneField fromInfo, oneField toInfo with
+      | some x, some field, _ =>
+        match fuel with
+        | 0 => malformed "type nesting"
+        | fuel + 1 => castValue prog fuel field to x
+      | none, _, some field =>
+        match fuel with
+        | 0 => malformed "type nesting"
+        | fuel + 1 => do pure (.agg #[← castValue prog fuel from_ field v])
+      | _, _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
 
 /-- The zero of a type: the value a cleared place holds (`Clearable`). -/
 def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
@@ -550,7 +562,10 @@ def dynStringLiteral (host : Host ρ σ) (bytes : List Nat) : InterpM ρ σ Valu
     liftHost (host.memWrite (ptr + 32) ⟨(bytes.map (·.toUInt8)).toArray⟩)
   pure (.agg #[.ptr ptr, .int (bytes.length % wordMod), .int (size % wordMod)])
 
-/-- The value of a constant. -/
+mutual
+
+/-- The value of a constant.  Structural over the constant (with `constValues` over a list of
+    them), so that the kernel evaluates it. -/
 def constValue (prog : Program) (host : Host ρ σ) : ConstValue → InterpM ρ σ Value
   | .unit => pure unitValue
   | .bool _ b => pure (.bool b)
@@ -578,10 +593,19 @@ def constValue (prog : Program) (host : Host ρ σ) : ConstValue → InterpM ρ 
     | _ =>
       if info.dynString then dynStringLiteral host bytes
       else unsupported s!"byte constant of type {info.name}"
-  | .tuple _ elems | .struct _ elems | .array _ elems => do
-    pure (.agg (← elems.attach.mapM fun ⟨e, _⟩ => constValue prog host e))
-  | .enum _ variant fields => do
-    pure (.variant variant (← fields.attach.mapM fun ⟨e, _⟩ => constValue prog host e))
+  | .tuple _ ⟨elems⟩ | .struct _ ⟨elems⟩ | .array _ ⟨elems⟩ => do
+    pure (.agg (← constValues prog host elems).toArray)
+  | .enum _ variant ⟨fields⟩ => do
+    pure (.variant variant (← constValues prog host fields).toArray)
+
+/-- The values of constants, in order. -/
+def constValues (prog : Program) (host : Host ρ σ) : List ConstValue → InterpM ρ σ (List Value)
+  | [] => pure []
+  | e :: es => do
+    let v ← constValue prog host e
+    pure (v :: (← constValues prog host es))
+
+end
 
 /-- The variant of an enum value, or of the one a view or borrow reaches, which is read without
     its payload (`EnumGetTag`). -/
@@ -654,10 +678,10 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
   match kind with
   | .bitcast => castValue prog (prog.types.size + 1) param0 result (← expectSome "argument" args[0]?)
   | .numeric op =>
-    match op, args with
-    | .binary op, #[a, b] => binaryValue prog param0 op a b
-    | .unary op, #[a] => unaryValue prog param0 op a
-    | .saturating op, #[.int a, .int b] => pure (.int ((← intTyOf prog param0).saturating op a b))
+    match op, args.toList with
+    | .binary op, [a, b] => binaryValue prog param0 op a b
+    | .unary op, [a] => unaryValue prog param0 op a
+    | .saturating op, [.int a, .int b] => pure (.int ((← intTyOf prog param0).saturating op a b))
     | op, _ => unsupported s!"numeric intrinsic {repr op}"
   | .contractMetadata kind (some contract) => do
     let (offset, len) ← match ← liftHost (host.initCodeRegion contract) with
@@ -923,7 +947,7 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
   -- the contract fields an arm or `init` provides (`entryEffects`).
   let roots ← body.roots.mapM fun root => do
     match root.kind with
-    | .localSlot _ | .paramPlace _ => some <$> (Ref.cell · []) <$> newCell none
+    | .localSlot _ | .paramPlace _ => some <$> (Ref.cell · []) <$> newCell root.ty none
     | .provider binding =>
       match binding.source with
       | .usesParam _ | .contractField _ => some <$> effect binding.provider
@@ -932,7 +956,7 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
         match effects.find? (·.1 == binding.provider) with
         | some (_, r) => pure (some r)
         | none => some <$> (Ref.cell · []) <$>
-            newCell (some (← emptyValue prog (prog.types.size + 1) root.ty))
+            newCell root.ty (some (← emptyValue prog (prog.types.size + 1) root.ty))
     | .temporary _ | .capabilityRepresentation _ => pure none
   let fr : Frame := {
     func, body, block := body.entry, stmt := 0,
@@ -954,7 +978,7 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
         | .ref r, true => do
           let .capability _ target := (← typeInfo prog ty).kind
             | malformed "session copy of no view"
-          pure (.ref (.cell (← newCell (some (← loadRef prog host r target))) []))
+          pure (.ref (.cell (← newCell target (some (← loadRef prog host r target))) []))
         | arg, _ => pure arg
       | .effect provider => loadRef prog host (← effect provider) ty
     match input.target with
@@ -1076,7 +1100,7 @@ def effectLocated (prog : Program) (host : Host ρ σ) (fr : Frame) (call : Call
     pure ([.call get #[.int word, .int offset], .got r (.effect call arg.place.ty)], fr)
   | r =>
     if arg.requiredMut && packedLane? r then do
-      let cell ← newCell (some (← loadRef prog host r arg.place.ty))
+      let cell ← newCell arg.place.ty (some (← loadRef prog host r arg.place.ty))
       nextEffect prog fr call (.cell cell []) (some ⟨cell, r, arg.place.ty⟩)
     else nextEffect prog fr call (wholeRef r) none
 
@@ -1084,7 +1108,7 @@ def effectLocated (prog : Program) (host : Host ρ σ) (fr : Frame) (call : Call
     still open would be one never ended. -/
 def holdBorrow (fr : Frame) (result : ValueId) (copy : LaneCopy) : InterpM ρ σ Frame :=
   if fr.borrows.any (·.1 == result) then
-    malformed s!"f{fr.func}: a borrow of v{result} opened while one is open"
+    obligation .accessDiscipline s!"f{fr.func}: a borrow of v{result} opened while one is open"
   else pure { fr with borrows := fr.borrows.push (result, copy) }
 
 /-- The items after a place is located at `r`, for `then_`. -/
@@ -1113,7 +1137,7 @@ def afterPlace (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) :
       pure ([.call get #[.int word, .int offset], .got r (.hold result ty isMut)], fr)
     | r =>
       if isMut && packedLane? r then do
-        let cell ← newCell (some (← loadRef prog host r ty))
+        let cell ← newCell ty (some (← loadRef prog host r ty))
         pure ([.define result (.ref (.cell cell []))], ← holdBorrow fr result ⟨cell, r, ty⟩)
       else pure ([.define result (.ref (wholeRef r))], fr)
   | .effect call => effectLocated prog host fr call r
@@ -1129,7 +1153,8 @@ def afterPlace (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) :
 def deliver (prog : Program) (host : Host ρ σ) (fr : Frame) (v : Value) :
     Item → InterpM ρ σ (List Item × Frame)
   | .located entry space steps then_ => do
-    let .agg #[.int at_, .int offset] := v | malformed "a location of no slot and offset"
+    let .agg loc := v | malformed "a location of no slot and offset"
+    let [.int at_, .int offset] := loc.toList | malformed "a location of no slot and offset"
     let space := entry.space.getD space
     let r := match entry.codec with
       | some codec => Ref.entryLane space at_.toNat offset.toNat codec.get codec.set entry.entryTy []
@@ -1141,13 +1166,13 @@ def deliver (prog : Program) (host : Host ρ σ) (fr : Frame) (v : Value) :
     | .load result => pure ([.define result (← expect (v.get path))], fr)
     -- A copy is of the whole element; the access reaches its part.
     | .hold result _ isMut => do
-      let cell ← newCell (some v)
       let (element, ty) ← wholeElement r
+      let cell ← newCell ty (some v)
       let fr ← if isMut then holdBorrow fr result ⟨cell, element, ty⟩ else pure fr
       pure ([.define result (.ref (.cell cell path))], fr)
     | .effect call _ => do
-      let cell ← newCell (some v)
       let (element, ty) ← wholeElement r
+      let cell ← newCell ty (some v)
       nextEffect prog fr call (.cell cell path)
         (if call.arg.requiredMut then some ⟨cell, element, ty⟩ else none)
     | .dropRead read => do pure (← afterDropRead prog read (.inr (← expect (v.get path))), fr)
@@ -1377,12 +1402,12 @@ def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Fram
     pure (.inl { m with frames := (← jump fr (if b then thenTarget else elseTarget)) :: rest })
   | .matchEnum value _ cases default => do
     let tag ← enumTag prog host fr value
-    let target ← expectSome s!"no case for variant {tag}"
-      ((cases.find? (·.variant == tag)).map (·.target) <|> default)
+    let some target := (cases.find? (·.variant == tag)).map (·.target) <|> default
+      | obligation .inexhaustiveMatch s!"no case for variant {tag}"
     pure (.inl { m with frames := (← jump fr target) :: rest })
   | .fail (.assert (some msg)) => liftHost (Fe.M.revert (assertData msg))
   | .fail (.assert none) => liftHost (Fe.M.panic 0x01)
-  | .unreachable => malformed s!"f{fr.func} reached a block end marked unreachable"
+  | .unreachable => obligation .unreachable s!"f{fr.func} reached a block end marked unreachable"
   -- A projection grants `value` to its caller and suspends until the caller ends the session.
   -- The session it opens is the call's: a session of the same call still open would be one the
   -- caller never ended (`End` comes after the last use on every path).
@@ -1394,7 +1419,7 @@ def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Fram
       let some ⟨.define result, copies⟩ := caller.pending
         | malformed "a yield to a frame that made no call"
       if caller.sessions.any (·.1 == result) then
-        malformed s!"f{caller.func}: a session of v{result} opened while one is open"
+        obligation .accessDiscipline s!"f{caller.func}: a session of v{result} opened while one is open"
       let suspended ← jump fr resume
       let caller := { caller with
         pending := none, sessions := caller.sessions.push (result, suspended, copies) }
@@ -1402,7 +1427,7 @@ def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Fram
   -- Every access a body opens ends before it returns (`End` after the last use on each path).
   | .return value => do
     if !fr.sessions.isEmpty || !fr.borrows.isEmpty then
-      malformed s!"f{fr.func} returns with an access still open"
+      obligation .accessDiscipline s!"f{fr.func} returns with an access still open"
     let v ← match value with
       | some operand => fr.value operand.value
       | none => pure unitValue

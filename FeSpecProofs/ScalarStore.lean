@@ -1,6 +1,7 @@
 import FeSpecProofs.Programs.ScalarStore
 import Fe.Sem.Lemmas.Tactic
 import Fe.Host.Reference
+import Fe.Sem.Theory.HostCodec
 import Fe.Sem.Contract
 
 /-!
@@ -23,9 +24,8 @@ bodies take the field as an effect argument, the storage reference the entry cod
 (`entryEffects`: `fieldRef` of field 0, slot 0, no lane).
 
 * `get_spec`, `set_spec`: on any host, each body is one host storage operation.
-* `LawfulStorage`: the one host law a get after a set needs, read-after-write of a slot; the
-  reference host satisfies it (`reference_lawfulStorage`).
-* `set_then_get`: on a lawful host, a set of `v` followed by a get returns `v` as a `u256`.
+* `set_then_get`: on a host with the storage laws (`StorageLaws`, which the reference host and
+  the EVM host satisfy), a set of `v` followed by a get returns `v` as a `u256`.
 
 * `dispatch_spec`: the runtime entry (`runtime`) on any host: short calldata and unknown
   selectors revert with no data, the two selectors go to their arms' entries (`armEntry`).
@@ -53,7 +53,7 @@ theorem get_spec (host : Host ρ σ) (s : InterpState) :
     (callFunc scalarStore host 3 #[] #[(0, storedRef)]).result s =
       (fun w => .ok (Value.int ((w % 2 ^ 256 : Nat) : Int))) <$> host.sload 0 := by
   fe_simp [InterpM.result, callFunc, storedRef]
-  fe_run [loadState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false
+  fe_run [loadState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
   rw [map_bind, map_eq_pure_bind]
   apply bind_congr; intro w
@@ -66,37 +66,23 @@ theorem set_spec (host : Host ρ σ) (s : InterpState) (v : Int) :
     (callFunc scalarStore host 6 #[.int v] #[(0, storedRef)]).result s =
       (fun _ => .ok (Value.agg #[])) <$> host.sstore 0 (v % 2 ^ 256).toNat := by
   fe_simp [InterpM.result, callFunc, storedRef]
-  fe_run [storeState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false v
+  fe_run [storeState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false v
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
   simp only [map_eq_pure_bind, bind_assoc, pure_bind, Except.map]
 
-/-- The storage law a get after a set needs: a load of the slot just stored is the word stored,
-    under any continuation. -/
-structure LawfulStorage (host : Host ρ σ) : Prop where
-  sload_sstore : ∀ (slot w : Nat) {β : Type} (k : Nat → Fe.M ρ σ β),
-    (host.sstore slot w >>= fun _ => host.sload slot >>= k) = (host.sstore slot w >>= fun _ => k w)
-
-theorem reference_lawfulStorage : LawfulStorage Reference.host where
-  sload_sstore slot w β k := by
-    funext env world
-    by_cases hs : env.static = true <;>
-      simp [Reference.host, Reference.changing, hs, Reference.lookup, Reference.insert, bind,
-        ReaderT.bind, StateT.bind, ExceptT.bind, ExceptT.mk, ExceptT.bindCont, Fe.M.fail,
-        read, MonadReaderOf.read, ReaderT.read, get, getThe, MonadStateOf.get, StateT.get,
-        modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet, throw, throwThe,
-        MonadExceptOf.throw, readThe, MonadReader.read, Option.bind, pure, ReaderT.pure, StateT.pure, ExceptT.pure,
-        liftM, monadLift, MonadLift.monadLift, StateT.lift]
-
-/-- A set of `v` and then a get, on a host with read-after-write storage: the get returns `v`
+/-- A set of `v` and then a get, in a host state the storage laws hold in: the get returns `v`
     as a `u256`. -/
-theorem set_then_get (host : Host ρ σ) (hl : LawfulStorage host) (s s' : InterpState) (v : Int) :
-    ((callFunc scalarStore host 6 #[.int v] #[(0, storedRef)]).result s >>= fun _ =>
-      (callFunc scalarStore host 3 #[] #[(0, storedRef)]).result s') =
-      (host.sstore 0 (v % 2 ^ 256).toNat >>= fun _ =>
-        pure (.ok (Value.int (((v % 2 ^ 256).toNat % 2 ^ 256 : Nat) : Int)))) := by
-  rw [set_spec, get_spec, map_eq_pure_bind, bind_assoc]
-  simp only [pure_bind, map_eq_pure_bind]
-  exact hl.sload_sstore 0 _ _
+theorem set_then_get (host : Host ρ σ) {valid : ρ → σ → Prop} (hl : StorageLaws host valid)
+    (st st' : InterpState) (v : Int) (r : ρ) (s s' : σ) (hv : valid r s)
+    (hset : runM (host.sstore 0 (v % 2 ^ 256).toNat) r s = some (.ok ((), s'))) :
+    runM ((callFunc scalarStore host 6 #[.int v] #[(0, storedRef)]).result st >>= fun _ =>
+      (callFunc scalarStore host 3 #[] #[(0, storedRef)]).result st') r s =
+      some (.ok (.ok (Value.int ((v % 2 ^ 256).toNat % 2 ^ 256 : Nat)), s')) := by
+  have hget := hl.sload_sstore 0 _ r s s' hv hset
+  rw [set_spec, get_spec]
+  simp only [runM, ReaderT.run, StateT.run, ExceptT.run] at hset hget ⊢
+  simp only [Functor.map, bind, ReaderT.bind, StateT.bind, ExceptT.bind, ExceptT.mk, StateT.map,
+    ExceptT.bindCont, Option.bind, hset, hget, pure, ExceptT.pure, Nat.mod_mod]
 
 /-- The entry plan of the `get` arm. -/
 def getPlan : ArmPlan := (scalarStore.contract.runtime.arms[0]!)
@@ -181,14 +167,14 @@ theorem get_entry_spec (host : Host ρ σ) (s : InterpState) :
     apply bind_congr; intro size
     fe_run
     fe_simp [entryEffects, fieldRef, callFunc]
-    fe_run [loadState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false
+    fe_run [loadState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false
       (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
     apply bind_congr; intro w
     fe_run [Nat.mod_mod]
     apply bind_congr; intro p
     fe_run [Nat.mod_mod]
     apply bind_congr; intro u
-    fe_run [Nat.mod_mod, storeBytes_int scalarStore host 36 0 scalarStore.ty_0 256 false ⟨32, none⟩
+    fe_run [Nat.mod_mod, storeBytes_int scalarStore host _ 0 scalarStore.ty_0 256 false ⟨32, none⟩
       scalarStore.types_get_0 rfl rfl]
     have e1 : ∀ p : Nat, (p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 + 0) % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
       intro p; omega
@@ -201,10 +187,18 @@ theorem get_entry_spec (host : Host ρ σ) (s : InterpState) :
 
 /-! ## The `set` arm's entry
 
-`decode_runtime_args` of `Set` reads the calldata size as a `u64` (`downcast_saturate`) and
-checks the head against it as an `i256` difference, `size - 4 < 32`: the cast arithmetic
-`Fe/Sem/Lemmas/Arith.lean` normalizes.  The decoder reads the size again and the argument word
-at byte 4; the body stores it. -/
+`decode_runtime_args` of `Set` reads the calldata size as a `u64` (`downcast_truncate`: the
+size modulo `2 ^ 64`) and checks the head against it as an `i256` difference, `size - 4 < 32`:
+the cast arithmetic `Fe/Sem/Lemmas/Arith.lean` normalizes.  The decoder reads the size again and
+the argument word at byte 4; the body stores it.
+
+The truncation is std's, and `setEntry` follows it: `size % 2 ^ 64 < 36`.  The compiled bytecode
+checks the full size instead (the proofs repository's `BadHead`: Sonatina removes the
+`trunc i64; zext i256` of the size under its calldata-size bound), so for calldata of `2 ^ 64`
+bytes or more the two differ in both directions (`2 ^ 64` bytes: this reverts, the bytecode
+stores; `2 ^ 255 + 36`: this stores, the bytecode reverts).  The refinement certificate
+therefore assumes calldata below `2 ^ 64` bytes (`CalldataFits`), the known calldata-size
+assumption, not a new divergence. -/
 
 namespace Shallow
 
@@ -247,7 +241,7 @@ theorem set_entry_spec (host : Host ρ σ) (s : InterpState) :
       fe_run
       apply bind_congr; intro word
       fe_simp [entryEffects, fieldRef, callFunc]
-      fe_run [storeState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false _
+      fe_run [storeState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false _
         (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
   · fe_simp [hcv]
 

@@ -1,5 +1,6 @@
 import Tests.Support
 import Tests.Load
+import Fe.Sem.Theory.MemAggregate
 
 /-!
 # Tests
@@ -223,6 +224,20 @@ def codecProgram : Program := {
 
 def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
   exec m {} world
+
+/-- The store typing (review 4's invariant counterexamples): a reference into a cell is typed by
+    the cell's type, not by what the cell holds now, so a `u8` reference into a `u256` cell
+    holding 3 is ill-typed before any store makes the cell hold 300. -/
+def storeTypingTests : TestM Unit := do
+  let p := codecProgram
+  check "a reference into a cell of another type is ill-typed"
+    (!refHasType p #[5] 0 (.cell 0 []) && refHasType p #[5] 5 (.cell 0 []))
+  let st : InterpState := { cells := #[some (.int 300)], tys := #[0] }
+  check "a cell holding a value outside its type is a violation"
+    ((cellViolation p st).isSome)
+  let st' : InterpState := { cells := #[some (.int 3)], tys := #[0] }
+  check "a cell holding a value of its type is no violation" ((cellViolation p st').isNone)
+  check "a machine with no frame is a violation" ((Machine.violation p st' ⟨[]⟩).isSome)
 
 /-- A callee with a parameter it does not bind (`_`) has no input for it; a call still passes an
     argument for it, of a type the IR does not give (review 4, 2.2). -/
@@ -627,6 +642,26 @@ def isMalformed (o : Outcome α) : Bool :=
   | .spec (.malformed _) => true
   | _ => false
 
+/-- A program whose one function returns the constant `(true, 42)`. -/
+def kernelProg : Program :=
+  let pair : TypeInfo := { u256Info with name := "(bool, u256)", kind := .tuple #[2, 0] }
+  let boolInfo : TypeInfo := { u256Info with name := "bool", kind := .bool }
+  let p := mini #[⟨#[], #[{ id := 0, kind := .define 0 (.const (.value
+    (.tuple 3 #[.bool 2 true, .int 0 ⟨42⟩]))) }], .return (some ⟨0, .copy⟩)⟩] 1
+  { p with types := p.types ++ #[boolInfo, pair] }
+
+/-- The kernel evaluates a concrete run through `runBounded` (`runFuel`): no definition on the way
+    is well-founded.  This keeps kernel evaluation of runs from regressing. -/
+example : (match exec (callFunc kernelProg Reference.host 0 #[]
+    (runner := runBounded 100 kernelProg Reference.host)) {} {} with
+  | .ok (.agg xs) _ => xs.size == 2
+  | _ => false) = true := by decide +kernel
+
+def isObligation (o : Outcome α) (ob : Obligation) : Bool :=
+  match o with
+  | .spec (.obligation o' _) => o' == ob
+  | _ => false
+
 def malformedTests : TestM Unit := do
   let ret : Terminator := .return none
   let constant := fun (result : Nat) (c : ConstValue) =>
@@ -645,8 +680,8 @@ def malformedTests : TestM Unit := do
     #[.int 1]))
   check "an effect with no effect argument" (isMalformed (runMini
     (mini #[⟨#[], #[], ret⟩] 0 (roots := #[fieldProvider])) #[]))
-  check "a block end marked unreachable" (isMalformed (runMini
-    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
+  check "a block end marked unreachable is a frontend obligation" (isObligation (runMini
+    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]) .unreachable)
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
   -- Definitions before uses (`checkDefinedBeforeUse`): v0 is a statement's result, v1 the
@@ -933,6 +968,15 @@ def cornerTests : TestM Unit := do
     | .ok v w' => v == .agg #[literal] && w'.memory == memory
     | _ => false)
 
+/-- The memory layouts of every fixture have the facts the memory codec theorems assume
+    (`MemWF`, decided by `memWF?`, which `memWF?_sound` proves sound), so those theorems apply to
+    them. -/
+def layoutTests : TestM Unit := do
+  for file in ["enums", "erc20", "immutables", "init_pattern", "ints", "lane_holds", "loops",
+      "review", "review2", "review3", "review4", "scalar_store", "trust"] do
+    let p ← loadProgram s!"fixtures/{file}.json"
+    check s!"{file}: memory layouts have MemWF" (memWF? p)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -940,6 +984,7 @@ def main : IO UInt32 := do
     arithTests
     codecTests
     heldCopyTests
+    storeTypingTests
     unusedParamTests
     scalarStoreTests
     intsTests
@@ -957,6 +1002,7 @@ def main : IO UInt32 := do
     erc20Tests
     malformedTests
     haltTests
+    layoutTests
     for (name, ok) in ← loadChecks do check name ok : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)

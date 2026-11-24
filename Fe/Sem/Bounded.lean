@@ -28,7 +28,7 @@ def runChecked (prog : Program) (host : Host ρ σ) : Nat → Runner ρ σ
     match ← step prog host m with
     | .inr v => pure v
     | .inl m => do
-      match m.violation prog (← getThe InterpState).cells with
+      match m.violation prog (← getThe InterpState) with
       | some what => malformed s!"typing: {what}"
       | none => runChecked prog host fuel m
 

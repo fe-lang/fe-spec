@@ -98,7 +98,7 @@ theorem init_entry_spec (host : Host ρ σ) (s : InterpState) :
         simp only [map_bind]
         apply bind_congr; intro word
         fe_run [hl, hl', hz, hmin, Nat.add_zero, fieldRef, List.filterMap_toArray', List.filterMap_cons,
-          List.filterMap_nil, storeState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false _
+          List.filterMap_nil, storeState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false _
             (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
         simp only [map_eq_pure_bind, bind_assoc, pure_bind, Except.map]
   · fe_simp [hcv]

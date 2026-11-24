@@ -71,13 +71,26 @@ def fieldTys (info : TypeInfo) : Option (Array TypeId) :=
   | .struct fields => some (fields.map (·.ty))
   | _ => none
 
+/-- The one field of a one-field product.  (Lists, not array literals, are matched here and
+    below: Lean generates no equations for a `match` on an array literal.) -/
+def oneField (info : TypeInfo) : Option TypeId :=
+  match (fieldTys info).map (·.toList) with
+  | some [field] => some field
+  | _ => none
+
+/-- The one part of an aggregate of one part. -/
+def Value.single? : Value → Option Value
+  | .agg xs => match xs.toList with
+    | [x] => some x
+    | _ => none
+  | _ => none
+
 /-- A newtype that lies in its field's lane in storage: its lane bytes, and its field. -/
 def newtype? (info : TypeInfo) : Option (Nat × TypeId) := do
   let layout ← info.storage
   let width ← layout.laneBytes
-  match fieldTys info with
-  | some #[field] => some (width, field)
-  | _ => none
+  let field ← oneField info
+  some (width, field)
 
 /-- Where a value of `ty` lies when its container lies in state space `space`: in the space it
     is pinned to, at the same slot number. -/
@@ -138,17 +151,18 @@ def placementLane (p : Placement) : Option Lane :=
 /-- The integer type and value of the scalar a packed field of type `ty` holds: an integer, a
     `bool` (one byte), or a newtype's field. -/
 def packedScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (IntTy × Int)
-  | 0, _, _ => malformed "type nesting"
-  | fuel + 1, ty, v => do
+  | fuel, ty, v => do
     let info ← typeInfo prog ty
     match info.kind, v with
     | .int bits signed, .int n => pure (⟨bits, signed⟩, n)
     | .bool, .bool b => pure (⟨8, false⟩, if b then 1 else 0)
-    | _, .agg #[field] =>
-      match newtype? info with
-      | some (_, fieldTy) => packedScalar prog fuel fieldTy field
-      | none => unsupported s!"packed field of {info.name}"
-    | _, _ => unsupported s!"packed field of {info.name}"
+    | _, v =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 =>
+          match v.single?, newtype? info with
+          | some field, some (_, fieldTy) => packedScalar prog fuel fieldTy field
+          | _, _ => unsupported s!"packed field of {info.name}"
 
 /-- The slots a value of `ty` spans in storage. -/
 def slotSpan (prog : Program) (what : String) (ty : TypeId) : InterpM ρ σ Nat := do
@@ -209,8 +223,7 @@ def storeProductFields (prog : Program) (what : String) (write : Nat → Nat →
 /-- The value of type `ty` at slot `slot` of `space`, in `lane` if it has one. -/
 def loadState (prog : Program) (host : Host ρ σ) :
     Nat → AddressSpace → Nat → Option Lane → TypeId → InterpM ρ σ Value
-  | 0, _, _, _, _ => malformed "type nesting"
-  | fuel + 1, space, slot, lane, ty => do
+  | fuel, space, slot, lane, ty => do
     let info ← typeInfo prog ty
     let slotAt := fun (n : Nat) => (slot + n) % wordMod
     match info.kind with
@@ -228,43 +241,51 @@ def loadState (prog : Program) (host : Host ρ σ) :
     | .ptr .. => pure (.ptr (← stateRead host space slot))
     | .string _ => pure (.word (← stateRead host space slot))
     | .item => pure .item
-    | .array elem len => do
-      let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
-        ((← typeInfo prog elem).storage)
-      let elemSpace := pinnedSpace prog elem space
-      let elems ← (List.range len).mapM fun i =>
-        loadState prog host fuel elemSpace (slotAt (i * stride)) none elem
-      pure (.agg elems.toArray)
-    | .enum variants => do
-      let w ← stateRead host space slot
-      let tag := w % 2 ^ enumTagBits variants.size
-      if h : tag < variants.size then
-        let fields ← loadVariantFields prog s!"storage layout of field of {info.name}"
-          (fun at_ fieldTy =>
-            loadState prog host fuel (pinnedSpace prog fieldTy space) (slotAt at_) none fieldTy)
-          1 variants[tag].fields.toList
-        pure (.variant tag fields.toArray)
-      else liftHost (Fe.M.panic 0x21)
+    | .array elem len =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
+            ((← typeInfo prog elem).storage)
+          let elemSpace := pinnedSpace prog elem space
+          let elems ← (List.range len).mapM fun i =>
+            loadState prog host fuel elemSpace (slotAt (i * stride)) none elem
+          pure (.agg elems.toArray)
+    | .enum variants =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let w ← stateRead host space slot
+          let tag := w % 2 ^ enumTagBits variants.size
+          if h : tag < variants.size then
+            let fields ← loadVariantFields prog s!"storage layout of field of {info.name}"
+              (fun at_ fieldTy =>
+                loadState prog host fuel (pinnedSpace prog fieldTy space) (slotAt at_) none fieldTy)
+              1 variants[tag].fields.toList
+            pure (.variant tag fields.toArray)
+          else liftHost (Fe.M.panic 0x21)
     | .tuple _ | .closure _ | .struct _ =>
-      match newtype? info with
-      | some (width, field) =>
-        let own : Lane := ⟨0, width, false, false⟩
-        pure (.agg #[← loadState prog host fuel space slot (some (lane.getD own)) field])
-      | none => do
-        let tys ← expectSome "fields" (fieldTys info)
-        let placements ← expectSome s!"storage placements of {info.name}"
-          (info.storage.bind (·.fields))
-        let fields ← (← zipExact info.name tys placements).toList.mapM fun (fieldTy, p) =>
-          loadState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot)
-            (placementLane p) fieldTy
-        pure (.agg fields.toArray)
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 =>
+          match newtype? info with
+          | some (width, field) =>
+            let own : Lane := ⟨0, width, false, false⟩
+            pure (.agg #[← loadState prog host fuel space slot (some (lane.getD own)) field])
+          | none => do
+            let tys ← expectSome "fields" (fieldTys info)
+            let placements ← expectSome s!"storage placements of {info.name}"
+              (info.storage.bind (·.fields))
+            let fields ← (← zipExact info.name tys placements).toList.mapM fun (fieldTy, p) =>
+              loadState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot)
+                (placementLane p) fieldTy
+            pure (.agg fields.toArray)
     | _ => unsupported s!"{info.name} in contract state"
 
 /-- Store `v` of type `ty` at slot `slot` of `space`, in `lane` if it has one. -/
 def storeState (prog : Program) (host : Host ρ σ) :
     Nat → AddressSpace → Nat → Option Lane → TypeId → Value → InterpM ρ σ Unit
-  | 0, _, _, _, _, _ => malformed "type nesting"
-  | fuel + 1, space, slot, lane, ty, v => do
+  | fuel, space, slot, lane, ty, v => do
     let info ← typeInfo prog ty
     let slotAt := fun (n : Nat) => (slot + n) % wordMod
     let storeInt := fun (t : IntTy) (n : Int) => do
@@ -285,37 +306,46 @@ def storeState (prog : Program) (host : Host ρ σ) :
     | .ptr .., .ptr addr => stateWrite host space slot addr
     | .string _, .word w => stateWrite host space slot w
     | .item, _ => pure ()
-    | .array elem _, .agg elems => do
-      let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
-        ((← typeInfo prog elem).storage)
-      let elemSpace := pinnedSpace prog elem space
-      elems.toList.zipIdx.forM fun (x, i) =>
-        storeState prog host fuel elemSpace (slotAt (i * stride)) none elem x
-    | .enum variants, .variant tag fields => do
-      let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
-      stateWrite host space slot tag
-      storeVariantFields prog s!"storage layout of field of {info.name}"
-        (fun at_ fieldTy x =>
-          storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt at_) none fieldTy x)
-        1 (← zipExact info.name variant.fields fields).toList
+    | .array elem _, .agg elems =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
+            ((← typeInfo prog elem).storage)
+          let elemSpace := pinnedSpace prog elem space
+          elems.toList.zipIdx.forM fun (x, i) =>
+            storeState prog host fuel elemSpace (slotAt (i * stride)) none elem x
+    | .enum variants, .variant tag fields =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
+          stateWrite host space slot tag
+          storeVariantFields prog s!"storage layout of field of {info.name}"
+            (fun at_ fieldTy x =>
+              storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt at_) none fieldTy x)
+            1 (← zipExact info.name variant.fields fields).toList
     | .tuple _, .agg xs | .closure _, .agg xs | .struct _, .agg xs =>
-      match newtype? info, xs.toList with
-      | some (width, field), [x] =>
-        let own : Lane := ⟨0, width, false, false⟩
-        storeState prog host fuel space slot (some (lane.getD own)) field x
-      | _, _ => do
-        let tys ← expectSome "fields" (fieldTys info)
-        let placements ← expectSome s!"storage placements of {info.name}"
-          (info.storage.bind (·.fields))
-        -- The lane fields of one slot are written as one word, which replaces the slot.
-        storeProductFields prog s!"storage layout of a field of {info.name}"
-          (fun n w => stateWrite host space (slotAt n) w)
-          (fun fieldTy p x =>
-            storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot) none fieldTy x)
-          (fun fieldTy l x => do
-            let (t, n) ← packedScalar prog fuel fieldTy x
-            liftOp (l.pack t n))
-          0 none (← zipExact info.name (← zipExact info.name tys placements) xs).toList
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 =>
+          match newtype? info, xs.toList with
+          | some (width, field), [x] =>
+            let own : Lane := ⟨0, width, false, false⟩
+            storeState prog host fuel space slot (some (lane.getD own)) field x
+          | _, _ => do
+            let tys ← expectSome "fields" (fieldTys info)
+            let placements ← expectSome s!"storage placements of {info.name}"
+              (info.storage.bind (·.fields))
+            -- The lane fields of one slot are written as one word, which replaces the slot.
+            storeProductFields prog s!"storage layout of a field of {info.name}"
+              (fun n w => stateWrite host space (slotAt n) w)
+              (fun fieldTy p x =>
+                storeState prog host fuel (pinnedSpace prog fieldTy space) (slotAt p.slot) none fieldTy x)
+              (fun fieldTy l x => do
+                let (t, n) ← packedScalar prog fuel fieldTy x
+                liftOp (l.pack t n))
+              0 none (← zipExact info.name (← zipExact info.name tys placements) xs).toList
     | _, _ => unsupported s!"store of {repr v} as {info.name} in contract state"
 
 def memLayout (info : TypeInfo) : InterpM ρ σ MemLayout :=
@@ -324,8 +354,7 @@ def memLayout (info : TypeInfo) : InterpM ρ σ MemLayout :=
 /-- The value of type `ty` at byte address `addr` of `space` (memory, calldata or code). -/
 def loadBytes (prog : Program) (host : Host ρ σ) :
     Nat → AddressSpace → Nat → TypeId → InterpM ρ σ Value
-  | 0, _, _, _ => malformed "type nesting"
-  | fuel + 1, space, addr, ty => do
+  | fuel, space, addr, ty => do
     let info ← typeInfo prog ty
     let layout ← memLayout info
     let at_ := fun (n : Nat) => (addr + n) % wordMod
@@ -336,37 +365,45 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
     | .ptr .. => pure (.ptr (← scalar))
     | .string _ => pure (.word (← scalar))
     | .item => pure .item
-    | .array elem len => do
-      let stride := (← memLayout (← typeInfo prog elem)).size
-      let elems ← (List.range len).mapM fun i =>
-        loadBytes prog host fuel space (at_ (i * stride)) elem
-      pure (.agg elems.toArray)
-    | .tuple _ | .closure _ | .struct _ => do
-      let tys ← expectSome "fields" (fieldTys info)
-      let offsets ← match layout.offsets with
-        | some (.product (some offsets)) => pure offsets
-        | _ => unsupported s!"memory offsets of {info.name}"
-      let fields ← (← zipExact info.name tys offsets).toList.mapM fun (fieldTy, off) =>
-        loadBytes prog host fuel space (at_ off) fieldTy
-      pure (.agg fields.toArray)
-    | .enum variants => do
-      let (tagBytes, payload, offsets) ← match layout.offsets with
-        | some (.enum tagBytes payload (some offsets)) => pure (tagBytes, payload, offsets)
-        | _ => unsupported s!"memory offsets of {info.name}"
-      let tag := bytesNat (← bytesRead host space addr tagBytes)
-      if h : tag < variants.size then
-        let variantOffsets ← expectSome "variant offsets" offsets[tag]?
-        let fields ← (← zipExact info.name variants[tag].fields variantOffsets).toList.mapM
-          fun (fieldTy, off) => loadBytes prog host fuel space (at_ (payload + off)) fieldTy
-        pure (.variant tag fields.toArray)
-      else liftHost (Fe.M.panic 0x21)
+    | .array elem len =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let stride := (← memLayout (← typeInfo prog elem)).size
+          let elems ← (List.range len).mapM fun i =>
+            loadBytes prog host fuel space (at_ (i * stride)) elem
+          pure (.agg elems.toArray)
+    | .tuple _ | .closure _ | .struct _ =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let tys ← expectSome "fields" (fieldTys info)
+          let offsets ← match layout.offsets with
+            | some (.product (some offsets)) => pure offsets
+            | _ => unsupported s!"memory offsets of {info.name}"
+          let fields ← (← zipExact info.name tys offsets).toList.mapM fun (fieldTy, off) =>
+            loadBytes prog host fuel space (at_ off) fieldTy
+          pure (.agg fields.toArray)
+    | .enum variants =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let (tagBytes, payload, offsets) ← match layout.offsets with
+            | some (.enum tagBytes payload (some offsets)) => pure (tagBytes, payload, offsets)
+            | _ => unsupported s!"memory offsets of {info.name}"
+          let tag := bytesNat (← bytesRead host space addr tagBytes)
+          if h : tag < variants.size then
+            let variantOffsets ← expectSome "variant offsets" offsets[tag]?
+            let fields ← (← zipExact info.name variants[tag].fields variantOffsets).toList.mapM
+              fun (fieldTy, off) => loadBytes prog host fuel space (at_ (payload + off)) fieldTy
+            pure (.variant tag fields.toArray)
+          else liftHost (Fe.M.panic 0x21)
     | _ => unsupported s!"{info.name} in {repr space}"
 
 /-- Store `v` of type `ty` at byte address `addr` of memory. -/
 def storeBytes (prog : Program) (host : Host ρ σ) :
     Nat → Nat → TypeId → Value → InterpM ρ σ Unit
-  | 0, _, _, _ => malformed "type nesting"
-  | fuel + 1, addr, ty, v => do
+  | fuel, addr, ty, v => do
     let info ← typeInfo prog ty
     let layout ← memLayout info
     let at_ := fun (n : Nat) => (addr + n) % wordMod
@@ -377,25 +414,34 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
     | .ptr .., .ptr p => scalar p
     | .string _, .word w => scalar w
     | .item, _ => pure ()
-    | .array elem _, .agg elems => do
-      let stride := (← memLayout (← typeInfo prog elem)).size
-      elems.toList.zipIdx.forM fun (x, i) => storeBytes prog host fuel (at_ (i * stride)) elem x
-    | .tuple _, .agg xs | .closure _, .agg xs | .struct _, .agg xs => do
-      let tys ← expectSome "fields" (fieldTys info)
-      let offsets ← match layout.offsets with
-        | some (.product (some offsets)) => pure offsets
-        | _ => unsupported s!"memory offsets of {info.name}"
-      (← zipExact info.name (← zipExact info.name tys offsets) xs).toList.forM
-        fun ((fieldTy, off), x) => storeBytes prog host fuel (at_ off) fieldTy x
-    | .enum variants, .variant tag fields => do
-      let (tagBytes, payload, offsets) ← match layout.offsets with
-        | some (.enum tagBytes payload (some offsets)) => pure (tagBytes, payload, offsets)
-        | _ => unsupported s!"memory offsets of {info.name}"
-      let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
-      let variantOffsets ← expectSome "variant offsets" offsets[tag]?
-      liftHost (host.memWrite addr (natBytes tag tagBytes))
-      (← zipExact info.name (← zipExact info.name variant.fields variantOffsets) fields).toList.forM
-        fun ((fieldTy, off), x) => storeBytes prog host fuel (at_ (payload + off)) fieldTy x
+    | .array elem _, .agg elems =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let stride := (← memLayout (← typeInfo prog elem)).size
+          elems.toList.zipIdx.forM fun (x, i) => storeBytes prog host fuel (at_ (i * stride)) elem x
+    | .tuple _, .agg xs | .closure _, .agg xs | .struct _, .agg xs =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let tys ← expectSome "fields" (fieldTys info)
+          let offsets ← match layout.offsets with
+            | some (.product (some offsets)) => pure offsets
+            | _ => unsupported s!"memory offsets of {info.name}"
+          (← zipExact info.name (← zipExact info.name tys offsets) xs).toList.forM
+            fun ((fieldTy, off), x) => storeBytes prog host fuel (at_ off) fieldTy x
+    | .enum variants, .variant tag fields =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => do
+          let (tagBytes, payload, offsets) ← match layout.offsets with
+            | some (.enum tagBytes payload (some offsets)) => pure (tagBytes, payload, offsets)
+            | _ => unsupported s!"memory offsets of {info.name}"
+          let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
+          let variantOffsets ← expectSome "variant offsets" offsets[tag]?
+          liftHost (host.memWrite addr (natBytes tag tagBytes))
+          (← zipExact info.name (← zipExact info.name variant.fields variantOffsets) fields).toList.forM
+            fun ((fieldTy, off), x) => storeBytes prog host fuel (at_ (payload + off)) fieldTy x
     | _, _ => unsupported s!"store of {repr v} as {info.name} in memory"
 
 /-- The value of type `ty` that `r` reaches. -/

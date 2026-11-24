@@ -65,8 +65,8 @@ def hasCapability : Nat → TypeId → Bool
 def isScalar : Nat → TypeId → Bool
   | 0, _ => false
   | fuel + 1, ty =>
-    match productFields prog ty with
-    | some #[field] => isScalar fuel field
+    match (productFields prog ty).map (·.toList) with
+    | some [field] => isScalar fuel field
     | some _ => false
     | none => isInt prog ty || isBool prog ty || isString prog ty
 
@@ -180,7 +180,12 @@ def mutation (p : Place) (allowInit : Bool) : CheckM Unit := do
       let viewAuthority := (c.body.values[carrier]?.map (·.mutable)).getD false &&
         c.mutableViewOrigin (c.body.values.size + 1) carrier
       pure (mutCap || viewAuthority)
-    | .deref _ => pure true
+    -- `verify.rs` admits every `Deref`; calldata and code are read-only (the interpreter's
+    -- `storeRef` has no store into them), so a pointer into either is not mutated.
+    | .deref ptr => do
+      match kind? c.prog (← c.valueTy ptr) with
+      | some (.ptr _ space) => pure (space != .calldata && space != .code)
+      | _ => pure true
   checkThat ok fun _ => s!"{c.name}: a mutation of an immutable place {repr p.base}"
 
 /-- `verify_successor`: as many arguments as the block has parameters, each of its type. -/
@@ -237,7 +242,8 @@ def sameShape : Nat → TypeId → TypeId → Bool
     | some (.struct xs), some (.struct ys) => all (xs.map (·.ty)) (ys.map (·.ty))
     | some (.enum xs), some (.enum ys) =>
       xs.size == ys.size && (xs.zip ys).all fun (x, y) => all x.fields y.fields
-    | some (.capability k x), some (.capability l y) => k == l && sameShape fuel x y
+    -- An access reaches a place of one type: references are typed by the type of what they reach.
+    | some (.capability k x), some (.capability l y) => k == l && x == y
     | _, _ => false
 
 /-- `call_arg_type_is_compatible`: a capability of at least the expected rank of the same target,

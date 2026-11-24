@@ -2,14 +2,14 @@ import Fe.Sem.Lemmas.Layout
 import Fe.Sem.Machine
 
 /-!
-# Equations Lean does not generate
+# Equations for `simp` at a numeral fuel
 
-Lean 4.35 generates no equation lemmas for a `match` on an array literal (`| some #[field],
-.agg #[x] => …`): `simp [peelScalar]` fails with "failed to generate equality theorems for
-`match` expression".  These are the same definitions' equations with the literal patterns
-replaced by size tests, proved by unfolding the definitions definitionally.  Only `peelScalar`
-is done; `intrinsic` (its numeric arm, `| .binary op, #[a, b]`), `ofWord`, `storeState`,
-`castValue` and `deliver` have the same problem (`docs/design.md`, provability requests).
+`peelScalar`, `ofWord` and `castValue` recurse on a fuel through a one-field product.  Their own
+equations, at a numeral fuel, make `simp` unroll that recursion level by level in the branch not
+taken; these are their equations for the scalar types the recursion stops at, with side
+conditions `simp` decides from the program's type table.  `castValue` gets no equation lemma
+from Lean at all (generating it exceeds the heartbeat limit, whatever `maxHeartbeats` says), so
+`castValue_int'` unfolds it through `Nat.brecOn`.
 -/
 
 namespace Fe.Sem
@@ -18,47 +18,28 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-/-- `peelScalar` one level down. -/
-theorem peelScalar_succ (prog : Program) (n : Nat) (ty : TypeId) (v : Value) :
-    (peelScalar prog (n + 1) ty v : InterpM ρ σ (TypeId × Value)) =
-      (do
-        let info ← typeInfo prog ty
-        match fieldTys info, v with
-        | some fs, .agg xs =>
-          if h : fs.size = 1 ∧ xs.size = 1 then peelScalar prog n (fs[0]'(by omega)) (xs[0]'(by omega))
-          else pure (ty, v)
-        | _, _ => pure (ty, v)) := by
-  delta peelScalar
-  dsimp only [Nat.brecOn, Nat.rec]
-  delta peelScalar._f
-  dsimp only
-  apply bind_congr
-  intro info
-  rcases fieldTys info with _ | ⟨⟨_ | ⟨f, _ | ⟨f', fs⟩⟩⟩⟩ <;> rcases v with _ | _ | _ | ⟨⟨_ | ⟨x, _ | ⟨x', xs⟩⟩⟩⟩ <;> rfl
+/-- Whether a type is a scalar the word codecs stop at: an integer, `bool`, pointer or string. -/
+@[fe_sem] def scalarTy? (prog : Program) (ty : TypeId) : Bool :=
+  (prog.types[ty]?).any fun info => match info.kind with
+    | .int .. | .bool | .ptr .. | .string _ => true
+    | _ => false
 
-end Fe.Sem
-
-namespace Fe.Sem
-
-open Fe.IR Fe.Host
-
-variable {ρ σ : Type}
-
-/-- `peelScalar` of a type that is no product: the type and the value themselves.  (Unfolding
-    `peelScalar_succ` instead makes `simp` unroll the recursion through every level of fuel in
-    the branch not taken.) -/
+/-- `peelScalar` of a scalar type: the type and the value themselves. -/
 @[fe_sem] theorem peelScalar_scalar (prog : Program) (n : Nat) (ty : TypeId) (v : Value)
-    (h : (prog.types[ty]?).map fieldTys = some none) :
-    (peelScalar prog (n + 1) ty v : InterpM ρ σ (TypeId × Value)) = pure (ty, v) := by
-  rw [peelScalar_succ]
+    (h : scalarTy? prog ty = true) :
+    (peelScalar prog n ty v : InterpM ρ σ (TypeId × Value)) = pure (ty, v) := by
+  rw [peelScalar]
   rcases hty : prog.types[ty]? with _ | info
-  · simp [hty] at h
-  · simp only [hty, Option.map_some, Option.some.injEq] at h
-    simp only [typeInfo, hty, expectSome_some, pure_bind, h]
+  · simp [scalarTy?, hty] at h
+  · simp only [scalarTy?, hty, Option.any_some] at h
+    have : oneField info = none := by
+      unfold oneField fieldTys; split at h <;> simp_all
+    simp only [typeInfo, hty, expectSome_some, pure_bind, this]
 
-/-- `ofWord` one level down, for a type that is no product: the scalar of the word. -/
-@[fe_sem] theorem ofWord_scalar (prog : Program) (n : Nat) (ty : TypeId) (w : Nat) :
-    (ofWord prog (n + 1) ty w : InterpM ρ σ Value) =
+/-- `ofWord` of a scalar type (an integer, `bool`, pointer or string), without its recursion. -/
+@[fe_sem] theorem ofWord_scalar (prog : Program) (n : Nat) (ty : TypeId) (w : Nat)
+    (h : scalarTy? prog ty = true) :
+    (ofWord prog n ty w : InterpM ρ σ Value) =
       (do
         let info ← typeInfo prog ty
         match info.kind with
@@ -66,83 +47,38 @@ variable {ρ σ : Type}
         | .bool => pure (.bool (w != 0))
         | .ptr .. => pure (.ptr (w % wordMod))
         | .string _ => pure (.word (w % wordMod))
-        | _ =>
-          match fieldTys info with
-          | some fs =>
-            if h : fs.size = 1 then do pure (.agg #[← ofWord prog n (fs[0]'(by omega)) w])
-            else malformed s!"word as {info.name}"
-          | _ => malformed s!"word as {info.name}") := by
-  delta ofWord
-  dsimp only [Nat.brecOn, Nat.rec]
-  delta ofWord._f
-  dsimp only
-  apply bind_congr
-  intro info
-  rcases info with ⟨name, kind, _⟩
-  cases kind <;> try rfl
-  all_goals (rename_i fs; rcases fs with ⟨_ | ⟨f, _ | ⟨f', fs⟩⟩⟩)
-  all_goals first
-    | with_unfolding_all rfl
-    | (dsimp only [fieldTys]
-       rw [show ∀ (l : List FieldInfo), ({ toList := l } : Array FieldInfo).map (·.ty) =
-           (l.map (·.ty)).toArray from fun l => by simp]
-       rw [dite_of_neg (by simp)]
-       with_unfolding_all rfl)
+        | _ => malformed s!"word as {info.name}") := by
+  rw [ofWord]
+  rcases hty : prog.types[ty]? with _ | info
+  · simp [scalarTy?, hty] at h
+  · simp only [scalarTy?, hty, Option.any_some] at h
+    simp only [typeInfo, hty, expectSome_some, pure_bind]
+    split <;> simp_all
 
-end Fe.Sem
+theorem intTy?_isSome {prog : Program} {ty : TypeId} (h : (intTy? prog ty).isSome = true) :
+    ∃ info b sg, prog.types[ty]? = some info ∧ info.kind = .int b sg ∧
+      intTy? prog ty = some ⟨b, sg⟩ := by
+  revert h
+  unfold intTy?
+  split
+  · next heq => intro _; exact ⟨_, _, _, heq, rfl, rfl⟩
+  · intro h; simp at h
 
-namespace Fe.Sem
-
-open Fe.IR Fe.Host
-
-variable {ρ σ : Type}
-
-/-- A cast between integer types, at any fuel: the value wrapped into the target.  `castValue`
-    has no equations (`docs/design.md`), so a proof states the two types' lookups, e.g.
-    `castValue_int p 36 0 30 p.ty_0 p.ty_30 256 false 64 false p.types_get_0 rfl p.types_get_30
-    rfl`. -/
-theorem castValue_int (prog : Program) (n : Nat) (from_ to : TypeId) (fi ti : TypeInfo)
-    (b1 : Nat) (s1 : Bool) (b2 : Nat) (s2 : Bool) (hf : prog.types[from_]? = some fi)
-    (hfk : fi.kind = .int b1 s1) (ht : prog.types[to]? = some ti) (htk : ti.kind = .int b2 s2)
-    (k : Int) :
-    (castValue prog (n + 1) from_ to (.int k) : InterpM ρ σ Value) =
-      pure (.int ((⟨b2, s2⟩ : IntTy).wrap k)) := by
-  delta castValue
-  dsimp only [Nat.brecOn, Nat.rec]
-  delta castValue._f
-  dsimp only
-  rw [typeInfo, hf, expectSome_some, pure_bind, typeInfo, ht, expectSome_some, pure_bind, hfk, htk]
-
-end Fe.Sem
-
-namespace Fe.Sem
-
-open Fe.IR Fe.Host
-
-variable {ρ σ : Type}
-
-/-- `castValue_int` in a form `simp` applies by itself: its side conditions are computed from
-    the program's type lookups. -/
+/-- A cast between integer types, at any fuel: the value wrapped into the target. -/
 @[fe_sem] theorem castValue_int' (prog : Program) (n : Nat) (from_ to : TypeId) (k : Int)
     (hf : (intTy? prog from_).isSome = true) (ht : (intTy? prog to).isSome = true) :
-    (castValue prog (n + 1) from_ to (.int k) : InterpM ρ σ Value) =
+    (castValue prog n from_ to (.int k) : InterpM ρ σ Value) =
       pure (.int (((intTy? prog to).getD ⟨0, false⟩).wrap k)) := by
-  unfold intTy? at hf ht ⊢
-  split at hf
-  · rename_i h1
-    split at ht
-    · rename_i h2
-      exact castValue_int prog n from_ to _ _ _ _ _ _ h1 rfl h2 rfl k
-    · simp at ht
-  · simp at hf
-
-end Fe.Sem
-
-namespace Fe.Sem
-
-open Fe.IR Fe.Host
-
-variable {ρ σ : Type}
+  obtain ⟨fi, b1, s1, h1, k1, -⟩ := intTy?_isSome hf
+  obtain ⟨ti, b2, s2, h2, k2, i2⟩ := intTy?_isSome ht
+  rw [i2]
+  cases n <;>
+  · delta castValue
+    dsimp only [Nat.brecOn, Nat.brecOn.go]
+    show castValue._f prog _ _ from_ to (Value.int k) = _
+    delta castValue._f
+    dsimp only
+    simp only [typeInfo, h1, h2, expectSome_some, pure_bind, k1, k2, Option.getD_some]
 
 /-- The lane copies of a frame without sessions.  (`frameCopies`'s own equation, applied under
     the binder of its fold over sessions, would make `simp` unroll the fuel, `frames.length +

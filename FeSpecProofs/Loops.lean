@@ -66,13 +66,14 @@ def head (c : Nat) (env : Array (Option Value)) : Machine := { frames := [headFr
 set_option maxHeartbeats 4000000 in
 /-- The loop, from its head, for any SSA environment that holds `n` as `v0`: by induction on the
     iterations left, `n - i`.  The cells after the run hold the final `total` and `i`. -/
-theorem loop_spec (host : Host ρ σ) (n : Int) (base : Array (Option Value)) (k : Nat) :
+theorem loop_spec (host : Host ρ σ) (n : Int) (base : Array (Option Value)) (tys : Array TypeId)
+    (k : Nat) :
     ∀ (i total : Int) (env : Array (Option Value)), (n - i).toNat = k → env.size = 20 →
       env[0]? = some (some (.int n)) →
       ((run loops host (head base.size env)).run
-          ⟨(base.push (some (.int total))).push (some (.int i))⟩).run =
+          ⟨(base.push (some (.int total))).push (some (.int i)), tys⟩).run =
         (fun p : Int × Int => Except.ok (Value.int p.1,
-          ({ cells := (base.push (some (.int p.1))).push (some (.int p.2)) } : InterpState))) <$>
+          ({ cells := (base.push (some (.int p.1))).push (some (.int p.2)), tys } : InterpState))) <$>
           triLoop n i total := by
   induction k with
   | zero =>
@@ -111,7 +112,7 @@ theorem triangle_spec (host : Host ρ σ) (n : Int) (s : InterpState) :
     (callFunc loops host 1 #[.int n]).result s = (fun p : Int × Int => .ok (Value.int p.1)) <$> triLoop n 0 0 := by
   fe_simp [InterpM.result, callFunc]
   fe_run_to 1
-  have hl := loop_spec host n s.cells _ 0 0
+  have hl := fun tys => loop_spec host n s.cells tys _ 0 0
     ((((((Array.replicate 20 none).setIfInBounds 0 (some (Value.int n))).setIfInBounds 1 (some (Value.int 0))).setIfInBounds 2 (some (Value.int 0))).setIfInBounds 3 (some (Value.int 0))).setIfInBounds 4 (some (Value.int 0)))
     rfl (by simp) (by simp)
   simp only [head, headFrame] at hl
@@ -158,13 +159,14 @@ set_option maxHeartbeats 8000000 in
 /-- The loop from its head, for a `value` and `steps ≤ limit` in range: by induction on
     `limit - steps`.  An iteration calls `loops::step` and matches on the `Option` it returns. -/
 theorem collatz_loop (host : Host ρ σ) (limit : Int) (hl : limit ≤ wmax) (base : Array (Option Value))
-    (k : Nat) : ∀ (value steps : Int) (env : Array (Option Value)), (limit - steps).toNat = k →
+    (tys : Array TypeId) (k : Nat) : ∀ (value steps : Int) (env : Array (Option Value)), (limit - steps).toNat = k →
       0 ≤ steps → steps ≤ limit → 0 ≤ value → value ≤ wmax → env.size = 24 →
       env[1]? = some (some (.int limit)) →
       ((run loops host ⟨[colHead base.size env]⟩).run
-          ⟨(base.push (some (.int value))).push (some (.int steps))⟩).run =
+          ⟨(base.push (some (.int value))).push (some (.int steps)), tys⟩).run =
         (fun p : Int × Int × Int => Except.ok (Value.int p.1,
-          ({ cells := (base.push (some (.int p.2.1))).push (some (.int p.2.2)) } : InterpState))) <$>
+          ({ cells := (base.push (some (.int p.2.1))).push (some (.int p.2.2)), tys } :
+            InterpState))) <$>
           collatzLoop limit value steps := by
   induction k with
   | zero =>
@@ -226,7 +228,7 @@ theorem collatz_spec (host : Host ρ σ) (start limit : Int) (hst : 0 ≤ start 
       (fun p : Int × Int × Int => .ok (Value.int p.1)) <$> collatzLoop limit start 0 := by
   fe_simp [InterpM.result, callFunc]
   fe_run_to 1
-  have hl := collatz_loop host limit hlim.2 s.cells _ start 0
+  have hl := fun tys => collatz_loop host limit hlim.2 s.cells tys _ start 0
     ((((((Array.replicate 24 none).setIfInBounds 0 (some (Value.int start))).setIfInBounds 1 (some (Value.int limit))).setIfInBounds 2 (some (Value.int start))).setIfInBounds 3 (some (Value.int 0))).setIfInBounds 4 (some (Value.int 0)))
     rfl (Int.le_refl 0) hlim.1 hst.1 hst.2 (by simp) (by simp)
   simp only [colHead] at hl

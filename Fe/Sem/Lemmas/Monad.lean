@@ -119,25 +119,21 @@ variable {ρ σ α β : Type}
 
 /-! ## Cells -/
 
-@[simp, fe_sem] theorem go_newCell (v : Option Value) (s : InterpState) :
-    ((newCell v : InterpM ρ σ Nat).run s).run =
-      pure (.ok (s.cells.size, { s with cells := s.cells.push v })) := rfl
-
-theorem go_readCell (id : Nat) (path : List CellStep) (s : InterpState) :
-    ((readCell id path : InterpM ρ σ Value).run s).run =
-      match s.cells[id]? with
-      | some (some v) => ((expect (v.get path) : InterpM ρ σ Value).run s).run
-      | some none => pure (.error (.malformed s!"read of cell {id} before it is initialized"))
-      | none => pure (.error (.malformed s!"no cell {id}")) := by
-  simp only [readCell, go_bind, go_getThe, pure_bind]
-  rcases s.cells[id]? with _ | _ | v <;> rfl
+@[simp, fe_sem] theorem go_newCell (ty : TypeId) (v : Option Value) (s : InterpState) :
+    ((newCell ty v : InterpM ρ σ Nat).run s).run =
+      pure (.ok (s.cells.size, { s with cells := s.cells.push v, tys := s.tys.push ty })) := rfl
 
 /-- A read of a cell that holds a value. -/
-@[simp, fe_sem] theorem go_readCell_some {id : Nat} {v : Value} (path : List CellStep) {s : InterpState}
-    (h : s.cells[id]? = some (some v)) :
+@[simp, fe_sem] theorem go_readCell_some {id : Nat} {v : Value} (path : List CellStep)
+    {s : InterpState} (h : s.cells[id]? = some (some v)) :
     ((readCell id path : InterpM ρ σ Value).run s).run =
-      ((expect (v.get path) : InterpM ρ σ Value).run s).run := by
-  rw [go_readCell, h]
+      match v.get path with
+      | .ok x => pure (.ok (x, s))
+      | .error what => ((match v.pathFault path with
+        | some o => obligation o what
+        | none => malformed what : InterpM ρ σ Value).run s).run := by
+  simp only [readCell, go_bind, go_getThe, pure_bind, h]
+  rcases v.get path with _ | x <;> rfl
 
 /-- A whole write of a cell. -/
 @[simp, fe_sem] theorem go_writeCell_nil {id : Nat} (x : Value) {s : InterpState}
