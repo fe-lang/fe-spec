@@ -64,6 +64,52 @@ theorem Reference.storageLaws : StorageLaws Reference.host where
     subst h
     exact Reference.lookup_insert _ _ _
 
+/-- Memory read back where it was written is the bytes written. -/
+theorem Reference.readPadded_write (bytes : ByteArray) (arr : Array UInt8) (offset : Nat) :
+    Reference.readPadded (Reference.write bytes offset ⟨arr⟩) offset arr.size = ⟨arr⟩ := by
+  unfold Reference.readPadded
+  congr 1
+  by_cases he : arr.size = 0
+  · have := Array.eq_empty_of_size_eq_zero he
+    subst this
+    show Array.map _ (List.range 0).toArray = #[]
+    rw [List.range_zero]; exact Array.map_empty
+  · have hne : (ByteArray.mk arr).isEmpty = false := by
+      simp only [ByteArray.isEmpty, ByteArray.size]; exact decide_eq_false he
+    apply Array.ext
+    · simp only [Array.size_map, List.size_toArray, List.length_range]
+    · intro i h1 h2
+      simp only [Array.size_map, List.size_toArray, List.length_range] at h1
+      rw [Array.getElem_map]
+      simp only [List.getElem_toArray, List.getElem_range]
+      unfold Reference.write
+      simp only [hne, Bool.false_eq_true, ↓reduceIte]
+      split
+      · show (Array.ofFn _)[offset + i] = _
+        rw [Array.getElem_ofFn]
+        simp only [Nat.le_add_right, true_and, Nat.add_lt_add_iff_left,
+          Nat.add_sub_cancel_left]
+        exact dite_eq_left_of_eq_true (eq_true (show i < (ByteArray.mk arr).size from h1))
+      · rename_i hn
+        exfalso; apply hn
+        show offset + i < (Array.ofFn _).size
+        rw [Array.size_ofFn]
+        have := Nat.le_max_right bytes.size (offset + arr.size)
+        have : (ByteArray.mk arr).size = arr.size := rfl
+        omega
+
+/-- The reference host's memory reads give back what was written. -/
+theorem Reference.memoryLaws : MemoryLaws Reference.host where
+  memRead_memWrite addr data r s s' h := by
+    simp [runM, Reference.host, bind, ReaderT.bind, pure, ReaderT.pure, ReaderT.run, StateT.run,
+      ExceptT.run, StateT.bind, ExceptT.bind, ExceptT.mk, ExceptT.bindCont, modify, modifyGet,
+      MonadStateOf.modifyGet, StateT.modifyGet, MonadState.modifyGet, get, getThe,
+      MonadStateOf.get, StateT.get, MonadState.get, liftM, monadLift, MonadLift.monadLift,
+      StateT.lift, ExceptT.lift, ExceptT.pure, StateT.pure, Option.bind] at h ⊢
+    subst h
+    cases data
+    exact Reference.readPadded_write _ _ _
+
 /-- A run of `x >>= f` whose `x` succeeds is a run of `f` from where `x` left. -/
 theorem runI_bind_ok {α β : Type} (x : InterpM ρ σ α) (f : α → InterpM ρ σ β) (st : InterpState)
     (r : ρ) (s : σ) (a : α) (st₁ : InterpState) (s₁ : σ)

@@ -86,16 +86,15 @@ def readPadded (bytes : ByteArray) (offset len : Nat) : ByteArray :=
   ⟨(List.range len).toArray.map fun i =>
     if h : offset + i < bytes.size then bytes[offset + i] else 0⟩
 
-/-- `bytes` with `data` written at `offset`, grown with zeros as needed. -/
-def write (bytes : ByteArray) (offset : Nat) (data : ByteArray) : ByteArray := Id.run do
-  -- A write of no bytes touches no memory: the EVM does not grow memory for it.
-  if data.isEmpty then return bytes
-  let mut out := bytes
-  if out.size < offset + data.size then
-    out := out ++ ⟨Array.replicate (offset + data.size - out.size) 0⟩
-  for i in List.range data.size do
-    out := out.set! (offset + i) (data.get! i)
-  out
+/-- `bytes` with `data` written at `offset`, grown with zeros as needed.  A write of no bytes
+    touches no memory: the EVM does not grow memory for it. -/
+def write (bytes : ByteArray) (offset : Nat) (data : ByteArray) : ByteArray :=
+  if data.isEmpty then bytes
+  else
+    let size := max bytes.size (offset + data.size)
+    ⟨Array.ofFn (n := size) fun i =>
+      if h : offset ≤ i.val ∧ i.val < offset + data.size then data[i.val - offset]'(by omega)
+      else if h' : i.val < bytes.size then bytes[i.val] else 0⟩
 
 def bigEndian (bytes : ByteArray) : Nat := bytes.foldl (fun acc b => acc * 256 + b.toNat) 0
 
