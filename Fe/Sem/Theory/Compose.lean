@@ -10,8 +10,9 @@ machines whose next action is a jumping terminator (`Goto`, `Branch`, `MatchEnum
 (`step_atReturnDefine_typing`), from `Program.check` and `Machine.Invariant` alone, or a `Yield`
 into a caller's definition (`step_atYieldDefine_typing`): the
 machine `step` yields has the typing half of the invariant (`Frames.Typing`: the store's check and
-every frame without a violation). The shape half, and `Return` without an operand or to a slide
-or a work item, are not covered.
+every frame without a violation); so does a `Return` ending a slide (`step_atReturnSlide_typing`),
+and `step_atCoveredTerminator_typing` is their union. The shape half, and `Return` without an
+operand into a definition or to a work item, are not covered.
 -/
 
 namespace Fe.Sem.Frames
@@ -253,5 +254,48 @@ theorem step_atYieldDefine_typing (prog : Program) (hcheck : prog.check = .ok ()
     have h2 : hasType prog st.tys (typeFuel prog) oinfo.ty w = true := htyped
     rw [hoty, hasType_never hnever] at h2
     cases h2
+
+/-- The next action of `m` is `Return` to a caller whose session's slide it was. -/
+def AtReturnSlide (m : Machine) : Prop :=
+  ∃ fr caller rest block value copies, m.frames = fr :: caller :: rest ∧
+    fr.body.blocks[fr.block]? = some block ∧ fr.work = [] ∧ block.statements[fr.stmt]? = none ∧
+    block.terminator = .return value ∧ caller.pending = some ⟨.slide, copies⟩
+
+/-- `step` at a `Return` that ends a slide keeps the typing half of the invariant. -/
+theorem step_atReturnSlide_typing (prog : Program) (host : Host ρ σ) (m : Machine)
+    (st : InterpState) (hinv : Machine.Invariant prog st m) (hat : AtReturnSlide m) (r : ρ) (s : σ)
+    (m' : Machine) (st' : InterpState) (s' : σ)
+    (h : runI (step prog host m) st r s = some (.ok (.ok (.inl m', st'), s'))) :
+    Typing prog st' m' := by
+  obtain ⟨fr, caller, rest, block, value, copies, hm, hb, hw, hs, hterm, hpending⟩ := hat
+  have hv : Typing prog st { frames := fr :: caller :: rest } := by
+    obtain ⟨frames⟩ := m
+    simp only at hm
+    subst hm
+    exact typing_of_violation prog st _ hinv.1
+  obtain ⟨flags, -, h'⟩ := step_at_terminator prog host m fr (caller :: rest) block hm hb hw hs
+    st r s _ st' s' h
+  rw [hterm] at h'
+  exact execTerminator_return_slide prog host m _ caller rest value copies st r s m' st' s'
+    (typing_withFlags prog st fr (caller :: rest) flags hv) hpending h'
+
+/-- The terminator steps the composed theorems cover. -/
+def AtCoveredTerminator (m : Machine) : Prop :=
+  AtJump m ∨ AtReturnDefine m ∨ AtReturnSlide m ∨ AtYieldDefine m
+
+/-- **Composed:** for a checked program and a machine with the invariant whose next action is a
+    covered terminator (`Goto`, `Branch`, `MatchEnum`; `Return (some _)` into a definition;
+    `Return` ending a slide; `Yield` into a definition), the machine `step` yields has the typing
+    half of the invariant. -/
+theorem step_atCoveredTerminator_typing (prog : Program) (hcheck : prog.check = .ok ())
+    (host : Host ρ σ) (m : Machine) (st : InterpState) (hinv : Machine.Invariant prog st m)
+    (hat : AtCoveredTerminator m) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (h : runI (step prog host m) st r s = some (.ok (.ok (.inl m', st'), s'))) :
+    Typing prog st' m' := by
+  rcases hat with hat | hat | hat | hat
+  · exact step_atJump_typing prog hcheck host m st hinv hat r s m' st' s' h
+  · exact step_atReturnDefine_typing prog hcheck host m st hinv hat r s m' st' s' h
+  · exact step_atReturnSlide_typing prog host m st hinv hat r s m' st' s' h
+  · exact step_atYieldDefine_typing prog hcheck host m st hinv hat r s m' st' s' h
 
 end Fe.Sem.Frames
