@@ -1,6 +1,7 @@
 import Fe.Sem.Lemmas.Run
 import Fe.Sem.Lemmas.Layout
 import Fe.Sem.Lemmas.Machine
+import Fe.Sem.Lemmas.Arith
 
 /-!
 # Symbolic execution tactics

@@ -30,12 +30,10 @@ bodies take the field as an effect argument, the storage reference the entry cod
 * `dispatch_spec`: the runtime entry (`runtime`) on any host: short calldata and unknown
   selectors revert with no data, the two selectors go to their arms' entries (`armEntry`).
 
-* `get_entry_spec`: the `get` arm's entry (`armEntry`), through the standard library's ABI decode
-  and `return_value`, on any host: `Shallow.getEntry`, its host operations.  With
-  `dispatch_spec`, `get()` end to end.
-
-What is not proved here, the `set` arm's entry (its decode of an argument word), is described in
-`docs/design.md` ("Proofs").
+* `get_entry_spec`, `set_entry_spec`: each arm's entry (`armEntry`), through the standard
+  library's ABI decode and `return_value`, on any host: `Shallow.getEntry`, `Shallow.setEntry`,
+  their host operations.
+* `runtime_spec`: the whole runtime entry on any host, as host operations.
 -/
 
 namespace Fe.Proofs.ScalarStore
@@ -203,8 +201,61 @@ theorem get_entry_spec (host : Host ρ σ) (s : InterpState) :
     fe_run [Nat.mod_mod, halt]
   · fe_simp [hcv]
 
-/-- `get()` end to end: the runtime entry on any host, with the `get` arm's entry as its host
-    operations (`Shallow.getEntry`) and the `set` arm's entry left as the interpreter's. -/
+/-! ## The `set` arm's entry
+
+`decode_runtime_args` of `Set` reads the calldata size as a `u64` (`downcast_saturate`) and
+checks the head against it as an `i256` difference, `size - 4 < 32`: the cast arithmetic
+`Fe/Sem/Lemmas/Arith.lean` normalizes.  The decoder reads the size again and the argument word
+at byte 4; the body stores it. -/
+
+namespace Shallow
+
+/-- The `set` arm's entry as host operations. -/
+def setEntry (host : Host ρ σ) {α : Type} : Fe.M ρ σ α := do
+  let callValue ← host.ctx .callValue
+  if callValue ≠ 0 then Fe.M.revert .empty else
+  let size ← host.ctx .callDataSize
+  if size % 2 ^ 64 < 36 then Fe.M.revert .empty else
+  let _size ← host.ctx .callDataSize
+  let word ← host.callDataRead 4 32
+  host.sstore 0 (bytesNat word % 2 ^ 256)
+  Fe.M.stop .empty
+
+end Shallow
+
+theorem setPlan_eq : setPlan =
+    { name := "recv_Set", func := 6, payable := false, fallback := false,
+      selector := some 1627277233, signature := some "set(uint256)", argsTy := 9,
+      argFields := #[0], decode := some 7, retTy := none, returnValue := none,
+      effects := #[{ provider := 0, ty := 0, source := ProviderSource.contractField 0 }] } := rfl
+
+set_option maxHeartbeats 8000000 in
+set_option maxRecDepth 100000 in
+/-- The entry of the `set` arm on any host is `Shallow.setEntry`. -/
+theorem set_entry_spec (host : Host ρ σ) (s : InterpState) :
+    ((armEntry scalarStore host setPlan).run s).run = Shallow.setEntry host := by
+  rw [setPlan_eq]
+  fe_simp [armEntry, nonPayable, Shallow.setEntry]
+  apply bind_congr; intro cv
+  by_cases hcv : cv = 0
+  · fe_simp [hcv, rootObject, emptyValue_evm, callFunc]
+    fe_run
+    apply bind_congr; intro size
+    fe_run
+    by_cases hsz : size % 18446744073709551616 < 36
+    · fe_run [hsz]
+    · fe_run [hsz]
+      apply bind_congr; intro size2
+      fe_run
+      apply bind_congr; intro word
+      fe_simp [entryEffects, fieldRef, callFunc]
+      fe_run [storeState_int scalarStore host 36 .storage 0 0 scalarStore.ty_0 256 false _
+        (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
+      apply bind_congr; intro u
+      fe_run
+  · fe_simp [hcv]
+
+/-- FeScalarStore's runtime entry on any host, as host operations. -/
 theorem runtime_spec (host : Host ρ σ) (s : InterpState) :
     ((runtime scalarStore host).run s).run = (do
       let size ← host.ctx .callDataSize
@@ -212,8 +263,8 @@ theorem runtime_spec (host : Host ρ σ) (s : InterpState) :
       let word ← host.callDataRead 0 32
       let selector := bytesNat word / 2 ^ 224
       if selector = 0x6d4ce63c then Shallow.getEntry host
-      else if selector = 0x60fe47b1 then ((armEntry scalarStore host setPlan).run s).run
+      else if selector = 0x60fe47b1 then Shallow.setEntry host
       else Fe.M.revert .empty) := by
-  rw [dispatch_spec, get_entry_spec]
+  rw [dispatch_spec, get_entry_spec, set_entry_spec]
 
 end Fe.Proofs.ScalarStore
