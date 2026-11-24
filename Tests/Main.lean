@@ -621,6 +621,23 @@ def malformedTests : TestM Unit := do
     (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
+  -- Definitions before uses (`checkDefinedBeforeUse`): v0 is a statement's result, v1 the
+  -- entry parameter.
+  let defined := fun (blocks : Array Block) =>
+    let body := miniBody blocks 2 #[] #[]
+    let value := { miniValue with definition := .statement 1 0 }
+    checkDefinedBeforeUse "f" { body with values := body.values.set! 0 value } matches .ok ()
+  let use : Terminator := .return (some ⟨0, .copy⟩)
+  check "a use on every path after its definition is accepted" (defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩,
+      ⟨#[], #[], use⟩]))
+  check "a use with no definition is rejected" (!defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  check "a use before its definition in a block is rejected" (!defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[⟨1, .end 0⟩, constant 0 (.int 0 ⟨1⟩)], ret⟩]))
+  check "a use defined on one path only is rejected" (!defined
+    (#[⟨#[], #[], .branch ⟨1, .copy⟩ ⟨1, #[]⟩ ⟨2, #[]⟩⟩,
+      ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩, ⟨#[], #[], use⟩]))
 
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 

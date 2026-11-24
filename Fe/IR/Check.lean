@@ -17,8 +17,9 @@ import Fe.IR.Program
 * the entry plan's functions are bodies of the kind its semantics assume (`init`, recv arms),
   and the fields of arms' messages and of `init`'s arguments exist.
 
-The typing of expressions, places and statements (`verify.rs`'s rules) and the order of
-definitions and uses along the control flow are not checked here yet, nor that every `Drop`
+* every use of a value is defined on every path to it (`checkDefinedBeforeUse`).
+
+The typing of expressions, places and statements (`verify.rs`'s rules) is not checked here yet, nor that every `Drop`
 has drop elaboration: the compiler gives none for a drop it finds unreachable, such as one after
 a call that never returns, and the interpreter reports one it reaches without it.
 -/
@@ -173,6 +174,100 @@ def checkBody (prog : Program) (name : String) (body : Body) : CheckM Unit := do
     if let some c := e.codec then
       checkFunc prog name c.get; checkFunc prog name c.set
 
+/-- The values an operation of a block uses: its expression's or statement's operands, place
+    bases and path indices. -/
+def statementUses (s : Statement) : List ValueId :=
+  let index : Index → List ValueId
+    | .const _ => []
+    | .value v => [v]
+  let step : Step → List ValueId
+    | .index i => index i
+    | .entry k => [k]
+    | _ => []
+  let place := fun (p : Place) =>
+    (match p.base with
+      | .root _ => []
+      | .capabilityTarget c => [c]
+      | .deref ptr => [ptr]) ++ p.path.toList.flatMap step
+  match s.kind with
+  | .define _ expr =>
+    match expr with
+    | .forward o | .unary _ o | .pointerCast o _ | .scalarCast o _
+    | .arrayRepeat _ o | .getEnumTag o | .isEnumVariant o _ | .structuralRepack o _ => [o.value]
+    | .projectValue o path => o.value :: path.toList.flatMap step
+    | .binary _ l r => [l.value, r.value]
+    | .load p _ | .borrow p _ _ | .makeView p _ => place p
+    | .aggregateMake _ fs | .enumMake _ _ fs => fs.toList.map (·.value)
+    | .call _ _ args effects =>
+      args.toList.map (·.value) ++ effects.toList.flatMap (place ·.place)
+    | _ => []
+  | .store d v => v.value :: place d
+  | .end a => [a]
+  | .checkIndex i _ => index i
+  | .drop (.value v) => [v]
+  | .drop (.place p) => place p
+
+def terminatorUses : Terminator → List ValueId
+  | .goto t => t.args.toList.map (·.value)
+  | .branch c t e => c.value :: (t.args ++ e.args).toList.map (·.value)
+  | .matchEnum v _ cases d =>
+    v.value :: (cases.toList.flatMap (·.target.args.toList) ++
+      (d.map (·.args.toList)).getD []).map (·.value)
+  | .return (some v) => [v.value]
+  | .yield v r => v.value :: r.args.toList.map (·.value)
+  | _ => []
+
+def successors : Terminator → List BlockId
+  | .goto t => [t.block]
+  | .branch _ t e => [t.block, e.block]
+  | .matchEnum _ _ cases d => cases.toList.map (·.target.block) ++ (d.map (·.block)).toList
+  | .yield _ r => [r.block]
+  | _ => []
+
+/-- Every use of a value is defined on every path to it: a forward dataflow of the values
+    defined at each block's start (entry parameters at the entry block; the intersection over
+    predecessors elsewhere, a block's parameters added), iterated to its fixed point.  Uses that
+    reach no block are not checked.  It is what the no-`malformed` theorem needs of
+    `Frame.value`: a value read is defined in the frame's environment. -/
+def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
+  let n := body.values.size
+  let entryDefs := (List.range n).filter fun v =>
+    match body.values[v]? with
+    | some { definition := .entryParam _, .. } => true
+    | _ => false
+  -- `ins[b]`: the values defined on every path to `b`'s start (none for an unreached block).
+  let mut ins : Array (Option (List ValueId)) := Array.replicate body.blocks.size none
+  ins := ins.set! body.entry (some entryDefs)
+  let mut changed := true
+  let mut rounds := 0
+  while changed && rounds < body.blocks.size + 2 do
+    changed := false
+    rounds := rounds + 1
+    for (b, i) in body.blocks.zipIdx do
+      let some start := ins[i]! | continue
+      let defined := start ++ b.params.toList ++ b.statements.toList.filterMap fun s =>
+        match s.kind with
+        | .define r _ => some r
+        | _ => none
+      for succ in successors b.terminator do
+        let params := (body.blocks[succ]?.map (·.params.toList)).getD []
+        let incoming := defined ++ params
+        let next := match ins[succ]? with
+          | some (some old) => old.filter (incoming.contains ·)
+          | _ => incoming.eraseDups
+        if ins[succ]? != some (some next) then
+          ins := ins.set! succ (some next)
+          changed := true
+  for (b, i) in body.blocks.zipIdx do
+    let some start := ins[i]! | continue
+    let mut defined := start ++ b.params.toList
+    for s in b.statements do
+      for v in statementUses s do
+        checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
+      if let .define r _ := s.kind then defined := r :: defined
+    for v in terminatorUses b.terminator do
+      checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
+
 /-- Whether function `f` is a body of owner `owner`. -/
 def Program.isBody (prog : Program) (f : FuncId) (owner : Owner) : Bool :=
   match prog.funcs[f]? with
@@ -191,6 +286,7 @@ def Program.check (prog : Program) : CheckM Unit := do
     | .body _ _ _ result body => do
       checkTy prog f.name result
       checkBody prog f.name body
+      checkDefinedBeforeUse f.name body
   let c := prog.contract
   c.fields.forM fun field => checkTy prog s!"field {field.name}" field.ty
   checkThat (prog.isBody c.init.func .init) fun _ => "the entry plan's init is no init body"
