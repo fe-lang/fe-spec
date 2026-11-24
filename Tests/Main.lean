@@ -643,6 +643,28 @@ def immutablesTests : TestM Unit := do
     | none => pure ()
   | o => check "immutables init" false (describe o)
 
+/-! ## Message calls (`tests/fixtures/trust.fe`)
+
+`Ask { target }` calls `target` with `ChildMsg::Get` (selector 1) and returns the word it
+answers; the reference host answers from its table of callees. -/
+
+def callTests : TestM Unit := do
+  let p ← loadProgram "fixtures/trust.json"
+  match deploy p [] with
+  | .ok _ w =>
+    let target := 0x7777
+    let o := call p (calldata 0x11 [target]) w { callees := [(target, .returns (word 42))] }
+    check "a message call's answer" (stopsWith o (word 42)) (describe o)
+    -- `Address::call` decodes the answer strictly and bubbles a revert's data
+    -- (`std/src/evm/effects.fe`): the identity precompile answers with the 4-byte input, too
+    -- short for a word; an account with no code answers with nothing; a reverting callee's data
+    -- is the revert's.
+    check "a short answer reverts" (reverts (call p (calldata 0x11 [4]) w) ByteArray.empty)
+    check "an account with no code" (reverts (call p (calldata 0x11 [5]) w) ByteArray.empty)
+    check "a callee's revert is bubbled" (reverts
+      (call p (calldata 0x11 [6]) w { callees := [(6, .reverts (word 9))] }) (word 9))
+  | o => check "trust init" false (describe o)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -656,6 +678,7 @@ def main : IO UInt32 := do
     laneTests
     reviewTests
     immutablesTests
+    callTests
     erc20Tests
     malformedTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
