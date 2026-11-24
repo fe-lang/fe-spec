@@ -118,4 +118,15 @@ theorem execTerminator_matchEnum_noMal (prog : Program) (host : Host ρ σ) (m :
   refine NoMal.bind_returns (Returns.expectSome _ _ st r s) ?_
   exact NoMal.bind (jump_noMal fr target block hb hs hd hp hf st r s) fun _ _ _ _ => NoMal.pure _ _ _ _
 
+theorem evalExpr_getEnumTag_noMal (prog : Program) (host : Host ρ σ) (fr : Frame) (value : Operand)
+    (st : InterpState) (r : ρ) (s : σ) (h : NoMal (enumTag prog host fr value : InterpM ρ σ Nat) st r s) :
+    NoMal (evalExpr prog host fr (.getEnumTag value)) st r s :=
+  NoMal.bind h fun _ _ _ _ => NoMal.pure _ _ _ _
+
+theorem evalExpr_isEnumVariant_noMal (prog : Program) (host : Host ρ σ) (fr : Frame) (value : Operand)
+    (variant : Nat) (st : InterpState) (r : ρ) (s : σ)
+    (h : NoMal (enumTag prog host fr value : InterpM ρ σ Nat) st r s) :
+    NoMal (evalExpr prog host fr (.isEnumVariant value variant)) st r s :=
+  NoMal.bind h fun _ _ _ _ => NoMal.pure _ _ _ _
+
 end Fe.Sem
