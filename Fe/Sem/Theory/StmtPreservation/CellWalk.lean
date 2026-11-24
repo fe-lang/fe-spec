@@ -1,4 +1,5 @@
 import Fe.Sem.Theory.StmtPreservation.CellStore
+import Fe.Sem.Theory.StmtPreservation.Args
 
 /-!
 # Walks from a cell
@@ -283,6 +284,63 @@ theorem stepWork_walk_load_cell (prog : Program) (host : Host ρ σ) (hdepth : T
       simp only [List.mem_singleton] at hp
       subst hp
       exact hxty info hinfo
+    · simp at hp
+
+/-- A borrow of a place in a cell: the access to the place is defined. -/
+theorem stepWork_walk_borrow_cell (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
+    (rest : List Frame) (id : Nat) (path : List CellStep) (ty : TypeId) (steps : List Step)
+    (result : ValueId) (bty : TypeId) (isMut : Bool) (items : List Item) (hsteps : NoEntry steps)
+    (hplace : ∀ info, fr.body.values[result]? = some info → ∃ tinfo kd target,
+      prog.types[info.ty]? = some tinfo ∧ tinfo.kind = .capability kd target ∧
+      StorePlaceTy prog ty steps target)
+    (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
+    (hwork : fr.work = .walk (.cell id path) ty steps (.borrow result bty isMut) :: items)
+    (hrun : RunsTo (stepWork prog host m fr rest (.walk (.cell id path) ty steps
+      (.borrow result bty isMut)) items) st r s m' st' s') :
+    Machine.violation prog st' m' = none := by
+  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
+  have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
+  have href : refHasType prog st.tys ty (.cell id path) = true :=
+    hitem.2 (ty, .cell id path) (by simp [itemRefs])
+  simp only [refHasType] at href
+  obtain ⟨T, hT, hpathT⟩ : ∃ T, st.tys[id]? = some T ∧ cellPathTy prog T path = some ty := by
+    cases h : st.tys[id]? with
+    | none => simp [h] at href
+    | some T => rw [h] at href; exact ⟨T, rfl, by simpa using href⟩
+  simp only [stepWork] at hrun
+  obtain ⟨⟨r₁, ty₁, steps₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hst₁, hs₁, rfl, css, hcss, hr₁, hty₁⟩ :=
+    spec_walkPlain_cell prog fr id steps path ty hsteps _ _ _ _ _ _ h₁
+  subst st₁ s₁
+  simp only at hr₁ hty₁
+  subst hr₁
+  simp only [afterPlace, packedLane?, Bool.and_false, Bool.false_eq_true, ↓reduceIte,
+    wholeRef] at h₂
+  obtain ⟨⟨work, fr₁⟩, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨hw, hst₂, hs₂⟩ := runI_pure _ _ _ _ _ _ _ h₂
+  simp only [Prod.mk.injEq] at hw
+  obtain ⟨hw1, hw2⟩ := hw
+  subst work fr₁ st₂ s₂
+  obtain ⟨hm', hst', hs'⟩ := runI_pure _ _ _ _ _ _ _ h₃
+  subst m' st' s'
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨hca, ?_, hsh⟩, hc, ?_, hrest⟩
+  · exact (frameShape_iff _ _).2
+      (frameShape_prepend ((frameShape_iff _ _).1 ht) hwork (.define result _) [] (by simp [gotOk])
+        rfl)
+  · refine frameOk_replace_typed hwork ⟨rfl, rfl⟩ (fun p hp => ?_) hfr
+    simp only [itemValues] at hp
+    split at hp
+    · rename_i info hinfo
+      simp only [List.mem_singleton] at hp
+      subst hp
+      obtain ⟨tinfo, kd, target, htinfo, hkind, hpl⟩ := hplace info hinfo
+      obtain ⟨k, hk⟩ := typeFuel_succ prog
+      rw [hk]
+      refine hasType_of_cap htinfo hkind ?_
+      simp only [refHasType, hT, beq_iff_eq]
+      rw [cellPathTy_append, hpathT]
+      exact hpl css hcss
     · simp at hp
 
 end Fe.Sem
