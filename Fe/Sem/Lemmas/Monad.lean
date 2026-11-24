@@ -326,3 +326,25 @@ namespace Fe.Sem
   omega
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+@[fe_sem] theorem qsort_empty {α : Type} (lt : α → α → Bool) (lo hi : Nat) :
+    (#[] : Array α).qsort lt lo hi = #[] := rfl
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+@[fe_sem] theorem empty_push {α : Type} (x : α) : (#[] : Array α).push x = #[x] := rfl
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+/-- `all` over one element, with the bounds `simp` leaves explicit. -/
+@[fe_sem] theorem all_singleton {α : Type} (x : α) (p : α → Bool) : #[x].all p 0 1 = p x := by
+  simp [Array.all]
+  cases p x <;> rfl
+
+end Fe.Sem

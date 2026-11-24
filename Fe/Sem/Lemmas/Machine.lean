@@ -137,3 +137,71 @@ variable {ρ σ : Type}
   · simp at hf
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- The lane copies of a frame without sessions.  (`frameCopies`'s own equation, applied under
+    the binder of its fold over sessions, would make `simp` unroll the fuel, `frames.length +
+    1024`, level by level.) -/
+theorem frameCopies_flat (n : Nat) (fr : Frame) (hs : fr.sessions = #[]) :
+    (frameCopies (n + 1) fr : InterpM ρ σ (Array LaneCopy)) =
+      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ #[] ++
+        fr.borrows.map (·.2)) := by
+  rw [frameCopies, hs]
+  simp only [Array.foldlM_empty, pure_bind]
+
+/-- The lane copies of a frame whose sessions' frames have no sessions of their own. -/
+theorem frameCopies_one (n : Nat) (fr : Frame)
+    (hs : fr.sessions.all (fun x => x.2.1.sessions.isEmpty) = true) :
+    (frameCopies (n + 2) fr : InterpM ρ σ (Array LaneCopy)) =
+      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++
+        fr.sessions.foldl (fun acc x => acc ++ (workCopies x.2.1.work ++
+          ((x.2.1.pending.map (·.copies)).getD #[]) ++ #[] ++ x.2.1.borrows.map (·.2)) ++ x.2.2)
+          #[] ++
+        fr.borrows.map (·.2)) := by
+  rw [frameCopies]
+  rcases fr with ⟨func, body, block, stmt, env, roots, borrows, pending, ⟨sessions⟩, work, flags⟩
+  simp only [List.all_toArray] at hs
+  simp only [List.foldlM_toArray', List.foldl_toArray']
+  suffices h : ∀ (acc : Array LaneCopy), (sessions.foldlM (m := InterpM ρ σ) (init := acc)
+      fun acc (x : ValueId × Frame × Array LaneCopy) => do
+        pure (acc ++ (← frameCopies (n + 1) x.2.1) ++ x.2.2)) =
+      pure (sessions.foldl (fun acc x => acc ++ (workCopies x.2.1.work ++
+        ((x.2.1.pending.map (·.copies)).getD #[]) ++ #[] ++ x.2.1.borrows.map (·.2)) ++ x.2.2) acc) by
+    rw [h]
+    simp only [bind_pure_comp, map_pure]
+  induction sessions with
+  | nil => intro acc; rfl
+  | cons x xs ih =>
+    intro acc
+    simp only [List.all_cons, Bool.and_eq_true] at hs
+    simp only [List.foldlM_cons, List.foldl_cons]
+    rw [frameCopies_flat n x.2.1 (by simpa using hs.1)]
+    simp only [pure_bind]
+    exact ih hs.2 _
+
+/-- `frameCopies_flat` at a fuel `simp` sees as a numeral. -/
+@[fe_sem] theorem frameCopies_flat' (k : Nat) (fr : Frame) (hk : 0 < k) (hs : fr.sessions = #[]) :
+    (frameCopies k fr : InterpM ρ σ (Array LaneCopy)) =
+      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ #[] ++
+        fr.borrows.map (·.2)) := by
+  obtain ⟨n, rfl⟩ : ∃ n, k = n + 1 := ⟨k - 1, by omega⟩
+  exact frameCopies_flat n fr hs
+
+/-- `frameCopies_one` at a fuel `simp` sees as a numeral. -/
+@[fe_sem] theorem frameCopies_one' (k : Nat) (fr : Frame) (hk : 1 < k)
+    (hs : fr.sessions.all (fun x => x.2.1.sessions.isEmpty) = true) :
+    (frameCopies k fr : InterpM ρ σ (Array LaneCopy)) =
+      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++
+        fr.sessions.foldl (fun acc x => acc ++ (workCopies x.2.1.work ++
+          ((x.2.1.pending.map (·.copies)).getD #[]) ++ #[] ++ x.2.1.borrows.map (·.2)) ++ x.2.2)
+          #[] ++
+        fr.borrows.map (·.2)) := by
+  obtain ⟨n, rfl⟩ : ∃ n, k = n + 2 := ⟨k - 2, by omega⟩
+  exact frameCopies_one n fr hs
+
+end Fe.Sem
