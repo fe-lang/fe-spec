@@ -63,6 +63,8 @@ structure Frame where
 structure Machine where
   /-- The frames, innermost first. -/
   frames : List Frame
+  /-- The lane copies the entry code that started the run holds for its call. -/
+  held : Array LaneCopy := #[]
   deriving Inhabited
 
 namespace Frame
@@ -269,6 +271,8 @@ def storeBackAll (prog : Program) (host : Host ρ σ) (m : Machine) : InterpM ρ
   for fr in m.frames do
     for copy in frameCopies 1024 fr do
       storeBack prog host copy
+  for copy in m.held do
+    storeBack prog host copy
 
 /-- A scalar as a host word: its bit pattern at 256 bits (a signed integer sign-extended). -/
 def toWord (v : Value) : InterpM ρ σ Nat :=
@@ -569,6 +573,21 @@ def evalExpr (prog : Program) (host : Host ρ σ) (fr : Frame) (result : ValueId
   | .codeRegionRef _ | .codeRegionOffset _ | .codeRegionLen _ => unsupported "code region"
   | .call .. => malformed s!"call evaluated as an expression (type {resultTy})"
 
+/-- Where contract field `field` lies: its slot, and its lane if that is partial, in storage or
+    transient storage; at run time, an immutable field's word in the code's tail. -/
+def fieldRef (prog : Program) (host : Host ρ σ) (field : Nat) : InterpM ρ σ Ref := do
+  let field ← expectSome s!"no contract field {field}" prog.contract.fields[field]?
+  match field.space with
+  | .storage | .transient =>
+    let lane := field.lane.bind fun lane =>
+      if lane.partial then some ⟨lane.offset, lane.width, lane.shared, true⟩ else none
+    pure (Ref.host field.space field.slot.val.toNat lane)
+  | .code => do
+    let size ← liftHost (host.ctx .codeSize)
+    let at_ := (size + wordMod - (prog.contract.codeSlotCount - field.slot.val.toNat) * 32) % wordMod
+    pure (Ref.host .code at_ none)
+  | space => unsupported s!"contract field {field.name} in {repr space}"
+
 /-- The frame of a call of the body of `func` on `args`, with `effects` the places of the
     caller's effect arguments by provider. -/
 def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value)
@@ -583,23 +602,13 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
     let r ← match root.kind with
       | .localSlot _ | .paramPlace _ => some <$> (Ref.cell · []) <$> newCell none
       | .provider binding =>
-        match binding.source with
-        | .usesParam _ => some <$> effect binding.provider
-        | .rootProvider =>
+        match binding.source, effects.find? (·.1 == binding.provider) with
+        -- An effect is the place the caller's effect argument names, whatever the provider:
+        -- a copy, if that is a packed lane a `mut` effect takes.
+        | .usesParam _, _ | .contractField _, some _ => some <$> effect binding.provider
+        | .rootProvider, _ =>
           some <$> (Ref.cell · []) <$> newCell (some (← emptyValue prog (prog.types.size + 1) root.ty))
-        | .contractField field => do
-          let field ← expectSome s!"no contract field {field}" prog.contract.fields[field]?
-          match field.space with
-          | .storage | .transient =>
-            let lane := field.lane.bind fun lane =>
-              if lane.partial then some ⟨lane.offset, lane.width, lane.shared, true⟩ else none
-            pure (some (Ref.host field.space field.slot.val.toNat lane))
-          -- At run time an immutable field lies in the code's tail, at its word.
-          | .code => do
-            let size ← liftHost (host.ctx .codeSize)
-            let at_ := (size + wordMod - (prog.contract.codeSlotCount - field.slot.val.toNat) * 32) % wordMod
-            pure (some (Ref.host .code at_ none))
-          | space => unsupported s!"contract field {field.name} in {repr space}"
+        | .contractField field, none => some <$> fieldRef prog host field
       | .temporary _ | .capabilityRepresentation _ => pure none
     roots := roots.push r
   let mut fr : Frame := {
@@ -654,7 +663,7 @@ def execStatement (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
     match f.kind with
     | .intrinsic kind params resultTy tyArgs =>
       let v ← intrinsic prog host m kind params resultTy tyArgs argValues
-      pure ⟨(fr.define result v).next :: rest⟩
+      pure { m with frames := (fr.define result v).next :: rest }
     | .body .. => do
       -- Each effect argument is the place it names; a `mut` one on a packed lane is a copy of
       -- the lane, one for each place.
@@ -674,29 +683,29 @@ def execStatement (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
         else effects := effects.push (arg.bindingIdx, r)
       let callee ← enter prog host callee argValues effects
       let caller := { fr with pending := some ⟨some result, copies.map (·.2)⟩ }
-      pure ⟨callee :: caller :: rest⟩
+      pure { m with frames := callee :: caller :: rest }
   | .define result expr => do
     let (v, fr) ← evalExpr prog host fr result expr
-    pure ⟨(fr.define result v).next :: rest⟩
+    pure { m with frames := (fr.define result v).next :: rest }
   | .store destination value => do
     let (r, fr) ← resolvePlace prog fr destination
     storeRef prog host r destination.ty (← fr.value value.value)
-    pure ⟨fr.next :: rest⟩
+    pure { m with frames := fr.next :: rest }
   | .end access =>
     match fr.sessions.find? (·.1 == access), fr.borrows.find? (·.1 == access) with
     -- The end of a session runs the projection's slide.
     | some (_, suspended, copies), _ =>
       let caller := { fr with
         sessions := fr.sessions.filter (·.1 != access), pending := some ⟨none, copies⟩ }
-      pure ⟨suspended :: caller :: rest⟩
+      pure { m with frames := suspended :: caller :: rest }
     | none, some (_, copy) => do
       storeBack prog host copy
-      pure ⟨{ fr with borrows := fr.borrows.filter (·.1 != access) }.next :: rest⟩
-    | none, none => pure ⟨fr.next :: rest⟩
+      pure { m with frames := { fr with borrows := fr.borrows.filter (·.1 != access) }.next :: rest }
+    | none, none => pure { m with frames := fr.next :: rest }
   | .checkIndex index array => do
     let n ← indexNat fr index
     let .array _ len := (← typeInfo prog array).kind | malformed "index check of no array"
-    if n < len then pure ⟨fr.next :: rest⟩ else liftHost (Fe.M.panic 0x32)
+    if n < len then pure { m with frames := fr.next :: rest } else liftHost (Fe.M.panic 0x32)
   | .drop target => do
     -- Destroying a part whose type has drop glue runs its destructor; without glue a drop
     -- destroys nothing.
@@ -717,22 +726,22 @@ def execStatement (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
           | .index i => .index (.const i))
       let info ← typeInfo prog partTy
       if info.dropGlue then unsupported s!"drop of {info.name}, which has drop glue"
-    pure ⟨fr.next :: rest⟩
+    pure { m with frames := fr.next :: rest }
 
 /-- Do one terminator of the innermost frame: the machine after it, or the value the outermost
     frame returns. -/
-def execTerminator (prog : Program) (host : Host ρ σ) (fr : Frame) (rest : List Frame)
+def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame) (rest : List Frame)
     (terminator : Terminator) : InterpM ρ σ (Machine ⊕ Value) := do
   match terminator with
-  | .goto target => pure (.inl ⟨(← jump fr target) :: rest⟩)
+  | .goto target => pure (.inl { m with frames := (← jump fr target) :: rest })
   | .branch cond thenTarget elseTarget => do
     let .bool b ← fr.value cond.value | malformed "branch on no bool"
-    pure (.inl ⟨(← jump fr (if b then thenTarget else elseTarget)) :: rest⟩)
+    pure (.inl { m with frames := (← jump fr (if b then thenTarget else elseTarget)) :: rest })
   | .matchEnum value _ cases default => do
     let .variant tag _ ← enumValue prog host fr value | malformed "match on no enum value"
     let target ← expectSome s!"no case for variant {tag}"
       ((cases.find? (·.variant == tag)).map (·.target) <|> default)
-    pure (.inl ⟨(← jump fr target) :: rest⟩)
+    pure (.inl { m with frames := (← jump fr target) :: rest })
   | .fail (.assert (some msg)) => liftHost (Fe.M.revert (assertData msg))
   | .fail (.assert none) => liftHost (Fe.M.panic 0x01)
   | .unreachable => malformed s!"f{fr.func} reached a block end marked unreachable"
@@ -749,7 +758,7 @@ def execTerminator (prog : Program) (host : Host ρ σ) (fr : Frame) (rest : Lis
         pending := none,
         sessions := (caller.sessions.filter (fun (s : ValueId × Frame × Array LaneCopy) =>
           s.1 != result)).push (result, suspended, copies) }
-      pure (.inl ⟨(caller.define result v).next :: rest⟩)
+      pure (.inl { m with frames := (caller.define result v).next :: rest })
   | .return value => do
     let v ← match value with
       | some operand => fr.value operand.value
@@ -764,7 +773,7 @@ def execTerminator (prog : Program) (host : Host ρ σ) (fr : Frame) (rest : Lis
       let caller := match pending.result with
         | some result => caller.define result v
         | none => caller
-      pure (.inl ⟨caller.next :: rest⟩)
+      pure (.inl { m with frames := caller.next :: rest })
 
 /-- One step of the machine. -/
 def step (prog : Program) (host : Host ρ σ) (m : Machine) : InterpM ρ σ (Machine ⊕ Value) := do
@@ -774,7 +783,7 @@ def step (prog : Program) (host : Host ρ σ) (m : Machine) : InterpM ρ σ (Mac
     let block ← expectSome s!"no block {fr.block}" fr.body.blocks[fr.block]?
     match block.statements[fr.stmt]? with
     | some statement => .inl <$> execStatement prog host m fr rest statement
-    | none => execTerminator prog host fr rest block.terminator
+    | none => execTerminator prog host m fr rest block.terminator
 
 /-- Run the machine until its outermost frame returns. -/
 def run (prog : Program) (host : Host ρ σ) (m : Machine) : InterpM ρ σ Value := do
@@ -809,9 +818,13 @@ theorem runFuel_run (prog : Program) (host : Host ρ σ) (fuel : Nat) (m : Machi
     | inl m' => simpa using ih m'
     | inr v => simp
 
-/-- Call the body of `func` on `args`, with no effect arguments. -/
-def callFunc (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value) :
-    InterpM ρ σ Value := do
-  run prog host ⟨[← enter prog host func args #[]]⟩
+/-- Call the body of `func` on `args`, with the effect arguments `effects`, from entry code that
+    holds the lane copies `held` for the call and stores them back when it returns. -/
+def callFunc (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value)
+    (effects : Array (Nat × Ref) := #[]) (held : Array LaneCopy := #[]) : InterpM ρ σ Value := do
+  let v ← run prog host { frames := [← enter prog host func args effects], held }
+  for copy in held do
+    storeBack prog host copy
+  pure v
 
 end Fe.Sem

@@ -330,6 +330,47 @@ def loopsTests : TestM Unit := do
     (describe (arm "recv_Collatz" [6, 100]))
   check "collatz at its limit" (stopsWith (arm "recv_Collatz" [6, 3]) (word 3))
 
+/-! ## Packed lanes (`tests/fixtures/lane_holds.fe`)
+
+`a`, `b` and `c` share slot 0 (bytes 0, 1 and 2–3).  A `mut` access to a packed lane is a copy
+stored back when the access ends, and before a successful halt (`docs/language/effects.md`,
+MIR's `lower_call` and `halts.rs`); `halt()` returns the 32 bytes after the selector as ABI
+`bytes`: the offset 32, the length 32, the bytes.  Expected
+values by hand from the source and those rules. -/
+
+def laneTests : TestM Unit := do
+  let p ← loadProgram "fixtures/lane_holds.json"
+  let slot0 := fun (a b c : Nat) => a + b * 2 ^ 8 + c * 2 ^ 16
+  let world : Reference.World := { storage := [(0, slot0 3 4 0x0102)] }
+  let payload := 0xabcdef
+  let returned := fun (w : Nat) => word 32 ++ word 32 ++ word w
+  let armIn := fun (env : Reference.Env) (name : String) (args : List Nat) =>
+    call p (calldata (selectorOf p name) args) world env
+  let arm := armIn {}
+  let storageAfter := fun (o : Outcome Empty) => (stopWorld o).map (Reference.lookup ·.storage 0)
+  -- `bump_halt(mut a)` bumps the copy and halts: the copy is stored back first.
+  let o := arm "recv_Arg" [payload]
+  check "lane copy stored back at a halt"
+    (stopsWith o (returned payload) && storageAfter o == some (slot0 4 4 0x0102)) (describe o)
+  -- The copy is stored back when the call returns; then `a += 10` writes the lane itself.
+  let o := arm "recv_Maybe" [0]
+  check "lane copy stored back at return"
+    (stopsWith o ByteArray.empty && storageAfter o == some (slot0 14 4 0x0102)) (describe o)
+  let o := arm "recv_Maybe" [1]
+  check "lane copy stored back at a callee's halt"
+    (stopsWith o (returned 1) && storageAfter o == some (slot0 4 4 0x0102)) (describe o)
+  -- The copy is stored back whether or not the callee wrote it, so under a static call the
+  -- store fails.
+  check "lane copy stored back under a static call"
+    (match armIn { static := true } "recv_Maybe" [0] with
+      | .exit .static => true
+      | _ => false)
+  -- `a` provides both effects of `pair<u8, u8>`: one copy, bumped three times; then `a` and
+  -- `c` provide `pair<u8, u16>`: `a` bumped twice and `c` by 10.
+  let o := arm "recv_Pair" []
+  check "one copy for every effect a field provides"
+    (storageAfter o == some (slot0 8 4 0x010c)) s!"{describe o} {storageAfter o}"
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -338,6 +379,7 @@ def main : IO UInt32 := do
     scalarStoreTests
     intsTests
     enumsTests
-    loopsTests : TestM Unit).run {}
+    loopsTests
+    laneTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)

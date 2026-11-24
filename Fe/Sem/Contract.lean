@@ -35,6 +35,29 @@ def rootObject (prog : Program) : InterpM ρ σ Value := do
   let ty ← expectSome "a contract with no root provider" prog.contract.runtime.rootProvider
   pure (.ref (.cell (← newCell (some (← emptyValue prog (prog.types.size + 1) ty))) []))
 
+/-- The effect arguments the entry code passes `func` (an arm or `init`): each contract field it
+    provides, where the field lies, and for one in a packed lane that a `mut` effect takes, a copy
+    of the lane, which the entry stores back when the call returns
+    (`docs/language/effects.md`; `synthetic.rs` passes each field as a reference). -/
+def entryEffects (prog : Program) (host : Host ρ σ) (func : FuncId) :
+    InterpM ρ σ (Array (Nat × Ref) × Array LaneCopy) := do
+  let f ← expectSome s!"no function f{func}" prog.funcs[func]?
+  let .body _ _ _ _ body := f.kind | malformed s!"{f.name} has no body"
+  let mut effects := #[]
+  let mut copies : Array (Nat × LaneCopy) := #[]
+  for root in body.roots do
+    if let .provider { provider, source := .contractField field, «mutable», .. } := root.kind then
+      let r ← fieldRef prog host field
+      if «mutable» && packedLane? r then
+        match copies.find? (·.1 == field) with
+        | some (_, copy) => effects := effects.push (provider, Ref.cell copy.cell [])
+        | none =>
+          let cell ← newCell (some (← loadRef prog host r root.ty))
+          copies := copies.push (field, ⟨cell, r, root.ty⟩)
+          effects := effects.push (provider, Ref.cell cell [])
+      else effects := effects.push (provider, r)
+  pure (effects, copies.map (·.2))
+
 /-- The entry of a recv arm. -/
 def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ σ Empty := do
   if !arm.payable then nonPayable host
@@ -45,7 +68,8 @@ def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ �
         | malformed s!"{arm.name}: decoded message is no struct"
       arm.argFields.mapM fun field => expectSome s!"{arm.name}: no field {field}" fields[field]?
     | none => pure #[]
-  let result ← callFunc prog host arm.func args
+  let (effects, held) ← entryEffects prog host arm.func
+  let result ← callFunc prog host arm.func args effects held
   match arm.returnValue with
   | some returnValue => do
     let _ ← callFunc prog host returnValue #[root, result]
@@ -97,7 +121,8 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
         | malformed "decoded constructor arguments are no tuple"
       pure fields
   if prog.contract.codeSlotCount > 0 then unsupported "immutable contract fields"
-  let _ ← callFunc prog host plan.func args
+  let (effects, held) ← entryEffects prog host plan.func
+  let _ ← callFunc prog host plan.func args effects held
   pure ByteArray.empty
 
 end Fe.Sem
