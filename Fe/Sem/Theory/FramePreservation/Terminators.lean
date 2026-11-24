@@ -16,7 +16,7 @@ change).
 
 set_option linter.unusedSimpArgs false
 
-namespace Fe.Sem
+namespace Fe.Sem.Frames
 
 open Fe.IR Fe.Host
 
@@ -254,4 +254,4 @@ theorem execTerminator_unreachable (prog : Program) (host : Host ρ σ) (m : Mac
   simp only [execTerminator]
   exact runI_malformed_ne _ _ _ _ _ _ _
 
-end Fe.Sem
+end Fe.Sem.Frames

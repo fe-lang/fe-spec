@@ -18,7 +18,7 @@ import Fe.Sem.Theory.FramePreservation.Return
 
 set_option linter.unusedSimpArgs false
 
-namespace Fe.Sem
+namespace Fe.Sem.Frames
 
 open Fe.IR Fe.Host
 
@@ -157,4 +157,4 @@ theorem statementWork_end_session (prog : Program) (host : Host ρ σ) (m : Mach
   · intro x hx
     exact (Array.mem_filter.mp hx).1
 
-end Fe.Sem
+end Fe.Sem.Frames

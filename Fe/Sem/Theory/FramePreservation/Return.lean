@@ -25,7 +25,7 @@ import Fe.Sem.Theory.FramePreservation.Terminators
 
 set_option linter.unusedSimpArgs false
 
-namespace Fe.Sem
+namespace Fe.Sem.Frames
 
 open Fe.IR Fe.Host
 
@@ -283,4 +283,4 @@ theorem execTerminator_return_item (prog : Program) (host : Host ρ σ) (m : Mac
     exact violation_of_frameOk hok (violation_extend prog hext _ hrest)
   · exact absurd h' (runI_malformed_ne _ _ _ _ _ _ _)
 
-end Fe.Sem
+end Fe.Sem.Frames

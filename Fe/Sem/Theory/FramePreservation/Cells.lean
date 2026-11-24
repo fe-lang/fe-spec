@@ -18,7 +18,7 @@ place (see the report of `preserve-frames`).
 
 set_option linter.unusedSimpArgs false
 
-namespace Fe.Sem
+namespace Fe.Sem.Frames
 
 open Fe.IR
 

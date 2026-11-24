@@ -19,7 +19,7 @@ projection copies for its session in a fresh cell.
 
 set_option linter.unusedSimpArgs false
 
-namespace Fe.Sem
+namespace Fe.Sem.Frames
 
 open Fe.IR Fe.Host
 
@@ -1084,4 +1084,4 @@ theorem enter_frameOk (prog : Program) (host : Host ρ σ) (func : FuncId) (args
       rw [hfinal.sessions] at he; simp at he
   · exact absurd h₂ (runI_malformed_ne _ _ _ _ _ _ _)
 
-end Fe.Sem
+end Fe.Sem.Frames

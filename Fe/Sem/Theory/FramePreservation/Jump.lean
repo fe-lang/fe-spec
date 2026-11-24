@@ -13,7 +13,7 @@ nor the host's state (`jump_stateFree`).
 
 set_option linter.unusedSimpArgs false
 
-namespace Fe.Sem
+namespace Fe.Sem.Frames
 
 open Fe.IR Fe.Host
 
@@ -91,7 +91,7 @@ end StateFree
 /-! ## `Frame.define` and `Frame.applyFlags` -/
 
 /-- The frame `Frame.define` gives. -/
-def Frame.defined (fr : Frame) (v : ValueId) (x : Value) (h : v < fr.env.size) : Frame :=
+def _root_.Fe.Sem.Frame.defined (fr : Frame) (v : ValueId) (x : Value) (h : v < fr.env.size) : Frame :=
   { fr with
     env := fr.env.set v (some x) h,
     roots := (fr.roots.zip fr.body.roots).map fun (r, info) =>
@@ -324,4 +324,4 @@ theorem jump_frameOk (prog : Program) (fuel : Nat) (fr : Frame) (target : Succes
     simp only [checkedCopies, workCopies, List.foldl_nil, Array.append_empty] at hc
     exact Array.mem_append_left _ hc
 
-end Fe.Sem
+end Fe.Sem.Frames
