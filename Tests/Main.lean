@@ -838,6 +838,26 @@ def review3Tests : TestM Unit := do
   let fail := arm "fail(uint256)" [77] {}
   check "a panic with a value" (reverts fail (word 77)) (describe fail)
 
+/-! ## The fourth code review's scenarios (`tests/fixtures/ir/review4.fe`)
+
+By hand: `reassign(5)` binds a reference into variant `A` of a local enum, reassigns the enum to
+`B(true)` and matches again: 5 + 100.  The reference outlives its access, into a variant the
+enum no longer is; the checked runner finds the machine well-typed after every step.
+`second(x)` calls a function with an unbound `_` parameter. -/
+
+def review4Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review4.json"
+  check "review4 passes the checker" (p.check matches .ok ()) (match p.check with
+    | .error e => e
+    | .ok _ => "")
+  let checked := fun (sig : String) (args : List Nat) =>
+    exec (runtime p Reference.host (runChecked p Reference.host 100000))
+      { calldata := calldata (sel sig) args } {}
+  let reassign := checked "reassign(uint256)" [5]
+  check "a dead variant reference stays well-typed" (stopsWith reassign (word 105)) (describe reassign)
+  let second := checked "second(uint256)" [9]
+  check "a call with an unbound parameter" (stopsWith second (word 9)) (describe second)
+
 /-! ## A destructured `init` parameter (`tests/fixtures/ir/init_pattern.fe`)
 
 `fe build` accepts `init(_ (a, b): (u256, u256))`; its one parameter is the tuple, decoded from
@@ -928,6 +948,7 @@ def main : IO UInt32 := do
     reviewTests
     review2Tests
     review3Tests
+    review4Tests
     initPatternTests
     cornerTests
     immutablesTests
