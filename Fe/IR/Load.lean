@@ -265,6 +265,18 @@ def addExtendsSimp (name : Name) (stmt : Lean.Expr) (proof lib : Name) (i : Nat)
   let some ext ← getSimpExtension? `fe_prog | throwError "fe_library: no simp set `fe_prog`"
   addSimpTheorem ext name (post := true) (inv := false) .global (prio := eval_prio default)
 
+/-- Add `name : ∀ prog, lib.Extends prog → prog.target = target`, `target` the library's target as
+    a literal, as a `simp` lemma of `fe_prog`. -/
+def addExtendsTarget (name : Name) (lib : Ident) (target : Lean.Expr) : TermElabM Unit := do
+  let stmt ← template (← `(fun (t : Target) => ∀ prog : Program, Library.Extends $lib prog →
+    prog.target = t))
+  let type := stmt.beta #[target]
+  let value ← forallTelescope type fun xs _ =>
+    mkLambdaFVars xs (mkApp3 (mkConst ``Library.Extends.target) (mkConst lib.getId) xs[0]! xs[1]!)
+  addDecl (Declaration.thmDecl { name, levelParams := [], type, value })
+  let some ext ← getSimpExtension? `fe_prog | throwError "fe_library: no simp set `fe_prog`"
+  addSimpTheorem ext name (post := true) (inv := false) .global (prio := eval_prio default)
+
 /-- `prov` as a term. -/
 def provenanceExpr (prov : Provenance) : MetaM Lean.Expr := do
   let bytes := fun (b : ByteArray) => mkApp (mkConst ``ByteArray.mk) (toExpr b.data)
@@ -308,8 +320,10 @@ open Load in
     addEntries base (file.typeKeys.zip lib.types) (file.funcKeys.zip lib.funcs) 0 0
     let tyNames := file.typeKeys.map (tyName base)
     let fnNames := file.funcKeys.map (fnName base)
-    addDefn base (mkConst ``Library) (mkApp2 (mkConst ``Library.mk)
+    addDefn base (mkConst ``Library) (mkApp3 (mkConst ``Library.mk) (toExpr lib.target)
       (arrayOf (mkConst ``TypeInfo) tyNames) (arrayOf (mkConst ``Func) fnNames))
+    -- The target of every program that extends the library.
+    addExtendsTarget (base ++ `target_eq) lId (toExpr lib.target)
     addDefn (base ++ `file) (mkConst ``String) (toExpr full.toString)
     addProvenance (base ++ `provenance) file.provenance s!"fe_library: {full}"
     addRflSimp (base ++ `types_size) (← `(($lId).types.size = $(quote lib.types.size)))
@@ -386,7 +400,11 @@ open Load in
           (mkApp2 (mkConst ``Eq.refl [1]) listTy whole))
     let (tyProp, tyProof) ← prefixOf ``TypeInfo tyNames nTy `types
     let (fnProp, fnProof) ← prefixOf ``Func fnNames nFn `funcs
-    let value := mkApp4 (mkConst ``And.intro) tyProp fnProp tyProof fnProof
+    let targetProp ← mkEq (mkApp (mkConst ``Program.target) (mkConst base))
+      (mkApp (mkConst ``Library.target) (mkConst libName))
+    let targetProof ← mkEqRefl (mkApp (mkConst ``Program.target) (mkConst base))
+    let rest := mkApp4 (mkConst ``And.intro) fnProp targetProp fnProof targetProof
+    let value := mkApp4 (mkConst ``And.intro) tyProp (mkAnd fnProp targetProp) tyProof rest
     addDecl (Declaration.thmDecl { name := n "extends", levelParams := [], type := extendsTy, value })
     -- With it, `simp` discharges the hypothesis of the library's lookups (`lib.types_get_i`), which
     -- are this program's lookups of the library's entries.

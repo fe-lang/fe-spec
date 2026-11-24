@@ -1,4 +1,5 @@
 import FeSpecProofs.Programs.Erc20
+import FeSpecProofs.ReturnValue
 import FeSpecProofs.EntryLemmas
 import Fe.Sem.Contract
 
@@ -67,27 +68,17 @@ theorem totalSupply_entry_spec (host : Host ρ σ) (s : InterpState) :
   fe_simp [armEntry, nonPayable, Shallow.totalSupplyEntry]
   apply bind_congr; intro cv
   by_cases hcv : cv = 0
-  · fe_simp [hcv, rootObject, emptyValue_evm, callFunc]
+  · fe_simp [hcv, rootObject, emptyValue_evm, callFunc_ne_returnValue]
     fe_run
     apply bind_congr; intro size
     fe_run
-    fe_simp [entryEffects, fieldRef, callFunc]
+    fe_simp [entryEffects, fieldRef, callFunc_ne_returnValue]
     fe_run [placementLane, loadState_int erc20 host _ .storage 2 lib.ty.«u256».id lib.ty.«u256» 256 false
       (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
     apply bind_congr; intro w
     fe_run [Nat.mod_mod]
-    apply bind_congr; intro p
-    fe_run [Nat.mod_mod]
-    apply bind_congr; intro u
-    fe_run [Nat.mod_mod, storeBytes_int erc20 host _ lib.ty.«u256».id lib.ty.«u256» 256 false ⟨32, none⟩
-      (by simp only [fe_prog]) rfl rfl]
-    have e1 : ∀ p : Nat, (p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 + 0) % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
-      intro p; omega
-    simp only [e1]
-    apply bind_congr; intro u2
-    fe_run [Nat.mod_mod]
-    apply bind_congr; intro d
-    fe_run [Nat.mod_mod, halt]
+    simp only [returnValue_u256_spec erc20 erc20.extends, bind_assoc, Fe.M.stop_bind,
+      Nat.reducePow, Nat.mod_mod]
   · fe_simp [hcv]
 
 end Fe.Proofs.ERC20

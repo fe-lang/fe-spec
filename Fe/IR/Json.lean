@@ -96,7 +96,9 @@ def Library.ofJson (text : String) : Except String LibraryFile := do
   let (funcKeys, funcs) ← index (← table file "funcs")
   let tys ← (← table file "types").mapM (resolve types funcs)
   let fns ← (← table file "funcs").mapM (resolve types funcs)
-  let library : Library := { types := ← tys.mapM fromJson?, funcs := ← fns.mapM fromJson? }
+  let library : Library := {
+    target := ← fromJson? (file.getObjValD "target"), types := ← tys.mapM fromJson?,
+    funcs := ← fns.mapM fromJson? }
   pure { library, typeKeys, funcKeys, provenance := file.getObjValD "provenance" }
 
 /-- A contract file linked against its library: the program, the key of each of its types and

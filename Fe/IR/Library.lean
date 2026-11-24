@@ -13,17 +13,19 @@ that extends the library, then holds for each contract linked against it.
 
 namespace Fe.IR
 
-/-- The type and function tables of a library, each entry referring to the library's entries
-    only, by their places in these tables. -/
+/-- The target of a library, and its type and function tables, each entry referring to the
+    library's entries only, by their places in these tables. -/
 structure Library where
+  target : Target
   types : Array TypeInfo
   funcs : Array Func
   deriving Repr, BEq, Inhabited
 
-/-- `prog`'s tables start with `lib`'s: `lib`'s types and functions are `prog`'s at the same
-    indices. -/
+/-- `prog` is for `lib`'s target, and its tables start with `lib`'s: `lib`'s types and functions
+    are `prog`'s at the same indices. -/
 def Library.Extends (lib : Library) (prog : Program) : Prop :=
-  lib.types.toList <+: prog.types.toList ∧ lib.funcs.toList <+: prog.funcs.toList
+  lib.types.toList <+: prog.types.toList ∧ lib.funcs.toList <+: prog.funcs.toList ∧
+    prog.target = lib.target
 
 namespace Library.Extends
 
@@ -37,7 +39,7 @@ theorem types_get (h : lib.Extends prog) {i : Nat} (hi : i < lib.types.size) :
 
 theorem funcs_get (h : lib.Extends prog) {i : Nat} (hi : i < lib.funcs.size) :
     prog.funcs[i]? = lib.funcs[i]? := by
-  obtain ⟨rest, hrest⟩ := h.2
+  obtain ⟨rest, hrest⟩ := h.2.1
   rw [← Array.getElem?_toList, ← Array.getElem?_toList, ← hrest,
     List.getElem?_append_left (by simpa using hi)]
 
@@ -65,7 +67,9 @@ theorem types_size (h : lib.Extends prog) : lib.types.size ≤ prog.types.size :
   simpa using h.1.length_le
 
 theorem funcs_size (h : lib.Extends prog) : lib.funcs.size ≤ prog.funcs.size := by
-  simpa using h.2.length_le
+  simpa using h.2.1.length_le
+
+theorem target (h : lib.Extends prog) : prog.target = lib.target := h.2.2
 
 end Library.Extends
 
