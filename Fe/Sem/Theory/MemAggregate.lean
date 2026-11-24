@@ -361,15 +361,15 @@ theorem mem_zip_map {α β γ : Type} (g : α → γ) :
     within `[addr + lo, addr + size)` and apart (`PartsFit`), are all `Stored` after them; the
     stores keep validity and every property each field's extent keeps. -/
 theorem fields_stored (prog : Program) (host : Host ρ σ) {valid : ρ → σ → Prop} (r : ρ)
-    (wf : MemWF prog) (cells : Array (Option Value)) (fuel : Nat)
+    (wf : MemWF prog) (tys : Array TypeId) (fuel : Nat)
     (ih : ∀ (addr : Nat) (ty : TypeId) (v : Value) (st st' : InterpState) (s s' : σ),
-      valid r s → hasType prog cells fuel ty v = true → addr + memSize prog ty < wordMod →
+      valid r s → hasType prog tys fuel ty v = true → addr + memSize prog ty < wordMod →
       runI (storeBytes prog host fuel addr ty v) st r s = some (.ok (.ok ((), st'), s')) →
       st' = st ∧ valid r s' ∧ KeepsOutside host r addr (addr + memSize prog ty) s s' ∧
         Stored prog host r s' fuel addr ty v)
     (addr base lo size : Nat) (hfit : addr + size < 2 ^ 256) (L : List (TypeId × Nat))
     (hparts : PartsFit prog base lo size L) (xs : List Value) (hlen : L.length = xs.length)
-    (htyped : ∀ p ∈ L.zip xs, hasType prog cells fuel p.1.1 p.2 = true)
+    (htyped : ∀ p ∈ L.zip xs, hasType prog tys fuel p.1.1 p.2 = true)
     (pos : Nat → Nat) (hpos : ∀ off, base + off ≤ size → pos off = addr + base + off)
     (f : (TypeId × Nat) × Value → InterpM ρ σ Unit)
     (hf : ∀ t off x, f ((t, off), x) = storeBytes prog host fuel (pos off) t x)
@@ -412,9 +412,9 @@ theorem fields_stored (prog : Program) (host : Host ρ σ) {valid : ρ → σ �
     leaves the interpreter's state, keeps validity, changes nothing outside the value's extent,
     and leaves the value `Stored` at its address. -/
 theorem storeBytes_stored (prog : Program) (host : Host ρ σ) {valid : ρ → σ → Prop}
-    (laws : MemoryLaws host valid) (r : ρ) (wf : MemWF prog) (cells : Array (Option Value)) :
+    (laws : MemoryLaws host valid) (r : ρ) (wf : MemWF prog) (tys : Array TypeId) :
     ∀ (fuel addr : Nat) (ty : TypeId) (v : Value) (st st' : InterpState) (s s' : σ),
-      valid r s → hasType prog cells fuel ty v = true → addr + memSize prog ty < wordMod →
+      valid r s → hasType prog tys fuel ty v = true → addr + memSize prog ty < wordMod →
       runI (storeBytes prog host fuel addr ty v) st r s = some (.ok (.ok ((), st'), s')) →
       st' = st ∧ valid r s' ∧ KeepsOutside host r addr (addr + memSize prog ty) s s' ∧
         Stored prog host r s' fuel addr ty v
@@ -527,7 +527,7 @@ theorem storeBytes_stored (prog : Program) (host : Host ρ σ) {valid : ρ → �
           obtain ⟨hi, hx⟩ := hmemb _ hp
           dsimp only at hrun hi hx ⊢
           have hb := hbound i hi
-          have := storeBytes_stored prog host laws r wf cells fuel _ elem x st₀ st₀' s₀ s₀' hv₀
+          have := storeBytes_stored prog host laws r wf tys fuel _ elem x st₀ st₀' s₀ s₀' hv₀
             (hall x hx) (by rw [mod_wordMod (by unfold wordMod; omega), memSize_eq he hem]
                             unfold wordMod; omega) hrun
           rw [mod_wordMod (by unfold wordMod; omega), memSize_eq he hem] at this
@@ -578,13 +578,13 @@ theorem storeBytes_stored (prog : Program) (host : Host ρ σ) {valid : ρ → �
       have hparts := hwf fields offs rfl ho
       simp only [Array.toList_zip] at h hparts
       have htyped : ∀ p ∈ (fields.toList.zip offs.toList).zip xs.toList,
-          hasType prog cells fuel p.1.1 p.2 = true := by
+          hasType prog tys fuel p.1.1 p.2 = true := by
         intro p hp
         obtain ⟨⟨t, o⟩, x⟩ := p
         have hm := (mem_zip_zip hp).1
         exact hall _ (Array.mem_def.mpr (by rw [Array.toList_zip]; exact hm))
-      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf cells fuel
-        (storeBytes_stored prog host laws r wf cells fuel) addr 0 0 layout.size hfit
+      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf tys fuel
+        (storeBytes_stored prog host laws r wf tys fuel) addr 0 0 layout.size hfit
         (fields.toList.zip offs.toList) hparts xs.toList
         (by simp only [List.length_zip, Array.length_toList, Array.size_zip, Array.size_map,
           List.length_map] at hs2 hs1 ⊢; omega) htyped
@@ -621,13 +621,13 @@ theorem storeBytes_stored (prog : Program) (host : Host ρ σ) {valid : ρ → �
       have hparts := hwf fields offs rfl ho
       simp only [Array.toList_zip] at h hparts
       have htyped : ∀ p ∈ (fields.toList.zip offs.toList).zip xs.toList,
-          hasType prog cells fuel p.1.1 p.2 = true := by
+          hasType prog tys fuel p.1.1 p.2 = true := by
         intro p hp
         obtain ⟨⟨t, o⟩, x⟩ := p
         have hm := (mem_zip_zip hp).1
         exact hall _ (Array.mem_def.mpr (by rw [Array.toList_zip]; exact hm))
-      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf cells fuel
-        (storeBytes_stored prog host laws r wf cells fuel) addr 0 0 layout.size hfit
+      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf tys fuel
+        (storeBytes_stored prog host laws r wf tys fuel) addr 0 0 layout.size hfit
         (fields.toList.zip offs.toList) hparts xs.toList
         (by simp only [List.length_zip, Array.length_toList, Array.size_zip, Array.size_map,
           List.length_map] at hs2 hs1 ⊢; omega) htyped
@@ -664,15 +664,15 @@ theorem storeBytes_stored (prog : Program) (host : Host ρ σ) {valid : ρ → �
       have hparts := hwf (fields.map (·.ty)) offs rfl ho
       simp only [Array.toList_zip] at h hparts
       have htyped : ∀ p ∈ ((fields.map (·.ty)).toList.zip offs.toList).zip xs.toList,
-          hasType prog cells fuel p.1.1 p.2 = true := by
+          hasType prog tys fuel p.1.1 p.2 = true := by
         intro p hp
         obtain ⟨⟨t, o⟩, x⟩ := p
         have hm := (mem_zip_zip hp).1
         rw [Array.toList_map] at hm
         obtain ⟨fi, rfl, hm'⟩ := mem_zip_map (fun (f : FieldInfo) => f.ty) hm
         exact hall (fi, x) (Array.mem_def.mpr (by rw [Array.toList_zip]; exact hm'))
-      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf cells fuel
-        (storeBytes_stored prog host laws r wf cells fuel) addr 0 0 layout.size hfit
+      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf tys fuel
+        (storeBytes_stored prog host laws r wf tys fuel) addr 0 0 layout.size hfit
         ((fields.map (·.ty)).toList.zip offs.toList) hparts xs.toList
         (by simp only [List.length_zip, Array.length_toList, Array.size_zip, Array.size_map,
           List.length_map] at hs2 hs1 ⊢; omega) htyped
@@ -726,13 +726,13 @@ theorem storeBytes_stored (prog : Program) (host : Host ρ σ) {valid : ρ → �
       obtain ⟨hs2, h₂⟩ := runI_zipExact _ _ _ _ _ _ _ _ _ _ h₂
       simp only [Array.toList_zip] at h₂ hparts'
       have htyped : ∀ p ∈ (variants[tag].fields.toList.zip offs.toList).zip xs.toList,
-          hasType prog cells fuel p.1.1 p.2 = true := by
+          hasType prog tys fuel p.1.1 p.2 = true := by
         intro p hp
         obtain ⟨⟨t, o⟩, x⟩ := p
         have hm := (mem_zip_zip hp).1
         exact hall _ (Array.mem_def.mpr (by rw [Array.toList_zip]; exact hm))
-      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf cells fuel
-        (storeBytes_stored prog host laws r wf cells fuel) addr payload tagBytes layout.size hfit
+      obtain ⟨rfl, hval', hQ, hF⟩ := fields_stored prog host r wf tys fuel
+        (storeBytes_stored prog host laws r wf tys fuel) addr payload tagBytes layout.size hfit
         (variants[tag].fields.toList.zip offs.toList) hparts' xs.toList
         (by simp only [List.length_zip, Array.length_toList, Array.size_zip] at hs2 hs1 ⊢; omega)
         htyped (fun o => (addr + (payload + o)) % wordMod) (fun off hoff => by
@@ -770,9 +770,9 @@ variable {ρ σ : Type}
     a memory reference reaches with its extent below `2 ^ 256`, is read back there, on a host
     satisfying `MemoryLaws`, for a type table with `MemWF`. -/
 theorem storeRef_loadRef_memory (prog : Program) (host : Host ρ σ) {valid : ρ → σ → Prop}
-    (laws : MemoryLaws host valid) (wf : MemWF prog) (cells : Array (Option Value)) (addr : Nat)
+    (laws : MemoryLaws host valid) (wf : MemWF prog) (tys : Array TypeId) (addr : Nat)
     (lane : Option Lane) (ty : TypeId) (v : Value)
-    (hT : hasType prog cells (prog.types.size + 1) ty v = true)
+    (hT : hasType prog tys (prog.types.size + 1) ty v = true)
     (hfit : addr + memSize prog ty < wordMod) (st st' : InterpState) (r : ρ) (s s' : σ)
     (hval : valid r s)
     (h : runI (storeRef prog host (.host .memory addr lane) ty v) st r s =
@@ -780,7 +780,7 @@ theorem storeRef_loadRef_memory (prog : Program) (host : Host ρ σ) {valid : ρ
     valid r s' ∧ runI (loadRef prog host (.host .memory addr lane) ty) st' r s' =
       some (.ok (.ok (v, st'), s')) := by
   rw [storeRef_memory] at h
-  obtain ⟨rfl, hval', -, hst⟩ := storeBytes_stored prog host laws r wf cells _ addr ty v st st' s s'
+  obtain ⟨rfl, hval', -, hst⟩ := storeBytes_stored prog host laws r wf tys _ addr ty v st st' s s'
     hval hT hfit h
   exact ⟨hval', load_of_stored prog host r s' _ _ addr ty v hst⟩
 
@@ -788,16 +788,16 @@ theorem storeRef_loadRef_memory (prog : Program) (host : Host ρ σ) {valid : ρ
     type where a memory reference reaches leaves the interpreter's state, and every read of a
     range outside the value's extent `[addr, addr + memSize prog ty)` gives what it gave before. -/
 theorem storeRef_memory_frame (prog : Program) (host : Host ρ σ) {valid : ρ → σ → Prop}
-    (laws : MemoryLaws host valid) (wf : MemWF prog) (cells : Array (Option Value)) (addr : Nat)
+    (laws : MemoryLaws host valid) (wf : MemWF prog) (tys : Array TypeId) (addr : Nat)
     (lane : Option Lane) (ty : TypeId) (v : Value)
-    (hT : hasType prog cells (prog.types.size + 1) ty v = true)
+    (hT : hasType prog tys (prog.types.size + 1) ty v = true)
     (hfit : addr + memSize prog ty < wordMod) (st st' : InterpState) (r : ρ) (s s' : σ)
     (hval : valid r s)
     (h : runI (storeRef prog host (.host .memory addr lane) ty v) st r s =
       some (.ok (.ok ((), st'), s'))) :
     st' = st ∧ KeepsOutside host r addr (addr + memSize prog ty) s s' := by
   rw [storeRef_memory] at h
-  obtain ⟨rfl, -, hk, -⟩ := storeBytes_stored prog host laws r wf cells _ addr ty v st st' s s'
+  obtain ⟨rfl, -, hk, -⟩ := storeBytes_stored prog host laws r wf tys _ addr ty v st st' s s'
     hval hT hfit h
   exact ⟨rfl, hk⟩
 

@@ -28,7 +28,7 @@ theorem evalExpr_isEnumVariant (prog : Program) (host : Host ρ σ) (fr : Frame)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
     (hrun : runI (evalExpr prog host fr (.isEnumVariant src variant)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, bind, Except.bind, pure, Except.pure] at hty
   have hb : isBool prog info.ty = true := by
     split at hty
@@ -42,7 +42,7 @@ theorem evalExpr_isEnumVariant (prog : Program) (host : Host ρ σ) (fr : Frame)
   obtain ⟨tag, st₁, s₁, _, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
   cases hv
-  obtain ⟨k, hk⟩ := typeFuel_succ prog st'.cells
+  obtain ⟨k, hk⟩ := typeFuel_succ prog
   rw [hk]
   exact hasType_bool _ _ _ _ hb _
 
@@ -53,10 +53,10 @@ theorem evalExpr_unary (prog : Program) (host : Host ρ σ) (widths : IntWidths 
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.unary op src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTyped prog st.cells fr)
+    (henv : EnvTyped prog st.tys fr)
     (hrun : runI (evalExpr prog host fr (.unary op src)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -135,10 +135,10 @@ theorem evalExpr_binary (prog : Program) (host : Host ρ σ) (widths : IntWidths
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.binary op lhs rhs) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTyped prog st.cells fr)
+    (henv : EnvTyped prog st.tys fr)
     (hrun : runI (evalExpr prog host fr (.binary op lhs rhs)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   cases hl : fr.body.values[lhs.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hl, throw, throwThe,
@@ -201,7 +201,7 @@ theorem evalExpr_codeRegion (prog : Program) (host : Host ρ σ) (fr : Frame) (e
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
     (hrun : runI (evalExpr prog host fr e) st r s = some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   have hk : kind? prog info.ty = some (.int 256 false) := by
     rcases he with rfl | rfl <;>
     · simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
@@ -237,10 +237,10 @@ theorem evalExpr_pointerCast (prog : Program) (host : Host ρ σ) (widths : IntW
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.pointerCast src to) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTyped prog st.cells fr)
+    (henv : EnvTyped prog st.tys fr)
     (hrun : runI (evalExpr prog host fr (.pointerCast src to)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -272,9 +272,9 @@ theorem evalExpr_pointerCast (prog : Program) (host : Host ρ σ) (widths : IntW
     exact hasType_ptr _ _ _ _ hti _ _ (by rfl) _ (hasType_ptr_lt hat)
 
 /-- Every value the frame defines is of its type at typing fuel `f`. -/
-def EnvTypedAt (prog : Program) (cells : Array (Option Value)) (f : Nat) (fr : Frame) : Prop :=
+def EnvTypedAt (prog : Program) (ctys : Array TypeId) (f : Nat) (fr : Frame) : Prop :=
   ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → fr.body.values[i]? = some info →
-    hasType prog cells f info.ty x = true
+    hasType prog ctys f info.ty x = true
 
 /-- `ArrayRepeat` gives an array of its length, each element the operand, of the element type:
     typed one fuel level above the frame's values.  (At the invariant's fixed fuel `typeFuel` this
@@ -284,10 +284,10 @@ theorem evalExpr_arrayRepeat (prog : Program) (host : Host ρ σ) (fr : Frame) (
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.arrayRepeat aty src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.arrayRepeat aty src)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (f + 1) info.ty v = true := by
+    hasType prog st'.tys (f + 1) info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
@@ -336,11 +336,11 @@ theorem evalExpr_arrayRepeat (prog : Program) (host : Host ρ σ) (fr : Frame) (
 theorem aggregate_fields (prog : Program) (fr : Frame) (name : String) (func : Func) (f : Nat)
     (fields : Array Operand) (tys : Array TypeId)
     (htys : fields.mapM (BodyCtx.mk prog name func fr.body).operandTy = .ok tys)
-    (cells : Array (Option Value)) (henv : EnvTypedAt prog cells f fr)
+    (ctys : Array TypeId) (henv : EnvTypedAt prog ctys f fr)
     (st st' : InterpState) (r : ρ) (s s' : σ) (xs : Array Value)
     (hrun : runI (fields.mapM (fun o => fr.value o.value)) st r s = some (.ok (.ok (xs, st'), s'))) :
     st' = st ∧ s' = s ∧ tys.size = fields.size ∧ xs.size = fields.size ∧
-      ∀ i (h₁ : i < tys.size) (h₂ : i < xs.size), hasType prog cells f tys[i] xs[i] = true := by
+      ∀ i (h₁ : i < tys.size) (h₂ : i < xs.size), hasType prog ctys f tys[i] xs[i] = true := by
   rw [Array.mapM_eq_mapM_toList, map_eq_pure_bind] at htys hrun
   obtain ⟨tysL, htysL, hp⟩ := except_bind_ok htys
   simp only [pure, Except.pure, Except.ok.injEq] at hp
@@ -365,10 +365,10 @@ theorem evalExpr_aggregateMake (prog : Program) (host : Host ρ σ) (fr : Frame)
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.aggregateMake aty fields) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.aggregateMake aty fields)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (f + 1) info.ty v = true := by
+    hasType prog st'.tys (f + 1) info.ty v = true := by
   simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
   obtain ⟨tys, htys, hok⟩ := except_bind_ok hty
   have hok := checkThat_ok hok
@@ -379,7 +379,7 @@ theorem evalExpr_aggregateMake (prog : Program) (host : Host ρ σ) (fr : Frame)
   obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
   cases hv
   obtain ⟨rfl, rfl, htsz, hxsz, htyped⟩ :=
-    aggregate_fields prog fr name func f fields tys htys st.cells henv _ _ _ _ _ xs hxs
+    aggregate_fields prog fr name func f fields tys htys st.tys henv _ _ _ _ _ xs hxs
   cases hk : kind? prog info.ty with
   | none =>
     simp [hk, productFields] at hshape
@@ -422,10 +422,10 @@ theorem evalExpr_enumMake (prog : Program) (host : Host ρ σ) (fr : Frame) (ety
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.enumMake ety variant fields) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.enumMake ety variant fields)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (f + 1) info.ty v = true := by
+    hasType prog st'.tys (f + 1) info.ty v = true := by
   simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
   obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
   obtain ⟨ei, hei, rfl⟩ : ∃ ei, prog.types[ety]? = some ei ∧ ei.kind = k := by
@@ -454,7 +454,7 @@ theorem evalExpr_enumMake (prog : Program) (host : Host ρ σ) (fr : Frame) (ety
   obtain ⟨hv', rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
   cases hv'
   obtain ⟨rfl, rfl, htsz, hxsz, htyped⟩ :=
-    aggregate_fields prog fr name func f fields tys htys st.cells henv _ _ _ _ _ xs hxs
+    aggregate_fields prog fr name func f fields tys htys st.tys henv _ _ _ _ _ xs hxs
   subst hfields
   simp only [hasType, hei, hv, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
   refine ⟨by omega, fun i hi => ?_⟩
@@ -471,9 +471,9 @@ theorem runI_panic_ne {α : Type} (c : Nat) (st st' : InterpState) (r : ρ) (s s
     StateT.pure, ExceptT.pure, monadLift, MonadLift.monadLift, liftM]
 
 /-- The tag of a value of an enum type is one of its variants. -/
-theorem tag_lt {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+theorem tag_lt {prog : Program} {ctys : Array TypeId} {fuel : Nat} {ty : TypeId}
     {info : TypeInfo} {variants : Array VariantInfo} (hty : prog.types[ty]? = some info)
-    (hk : info.kind = .enum variants) {v : Value} (h : hasType prog cells fuel ty v = true)
+    (hk : info.kind = .enum variants) {v : Value} (h : hasType prog ctys fuel ty v = true)
     {st st' : InterpState} {r : ρ} {s s' : σ} {tag : Nat}
     (hrun : runI (v.tag : InterpM ρ σ Nat) st r s = some (.ok (.ok (tag, st'), s'))) :
     tag < variants.size := by
@@ -491,25 +491,89 @@ theorem tag_lt {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty 
     · rename_i heq; intro _; exact (Array.getElem?_eq_some_iff.mp heq).1
     · simp
 
-/-- What a successful `get` reads, `reach` reaches. -/
-theorem reach_of_get : ∀ (path : List CellStep) (v x : Value), v.get path = .ok x →
-    v.reach path = some (some x)
-  | [], v, x, h => by
-    simp only [Value.get, pure, Except.pure, Except.ok.injEq] at h; subst h; rfl
-  | step :: rest, v, x, h => by
-    cases v <;> cases step <;> simp only [Value.get, Value.reach, throw, throwThe,
-      MonadExceptOf.throw, reduceCtorEq] at h ⊢
+theorem zip_all_get {α β : Type} {as : Array α} {bs : Array β} {q : α × β → Bool} {i : Nat}
+    {a : α} {b : β} (h : (as.zip bs).all q = true) (ha : as[i]? = some a) (hb : bs[i]? = some b) :
+    q (a, b) = true := by
+  obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp ha
+  obtain ⟨hj, rfl⟩ := Array.getElem?_eq_some_iff.mp hb
+  rw [Array.all_eq_true] at h
+  have := h i (by simp only [Array.size_zip]; omega)
+  simpa [Array.getElem_zip] using this
+
+/-- Every cell holding a value holds one of its type (at some fuel): `cellViolation`'s check. -/
+def CellsTyped (prog : Program) (st : InterpState) : Prop :=
+  ∀ (id : Nat) w ty, st.cells[id]? = some (some w) → st.tys[id]? = some ty →
+    ∃ f, hasType prog st.tys f ty w = true
+
+/-- A part a path reaches of a value of a type is of the type the path reaches. -/
+theorem get_typed (prog : Program) (ctys : Array TypeId) :
+    ∀ (path : List CellStep) (ty t : TypeId) (w x : Value) (f : Nat),
+      hasType prog ctys f ty w = true → w.get path = .ok x → cellPathTy prog ty path = some t →
+      ∃ f', hasType prog ctys f' t x = true
+  | [], ty, t, w, x, f, hw, hg, hp => by
+    simp only [Value.get, pure, Except.pure, Except.ok.injEq] at hg
+    simp only [cellPathTy, Option.some.injEq] at hp
+    subst hg; subst hp; exact ⟨f, hw⟩
+  | step :: rest, ty, t, w, x, f, hw, hg, hp => by
+    cases f with
+    | zero => simp [hasType] at hw
+    | succ f =>
+    cases hty : prog.types[ty]? with
+    | none => simp [hasType, hty] at hw
+    | some info =>
+    obtain ⟨iname, kind, _⟩ := info
+    simp only [cellPathTy, hty, bind, Option.bind] at hp
+    cases kind <;> cases step <;> cases w <;>
+      simp only [hasType, hty, Bool.false_eq_true, Value.get, throw, throwThe, MonadExceptOf.throw,
+        reduceCtorEq] at hw hg hp
     all_goals first
-      | (split at h
-         · rename_i f hf; simp only [hf]; exact reach_of_get rest f x h
-         · simp at h)
-      | (split at h
-         · rename_i heq
-           simp only [heq, ↓reduceIte]
-           split at h
-           · rename_i f hf; simp only [hf]; exact reach_of_get rest f x h
-           · simp at h
-         · simp at h)
+      | (simp at hg; done)
+      | (simp at hp; done)
+      | skip
+    case array.index.agg elem len i xs =>
+      revert hg; split
+      · rename_i p hpart; intro hg
+        simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hw
+        exact get_typed prog ctys rest elem t p x f (hw.2 p (Array.mem_of_getElem? hpart)) hg hp
+      · simp
+    case tuple.field.agg fs i xs | closure.field.agg fs i xs =>
+      revert hg; split
+      · rename_i p hpart; intro hg
+        cases hfs : fs[i]? with
+        | none => simp [hfs] at hp
+        | some nt =>
+          simp only [hfs] at hp
+          simp only [Bool.and_eq_true, beq_iff_eq] at hw
+          exact get_typed prog ctys rest nt t p x f (zip_all_get hw.2 hfs hpart) hg hp
+      · simp
+    case struct.field.agg fs i xs =>
+      revert hg; split
+      · rename_i p hpart; intro hg
+        cases hfs : fs[i]? with
+        | none => simp [hfs] at hp
+        | some fi =>
+          simp only [hfs, Functor.map, Option.map] at hp
+          simp only [Bool.and_eq_true, beq_iff_eq] at hw
+          exact get_typed prog ctys rest fi.ty t p x f (zip_all_get hw.2 hfs hpart) hg hp
+      · simp
+    case enum.variant.variant variants vr fi idx xs =>
+      revert hg; split
+      · rename_i hidx
+        simp only [beq_iff_eq] at hidx
+        subst hidx
+        split
+        · rename_i p hpart; intro hg
+          cases hv : variants[idx]? with
+          | none => simp [hv] at hp
+          | some variant =>
+            cases hfi : variant.fields[fi]? with
+            | none => simp [hv, hfi] at hp
+            | some nt =>
+              simp only [hv, hfi] at hp
+              simp only [hv, Bool.and_eq_true, beq_iff_eq] at hw
+              exact get_typed prog ctys rest nt t p x f (zip_all_get hw.2 hfi hpart) hg hp
+        · simp
+      · simp
 
 /-- A successful `readCell` reads a part of a cell that holds a value. -/
 theorem readCell_inv (id : Nat) (path : List CellStep) (st st' : InterpState) (r : ρ) (s s' : σ)
@@ -528,9 +592,9 @@ theorem readCell_inv (id : Nat) (path : List CellStep) (st st' : InterpState) (r
     a cell, it is the tag of the value there. -/
 theorem loadEnumTag_lt (prog : Program) (host : Host ρ σ) (r : Ref) (target : TypeId)
     (ti : TypeInfo) (variants : Array VariantInfo) (hti : prog.types[target]? = some ti)
-    (htk : ti.kind = .enum variants) (cells : Array (Option Value)) (fuel : Nat)
-    (hr : refHasType prog cells (fuel + 1) target r = true)
-    (st st' : InterpState) (rr : ρ) (s s' : σ) (hcells : st.cells = cells) (tag : Nat)
+    (htk : ti.kind = .enum variants)
+    (st st' : InterpState) (rr : ρ) (s s' : σ) (hr : refHasType prog st.tys target r = true)
+    (hcells : CellsTyped prog st) (tag : Nat)
     (h : runI (loadEnumTag prog host r target) st rr s = some (.ok (.ok (tag, st'), s'))) :
     tag < variants.size := by
   unfold loadEnumTag at h
@@ -541,8 +605,15 @@ theorem loadEnumTag_lt (prog : Program) (host : Host ρ σ) (r : Ref) (target : 
     -- `return` leaves the block with the cell value's tag.
     obtain ⟨x, st₁, s₁, hx, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
     obtain ⟨w, hw, hg⟩ := readCell_inv _ _ _ _ _ _ _ _ hx
-    simp only [refHasType, ← hcells, hw, reach_of_get _ _ _ hg] at hr
-    exact tag_lt hti htk hr hrest
+    simp only [refHasType] at hr
+    revert hr; split
+    · rename_i cty hcty
+      intro hr
+      simp only [beq_iff_eq] at hr
+      obtain ⟨f, hwt⟩ := hcells _ _ _ hw hcty
+      obtain ⟨f', hxt⟩ := get_typed prog _ path cty target w x f hwt hg hr
+      exact tag_lt hti htk hxt hrest
+    · simp
   | host space addr lane =>
     have checked : ∀ {α : Type} (x : InterpM ρ σ α) (g : α → Nat) (st₀ : InterpState) (s₀ : σ),
         runI (do let a ← x; if g a < variants.size then pure (g a) else liftHost (Fe.M.panic 0x21))
@@ -593,10 +664,11 @@ theorem evalExpr_getEnumTag (prog : Program) (host : Host ρ σ) (counts : EnumC
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.getEnumTag src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTyped prog st.cells fr)
+    (henv : EnvTyped prog st.tys fr)
+    (hcells : CellsTyped prog st)
     (hrun : runI (evalExpr prog host fr (.getEnumTag src)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -630,7 +702,7 @@ theorem evalExpr_getEnumTag (prog : Program) (host : Host ρ σ) (counts : EnumC
     rw [valueTy_eq fr hsrc, pure_bind] at h₂
     obtain ⟨ti, st₃, s₃, hti, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
     obtain ⟨hti', rfl, rfl⟩ := typeInfo_run hti
-    obtain ⟨n, hn⟩ : ∃ n, typeFuel prog _ = n + 1 := typeFuel_succ prog _
+    obtain ⟨n, hn⟩ : ∃ n, typeFuel prog = n + 1 := typeFuel_succ prog
     rw [hn] at hat
     obtain ⟨tname, tkind, _⟩ := ti
     cases tkind
@@ -640,10 +712,7 @@ theorem evalExpr_getEnumTag (prog : Program) (host : Host ρ σ) (counts : EnumC
       cases a with
       | ref rf =>
         simp only [hasType, hti'] at hat
-        cases n with
-        | zero => simp [refHasType] at hat
-        | succ n =>
-          exact loadEnumTag_lt prog host rf target _ variants hei rfl _ n hat _ _ _ _ _ rfl _ h₃
+        exact loadEnumTag_lt prog host rf target _ variants hei rfl _ _ _ _ _ hat hcells _ h₃
       | _ => simp [hasType, hti'] at hat
     all_goals
       have hcap : capTarget prog srcInfo.ty = srcInfo.ty := by simp [capTarget, hti']
@@ -665,10 +734,10 @@ theorem zip_all_transfer {α β γ : Type} (xs : Array α) (ys : Array β) (zs :
   exact hpq i (by omega) (by omega) (by omega) this
 
 /-- A value of a type is a value of every type of its shape (`sameShape`), at the same fuel. -/
-theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : BodyCtx)
+theorem hasType_sameShape (prog : Program) (ctys : Array TypeId) (c : BodyCtx)
     (hc : c.prog = prog) :
-    ∀ g f a b v, c.sameShape g a b = true → hasType prog cells f a v = true →
-      hasType prog cells f b v = true
+    ∀ g f a b v, c.sameShape g a b = true → hasType prog ctys f a v = true →
+      hasType prog ctys f b v = true
   | 0, _, _, _, _, h, _ => by simp [BodyCtx.sameShape] at h
   | g + 1, f, a, b, v, h, hv => by
     unfold BodyCtx.sameShape at h
@@ -694,29 +763,14 @@ theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : B
     case string.string | ptr.ptr => subst h; cases v <;> simp_all [hasType]
     case int.int => obtain ⟨rfl, rfl⟩ := h; cases v <;> simp_all [hasType]
     case capability.capability k x l y =>
-      obtain ⟨rfl, hs⟩ := h
+      obtain ⟨rfl, rfl⟩ := h
       cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
-      rename_i rf
-      cases f with
-      | zero => simp [refHasType] at hv
-      | succ f =>
-      cases rf with
-      | cell id path =>
-        simp only [refHasType] at hv ⊢
-        revert hv; split
-        · split
-          · exact hasType_sameShape c.prog cells c rfl g f x y _ hs
-          · exact fun h => h
-          · exact fun h => h
-        · exact fun h => h
-        · exact fun h => h
-      | host => simpa [refHasType] using hv
-      | entryLane => simpa [refHasType] using hv
+      exact hv
     case array.array e n f' m =>
       obtain ⟨rfl, hs⟩ := h
       cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
       simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv ⊢
-      exact ⟨hv.1, fun x hx => hasType_sameShape c.prog cells c rfl g f e f' x hs (hv.2 x hx)⟩
+      exact ⟨hv.1, fun x hx => hasType_sameShape c.prog ctys c rfl g f e f' x hs (hv.2 x hx)⟩
     case tuple.tuple xs ys | closure.closure xs ys =>
       obtain ⟨hsz, hall⟩ := h
       cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
@@ -725,7 +779,7 @@ theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : B
       rw [Array.all_eq_true] at hall
       have := hall i (by simp only [Array.size_zip]; omega)
       simp only [Array.getElem_zip] at this
-      exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+      exact hasType_sameShape c.prog ctys c rfl g f _ _ _ this hp
     case struct.struct xs ys =>
       obtain ⟨hsz, hall⟩ := h
       simp only [Array.size_map] at hsz
@@ -735,7 +789,7 @@ theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : B
       rw [Array.all_eq_true] at hall
       have := hall i (by simp only [Array.size_zip, Array.size_map]; omega)
       simp only [Array.getElem_zip, Array.getElem_map] at this
-      exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+      exact hasType_sameShape c.prog ctys c rfl g f _ _ _ this hp
     case enum.enum xs ys =>
       obtain ⟨hsz, hall⟩ := h
       cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
@@ -756,7 +810,7 @@ theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : B
         rw [Array.all_eq_true] at hfall
         have := hfall j (by simp only [Array.size_zip]; omega)
         simp only [Array.getElem_zip] at this
-        exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+        exact hasType_sameShape c.prog ctys c rfl g f _ _ _ this hp
 
 /-- `StructuralRepack` forwards its source, which is of the result's type: the typing rule makes
     the two types of one shape. -/
@@ -765,10 +819,10 @@ theorem evalExpr_structuralRepack (prog : Program) (host : Host ρ σ) (fr : Fra
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.structuralRepack src mapping) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTyped prog st.cells fr)
+    (henv : EnvTyped prog st.tys fr)
     (hrun : runI (evalExpr prog host fr (.structuralRepack src mapping)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+    hasType prog st'.tys (typeFuel prog) info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -786,12 +840,12 @@ theorem evalExpr_structuralRepack (prog : Program) (host : Host ρ σ) (fr : Fra
 /-- One step of a projection: the part a step reaches of a value typed at `f + 1` is typed at
     `f`, at the type `stepTy` gives the step. -/
 theorem projectValue_step (prog : Program) (fr : Frame) (name : String) (func : Func)
-    (cells : Array (Option Value)) (f : Nat) (ty ty' : TypeId) (step : Step) (v x : Value)
+    (ctys : Array TypeId) (f : Nat) (ty ty' : TypeId) (step : Step) (v x : Value)
     (hstep : (BodyCtx.mk prog name func fr.body).stepTy ty step = .ok ty')
-    (hv : hasType prog cells (f + 1) ty v = true)
+    (hv : hasType prog ctys (f + 1) ty v = true)
     (st st' : InterpState) (r : ρ) (s s' : σ)
     (h : runI (projectValue fr v step : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s'))) :
-    hasType prog cells f ty' x = true ∧ st' = st ∧ s' = s := by
+    hasType prog ctys f ty' x = true ∧ st' = st ∧ s' = s := by
   cases hty : prog.types[ty]? with
   | none => simp [hasType, hty] at hv
   | some info =>
@@ -927,12 +981,12 @@ theorem projectValue_step (prog : Program) (fr : Frame) (name : String) (func : 
 /-- A projection along a path: the part a path reaches of a value typed at `f + path.length` is
     typed at `f`, at the type `pathTy` gives the path. -/
 theorem projectValue_path (prog : Program) (fr : Frame) (name : String) (func : Func)
-    (cells : Array (Option Value)) (r : ρ) :
+    (ctys : Array TypeId) (r : ρ) :
     ∀ (l : List Step) (f : Nat) (ty ty' : TypeId) (v x : Value) (st st' : InterpState) (s s' : σ),
       l.foldlM (BodyCtx.mk prog name func fr.body).stepTy ty = .ok ty' →
-      hasType prog cells (f + l.length) ty v = true →
+      hasType prog ctys (f + l.length) ty v = true →
       runI (l.foldlM (projectValue fr) v : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s')) →
-      hasType prog cells f ty' x = true ∧ st' = st ∧ s' = s
+      hasType prog ctys f ty' x = true ∧ st' = st ∧ s' = s
   | [], f, ty, ty', v, x, st, st', s, s', hp, hv, h => by
     simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hp
     subst hp
@@ -943,8 +997,8 @@ theorem projectValue_path (prog : Program) (fr : Frame) (name : String) (func : 
     obtain ⟨ty₁, h₁, h₂⟩ := except_bind_ok hp
     obtain ⟨y, st₁, s₁, hy, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
     rw [List.length_cons, show f + (l.length + 1) = (f + l.length) + 1 by omega] at hv
-    obtain ⟨hyt, rfl, rfl⟩ := projectValue_step prog fr name func cells _ ty ty₁ step v y h₁ hv _ _ _ _ _ hy
-    exact projectValue_path prog fr name func cells r l f ty₁ ty' y x _ _ _ _ h₂ hyt hrest
+    obtain ⟨hyt, rfl, rfl⟩ := projectValue_step prog fr name func ctys _ ty ty₁ step v y h₁ hv _ _ _ _ _ hy
+    exact projectValue_path prog fr name func ctys r l f ty₁ ty' y x _ _ _ _ h₂ hyt hrest
 
 /-- `ProjectValue` gives a value of its result's type, typed `path.size` fuel levels below the
     frame's values. -/
@@ -953,10 +1007,10 @@ theorem evalExpr_projectValue (prog : Program) (host : Host ρ σ) (fr : Frame) 
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.projectValue src path) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (henv : EnvTypedAt prog st.cells (f + path.size) fr)
+    (f : Nat) (henv : EnvTypedAt prog st.tys (f + path.size) fr)
     (hrun : runI (evalExpr prog host fr (.projectValue src path)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -991,33 +1045,33 @@ theorem evalExpr_not_value (prog : Program) (host : Host ρ σ) (fr : Frame) (e 
     simp only [evalExpr, malformed] <;> exact runI_throw_ne _ _ _ _ _ _ _
 
 
-theorem hasType_bool_at (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (f : Nat)
-    (hf : 0 < f) (hb : isBool prog ty = true) (b : Bool) : hasType prog cells f ty (.bool b) = true := by
+theorem hasType_bool_at (prog : Program) (ctys : Array TypeId) (ty : TypeId) (f : Nat)
+    (hf : 0 < f) (hb : isBool prog ty = true) (b : Bool) : hasType prog ctys f ty (.bool b) = true := by
   obtain ⟨k, rfl⟩ : ∃ k, f = k + 1 := ⟨f - 1, by omega⟩
   exact hasType_bool _ _ _ _ hb _
 
-theorem hasType_int_at (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (f : Nat)
+theorem hasType_int_at (prog : Program) (ctys : Array TypeId) (ty : TypeId) (f : Nat)
     (hf : 0 < f) (info : TypeInfo) (bits : Nat) (signed : Bool) (hty : prog.types[ty]? = some info)
     (hk : info.kind = .int bits signed) (n : Int) (hn : (⟨bits, signed⟩ : IntTy).fits n = true) :
-    hasType prog cells f ty (.int n) = true := by
+    hasType prog ctys f ty (.int n) = true := by
   obtain ⟨k, rfl⟩ : ∃ k, f = k + 1 := ⟨f - 1, by omega⟩
   rw [hasType_int _ _ _ _ _ _ _ hty hk]; exact hn
 
-theorem hasType_ptr_at (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (f : Nat)
+theorem hasType_ptr_at (prog : Program) (ctys : Array TypeId) (ty : TypeId) (f : Nat)
     (hf : 0 < f) (info : TypeInfo) (hty : prog.types[ty]? = some info) (pointee : TypeId)
     (space : AddressSpace) (hk : info.kind = .ptr pointee space) (p : Nat) (hp : p < 2 ^ 256) :
-    hasType prog cells f ty (.ptr p) = true := by
+    hasType prog ctys f ty (.ptr p) = true := by
   obtain ⟨k, rfl⟩ : ∃ k, f = k + 1 := ⟨f - 1, by omega⟩
   obtain ⟨_, kind, _⟩ := info
   simp only at hk
   subst hk
   simp [hasType, hty, hp]
 
-theorem value_typed_at {prog : Program} {cells : Array (Option Value)} {f : Nat} {fr : Frame}
-    (henv : EnvTypedAt prog cells f fr) {i : ValueId} {st st' : InterpState} {r : ρ} {s s' : σ}
+theorem value_typed_at {prog : Program} {ctys : Array TypeId} {f : Nat} {fr : Frame}
+    (henv : EnvTypedAt prog ctys f fr) {i : ValueId} {st st' : InterpState} {r : ρ} {s s' : σ}
     {x : Value} (h : runI (fr.value i) st r s = some (.ok (.ok (x, st'), s')))
     {info : ValueInfo} (hinfo : fr.body.values[i]? = some info) :
-    hasType prog cells f info.ty x = true ∧ st' = st ∧ s' = s := by
+    hasType prog ctys f info.ty x = true ∧ st' = st ∧ s' = s := by
   obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h
   exact ⟨henv _ _ _ he hinfo, rfl, rfl⟩
 
@@ -1035,7 +1089,7 @@ theorem evalExpr_isEnumVariant_at (prog : Program) (host : Host ρ σ) (fr : Fra
     (f : Nat) (hf : 0 < f)
     (hrun : runI (evalExpr prog host fr (.isEnumVariant src variant)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, bind, Except.bind, pure, Except.pure] at hty
   have hb : isBool prog info.ty = true := by
     split at hty
@@ -1058,10 +1112,10 @@ theorem evalExpr_unary_at (prog : Program) (host : Host ρ σ) (widths : IntWidt
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.unary op src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.unary op src)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -1128,10 +1182,10 @@ theorem evalExpr_binary_at (prog : Program) (host : Host ρ σ) (widths : IntWid
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.binary op lhs rhs) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.binary op lhs rhs)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hl : fr.body.values[lhs.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hl, throw, throwThe,
@@ -1195,7 +1249,7 @@ theorem evalExpr_codeRegion_at (prog : Program) (host : Host ρ σ) (fr : Frame)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
     (f : Nat) (hf : 0 < f)
     (hrun : runI (evalExpr prog host fr e) st r s = some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   have hk : kind? prog info.ty = some (.int 256 false) := by
     rcases he with rfl | rfl <;>
     · simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
@@ -1231,10 +1285,10 @@ theorem evalExpr_pointerCast_at (prog : Program) (host : Host ρ σ) (widths : I
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.pointerCast src to) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.pointerCast src to)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -1273,10 +1327,11 @@ theorem evalExpr_getEnumTag_at (prog : Program) (host : Host ρ σ) (counts : En
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.getEnumTag src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.tys f fr)
+    (hcells : CellsTyped prog st)
     (hrun : runI (evalExpr prog host fr (.getEnumTag src)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -1319,10 +1374,7 @@ theorem evalExpr_getEnumTag_at (prog : Program) (host : Host ρ σ) (counts : En
       cases a with
       | ref rf =>
         simp only [hasType, hti'] at hat
-        cases n with
-        | zero => simp [refHasType] at hat
-        | succ n =>
-          exact loadEnumTag_lt prog host rf target _ variants hei rfl _ n hat _ _ _ _ _ rfl _ h₃
+        exact loadEnumTag_lt prog host rf target _ variants hei rfl _ _ _ _ _ hat hcells _ h₃
       | _ => simp [hasType, hti'] at hat
     all_goals
       have hcap : capTarget prog srcInfo.ty = srcInfo.ty := by simp [capTarget, hti']
@@ -1338,10 +1390,10 @@ theorem evalExpr_structuralRepack_at (prog : Program) (host : Host ρ σ) (fr : 
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.structuralRepack src mapping) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.structuralRepack src mapping)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -1361,9 +1413,9 @@ theorem evalExpr_forward_at (prog : Program) (host : Host ρ σ) (fr : Frame) (s
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.forward src) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (henv : EnvTypedAt prog st.tys f fr)
     (hrun : runI (evalExpr prog host fr (.forward src)) st r s = some (.ok (.ok ((v, fr'), st'), s'))) :
-    hasType prog st'.cells f info.ty v = true := by
+    hasType prog st'.tys f info.ty v = true := by
   cases hsrc : fr.body.values[src.value]? with
   | none =>
     simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
@@ -1380,30 +1432,30 @@ theorem evalExpr_forward_at (prog : Program) (host : Host ρ σ) (fr : Frame) (s
   rw [← hsame]; exact hat
 
 /-- A value is of a type when it is at some fuel. -/
-def Typed (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (v : Value) : Prop :=
-  ∃ f, hasType prog cells f ty v = true
+def Typed (prog : Program) (ctys : Array TypeId) (ty : TypeId) (v : Value) : Prop :=
+  ∃ f, hasType prog ctys f ty v = true
 
 /-- Every value the frame defines is of its type (at some fuel). -/
-def EnvTypedEx (prog : Program) (cells : Array (Option Value)) (fr : Frame) : Prop :=
+def EnvTypedEx (prog : Program) (ctys : Array TypeId) (fr : Frame) : Prop :=
   ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → fr.body.values[i]? = some info →
-    Typed prog cells info.ty x
+    Typed prog ctys info.ty x
 
-theorem EnvTypedAt.mono {prog : Program} {cells : Array (Option Value)} {fr : Frame} {f f' : Nat}
-    (h : EnvTypedAt prog cells f fr) (hf : f ≤ f') : EnvTypedAt prog cells f' fr :=
-  fun i x info he hi => (hasType_mono prog cells f).1 f' hf _ _ (h i x info he hi)
+theorem EnvTypedAt.mono {prog : Program} {ctys : Array TypeId} {fr : Frame} {f f' : Nat}
+    (h : EnvTypedAt prog ctys f fr) (hf : f ≤ f') : EnvTypedAt prog ctys f' fr :=
+  fun i x info he hi => hasType_mono prog ctys f f' hf _ _ (h i x info he hi)
 
 /-- The frame's finitely many values are typed at one fuel. -/
-theorem envTypedAt_of_ex {prog : Program} {cells : Array (Option Value)} {fr : Frame}
-    (h : EnvTypedEx prog cells fr) : ∃ f, EnvTypedAt prog cells f fr := by
+theorem envTypedAt_of_ex {prog : Program} {ctys : Array TypeId} {fr : Frame}
+    (h : EnvTypedEx prog ctys fr) : ∃ f, EnvTypedAt prog ctys f fr := by
   have key : ∀ n : Nat, ∃ f, ∀ i : Nat, i < n → ∀ x (info : ValueInfo), fr.env[i]? = some (some x) →
-      fr.body.values[i]? = some info → hasType prog cells f info.ty x = true := by
+      fr.body.values[i]? = some info → hasType prog ctys f info.ty x = true := by
     intro n
     induction n with
     | zero => exact ⟨0, fun _ hi => nomatch hi⟩
     | succ n ih =>
       obtain ⟨f, hf⟩ := ih
       have hn : ∃ g, ∀ x (info : ValueInfo), fr.env[n]? = some (some x) →
-          fr.body.values[n]? = some info → hasType prog cells g info.ty x = true := by
+          fr.body.values[n]? = some info → hasType prog ctys g info.ty x = true := by
         cases he : fr.env[n]? with
         | none => exact ⟨0, fun _ _ h => nomatch h⟩
         | some o =>
@@ -1420,8 +1472,8 @@ theorem envTypedAt_of_ex {prog : Program} {cells : Array (Option Value)} {fr : F
       obtain ⟨g, hg⟩ := hn
       refine ⟨max f g, fun i hi x info he hinfo => ?_⟩
       rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hi | rfl
-      · exact (hasType_mono prog cells f).1 _ (Nat.le_max_left _ _) _ _ (hf i hi x info he hinfo)
-      · exact (hasType_mono prog cells g).1 _ (Nat.le_max_right _ _) _ _ (hg x info he hinfo)
+      · exact hasType_mono prog ctys f _ (Nat.le_max_left _ _) _ _ (hf i hi x info he hinfo)
+      · exact hasType_mono prog ctys g _ (Nat.le_max_right _ _) _ _ (hg x info he hinfo)
   obtain ⟨f, hf⟩ := key fr.env.size
   refine ⟨f, fun i x info he hinfo => hf i ?_ x info he hinfo⟩
   exact (Array.getElem?_eq_some_iff.mp he).1
@@ -1439,9 +1491,10 @@ theorem evalExpr_typed (prog : Program) (host : Host ρ σ) (widths : IntWidths 
     (hty : (BodyCtx.mk prog name func fr.body).expr result e = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (henv : EnvTypedEx prog st.cells fr)
+    (henv : EnvTypedEx prog st.tys fr)
+    (hcells : CellsTyped prog st)
     (hrun : runI (evalExpr prog host fr e) st r s = some (.ok (.ok ((v, fr'), st'), s'))) :
-    Typed prog st'.cells info.ty v := by
+    Typed prog st'.tys info.ty v := by
   obtain ⟨f₀, hf₀⟩ := envTypedAt_of_ex henv
   -- Fuel enough for every form: at least 1, and room for a projection's path.
   have hpos : 0 < f₀ + 1 := Nat.succ_pos _
@@ -1476,7 +1529,7 @@ theorem evalExpr_typed (prog : Program) (host : Host ρ σ) (widths : IntWidths 
   | enumMake ty vr fs => exact ⟨_, evalExpr_enumMake prog host fr ty vr fs name func result info
       hty hinfo st r s v fr' st' s' _ hf₀ hrun⟩
   | getEnumTag src => exact ⟨_, evalExpr_getEnumTag_at prog host counts fr src name func result
-      info hty hinfo st r s v fr' st' s' _ hpos henv1 hrun⟩
+      info hty hinfo st r s v fr' st' s' _ hpos henv1 hcells hrun⟩
   | isEnumVariant src vr => exact ⟨_, evalExpr_isEnumVariant_at prog host fr src vr name func
       result info hty hinfo st r s v fr' st' s' _ hpos hrun⟩
   | structuralRepack src m => exact ⟨_, evalExpr_structuralRepack_at prog host fr src m name func

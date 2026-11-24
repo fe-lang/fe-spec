@@ -237,7 +237,8 @@ def sameShape : Nat → TypeId → TypeId → Bool
     | some (.struct xs), some (.struct ys) => all (xs.map (·.ty)) (ys.map (·.ty))
     | some (.enum xs), some (.enum ys) =>
       xs.size == ys.size && (xs.zip ys).all fun (x, y) => all x.fields y.fields
-    | some (.capability k x), some (.capability l y) => k == l && sameShape fuel x y
+    -- An access reaches a place of one type: references are typed by the type of what they reach.
+    | some (.capability k x), some (.capability l y) => k == l && x == y
     | _, _ => false
 
 /-- `call_arg_type_is_compatible`: a capability of at least the expected rank of the same target,

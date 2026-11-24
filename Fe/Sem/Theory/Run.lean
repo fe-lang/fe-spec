@@ -58,11 +58,7 @@ theorem checkThat_ok {b : Bool} {w : Unit → String} (h : checkThat b w = .ok (
   · exact hb
   · simp [hb, throw, throwThe, MonadExceptOf.throw] at h
 
-theorem typeFuel_succ (prog : Program) (cells : Array (Option Value)) :
-    ∃ k, typeFuel prog cells = k + 1 :=
-  ⟨typeFuel prog cells - 1, by
-    have : 0 < typeFuel prog cells := Nat.mul_pos (Nat.succ_pos _) (Nat.succ_pos _)
-    omega⟩
+theorem typeFuel_succ (prog : Program) : ∃ k, typeFuel prog = k + 1 := ⟨_, rfl⟩
 
 theorem kind?_some {prog : Program} {ty : TypeId} {k : TyKind} (h : kind? prog ty = some k) :
     ∃ info, prog.types[ty]? = some info ∧ info.kind = k := by
@@ -71,8 +67,8 @@ theorem kind?_some {prog : Program} {ty : TypeId} {k : TyKind} (h : kind? prog t
   | none => simp [hty] at h
   | some info => simp [hty] at h; exact ⟨info, rfl, h⟩
 
-theorem hasType_bool (prog : Program) (cells : Array (Option Value)) (fuel : Nat) (ty : TypeId)
-    (hb : isBool prog ty = true) (b : Bool) : hasType prog cells (fuel + 1) ty (.bool b) = true := by
+theorem hasType_bool (prog : Program) (tys : Array TypeId) (fuel : Nat) (ty : TypeId)
+    (hb : isBool prog ty = true) (b : Bool) : hasType prog tys (fuel + 1) ty (.bool b) = true := by
   have : kind? prog ty = some .bool := by simpa [isBool] using hb
   obtain ⟨info, hty, hk⟩ := kind?_some this
   obtain ⟨_, kind, _⟩ := info
@@ -80,18 +76,18 @@ theorem hasType_bool (prog : Program) (cells : Array (Option Value)) (fuel : Nat
   subst hk
   simp [hasType, hty]
 
-theorem hasType_int (prog : Program) (cells : Array (Option Value)) (fuel : Nat) (ty : TypeId)
+theorem hasType_int (prog : Program) (tys : Array TypeId) (fuel : Nat) (ty : TypeId)
     (info : TypeInfo) (bits : Nat) (signed : Bool) (hty : prog.types[ty]? = some info)
     (hk : info.kind = .int bits signed) (n : Int) :
-    hasType prog cells (fuel + 1) ty (.int n) = (⟨bits, signed⟩ : IntTy).fits n := by
+    hasType prog tys (fuel + 1) ty (.int n) = (⟨bits, signed⟩ : IntTy).fits n := by
   obtain ⟨_, kind, _⟩ := info
   simp only at hk
   subst hk
   simp [hasType, hty]
 
-theorem hasType_int_inv {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+theorem hasType_int_inv {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
     {info : TypeInfo} {bits : Nat} {signed : Bool} (hty : prog.types[ty]? = some info)
-    (hk : info.kind = .int bits signed) {v : Value} (h : hasType prog cells fuel ty v = true) :
+    (hk : info.kind = .int bits signed) {v : Value} (h : hasType prog tys fuel ty v = true) :
     ∃ n, v = .int n ∧ (⟨bits, signed⟩ : IntTy).fits n = true := by
   cases fuel with
   | zero => simp [hasType] at h
@@ -102,21 +98,21 @@ theorem hasType_int_inv {prog : Program} {cells : Array (Option Value)} {fuel : 
     cases v <;> simp [hasType, hty] at h
     exact ⟨_, rfl, h⟩
 
-theorem hasType_bool_fuel (prog : Program) (cells : Array (Option Value)) (ty : TypeId)
+theorem hasType_bool_fuel (prog : Program) (tys : Array TypeId) (ty : TypeId)
     (hb : isBool prog ty = true) (b : Bool) :
-    hasType prog cells (typeFuel prog cells) ty (.bool b) = true := by
-  obtain ⟨k, hk⟩ := typeFuel_succ prog cells
+    hasType prog tys (typeFuel prog) ty (.bool b) = true := by
+  obtain ⟨k, hk⟩ := typeFuel_succ prog
   rw [hk]; exact hasType_bool _ _ _ _ hb _
 
-theorem hasType_int_fuel (prog : Program) (cells : Array (Option Value)) (ty : TypeId)
+theorem hasType_int_fuel (prog : Program) (tys : Array TypeId) (ty : TypeId)
     (info : TypeInfo) (bits : Nat) (signed : Bool) (hty : prog.types[ty]? = some info)
     (hk : info.kind = .int bits signed) (n : Int) (hn : (⟨bits, signed⟩ : IntTy).fits n = true) :
-    hasType prog cells (typeFuel prog cells) ty (.int n) = true := by
-  obtain ⟨k, hk'⟩ := typeFuel_succ prog cells
+    hasType prog tys (typeFuel prog) ty (.int n) = true := by
+  obtain ⟨k, hk'⟩ := typeFuel_succ prog
   rw [hk', hasType_int _ _ _ _ _ _ _ hty hk]; exact hn
 
-theorem hasType_bool_inv {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    (hb : isBool prog ty = true) {v : Value} (h : hasType prog cells fuel ty v = true) :
+theorem hasType_bool_inv {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    (hb : isBool prog ty = true) {v : Value} (h : hasType prog tys fuel ty v = true) :
     ∃ b, v = .bool b := by
   have : kind? prog ty = some .bool := by simpa [isBool] using hb
   obtain ⟨info, hty, hk⟩ := kind?_some this
@@ -139,19 +135,19 @@ theorem isInt_some {prog : Program} {ty : TypeId} (h : isInt prog ty = true) :
     exact ⟨info, _, _, hty, hk'⟩
 
 /-- A pointer of any type is a word. -/
-theorem hasType_ptr_lt {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
-    {p : Nat} (h : hasType prog cells fuel ty (.ptr p) = true) : p < 2 ^ 256 := by
+theorem hasType_ptr_lt {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : TypeId}
+    {p : Nat} (h : hasType prog tys fuel ty (.ptr p) = true) : p < 2 ^ 256 := by
   cases fuel with
   | zero => simp [hasType] at h
   | succ fuel =>
     unfold hasType at h
     split at h <;> simp_all
 
-theorem hasType_ptr (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (info : TypeInfo)
+theorem hasType_ptr (prog : Program) (tys : Array TypeId) (ty : TypeId) (info : TypeInfo)
     (hty : prog.types[ty]? = some info) (pointee : TypeId) (space : AddressSpace)
     (hk : info.kind = .ptr pointee space) (p : Nat) (hp : p < 2 ^ 256) :
-    hasType prog cells (typeFuel prog cells) ty (.ptr p) = true := by
-  obtain ⟨k, hk'⟩ := typeFuel_succ prog cells
+    hasType prog tys (typeFuel prog) ty (.ptr p) = true := by
+  obtain ⟨k, hk'⟩ := typeFuel_succ prog
   rw [hk']
   obtain ⟨_, kind, _⟩ := info
   simp only at hk
@@ -175,11 +171,11 @@ theorem toNat_emod_lt (n : Int) : (n % (wordMod : Int)).toNat < 2 ^ 256 := by
   unfold wordMod at h0 h1 ⊢; omega
 
 /-- A defined value the frame reads is of its type. -/
-theorem value_typed {prog : Program} {cells : Array (Option Value)} {fr : Frame}
-    (henv : EnvTyped prog cells fr) {i : ValueId} {st st' : InterpState} {r : ρ} {s s' : σ}
+theorem value_typed {prog : Program} {tys : Array TypeId} {fr : Frame}
+    (henv : EnvTyped prog tys fr) {i : ValueId} {st st' : InterpState} {r : ρ} {s s' : σ}
     {x : Value} (h : runI (fr.value i) st r s = some (.ok (.ok (x, st'), s')))
     {info : ValueInfo} (hinfo : fr.body.values[i]? = some info) :
-    hasType prog cells (typeFuel prog cells) info.ty x = true ∧ st' = st ∧ s' = s := by
+    hasType prog tys (typeFuel prog) info.ty x = true ∧ st' = st ∧ s' = s := by
   obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h
   exact ⟨henv _ _ _ he hinfo, rfl, rfl⟩
 
@@ -218,45 +214,27 @@ namespace Fe.Sem
 
 open Fe.IR
 
-/-- Typing at a fuel holds at every larger fuel: `hasType` and `refHasType` are monotone. -/
-theorem hasType_mono (prog : Program) (cells : Array (Option Value)) :
-    ∀ f, (∀ f', f ≤ f' → ∀ ty v, hasType prog cells f ty v = true → hasType prog cells f' ty v = true) ∧
-      (∀ f', f ≤ f' → ∀ target r, refHasType prog cells f target r = true →
-        refHasType prog cells f' target r = true)
-  | 0 => ⟨fun _ _ _ _ h => by simp [hasType] at h, fun _ _ _ _ h => by simp [refHasType] at h⟩
-  | f + 1 => by
-    obtain ⟨ih, ihr⟩ := hasType_mono prog cells f
-    refine ⟨fun f' hf ty v h => ?_, fun f' hf target r h => ?_⟩
-    · obtain ⟨g, rfl⟩ : ∃ g, f' = g + 1 := ⟨f' - 1, by omega⟩
-      have hfg : f ≤ g := by omega
-      cases hty : prog.types[ty]? with
-      | none => simp [hasType, hty] at h
-      | some info =>
-        obtain ⟨_, kind, _⟩ := info
-        cases kind <;> cases v <;> simp only [hasType, hty] at h ⊢ <;> try exact h
-        case capability.ref => exact ihr g hfg _ _ h
-        case enum.variant =>
-          revert h; split
-          · simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem]
-            exact fun ⟨hs, hall⟩ => ⟨hs, fun p hp => ih g hfg _ _ (hall p hp)⟩
-          · simp
-        all_goals
-          simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at h ⊢
-          exact ⟨h.1, fun p hp => ih g hfg _ _ (h.2 p hp)⟩
-    · obtain ⟨g, rfl⟩ : ∃ g, f' = g + 1 := ⟨f' - 1, by omega⟩
-      have hfg : f ≤ g := by omega
-      cases r with
-      | cell id path =>
-        simp only [refHasType] at h ⊢
+/-- Typing at a fuel holds at every larger fuel. -/
+theorem hasType_mono (prog : Program) (tys : Array TypeId) :
+    ∀ f f', f ≤ f' → ∀ ty v, hasType prog tys f ty v = true → hasType prog tys f' ty v = true
+  | 0, _, _, _, _, h => by simp [hasType] at h
+  | f + 1, f', hf, ty, v, h => by
+    obtain ⟨g, rfl⟩ : ∃ g, f' = g + 1 := ⟨f' - 1, by omega⟩
+    have hfg : f ≤ g := by omega
+    have ih := hasType_mono prog tys f g hfg
+    cases hty : prog.types[ty]? with
+    | none => simp [hasType, hty] at h
+    | some info =>
+      obtain ⟨_, kind, _⟩ := info
+      cases kind <;> cases v <;> simp only [hasType, hty] at h ⊢ <;> try exact h
+      case enum.variant =>
         revert h; split
-        · split
-          · exact ih g hfg _ _
-          · exact fun h => h
-          · exact fun h => h
-        · exact fun h => h
-        · exact fun h => h
-      | host => simpa [refHasType] using h
-      | entryLane => simpa [refHasType] using h
+        · simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem]
+          exact fun ⟨hs, hall⟩ => ⟨hs, fun p hp => ih _ _ (hall p hp)⟩
+        · simp
+      all_goals
+        simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at h ⊢
+        exact ⟨h.1, fun p hp => ih _ _ (h.2 p hp)⟩
 
 end Fe.Sem
 
