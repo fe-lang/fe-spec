@@ -415,6 +415,41 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
 
+## Metatheory
+
+`Fe/Sem/Theory/` holds the proved statements: no `sorry`, no axioms beyond Lean's
+(`propext`, `Classical.choice`, `Quot.sound`). A run of an `InterpM` computation is
+`runI x st r s` (interpreter state, host environment, host state); a run of a host operation is
+`runM m r s`.
+
+**Host laws.** `StorageLaws host`: `sload_sstore` (a slot reads back the word last stored) and
+`sload_sstore_ne` (a store leaves every other slot's read as it was). `MemoryLaws host`:
+`memRead_memWrite` (a read of the written range gives the written bytes). The reference host
+satisfies both (`Reference.storageLaws`, `Reference.memoryLaws`).
+
+**Proved.**
+
+| Area | Theorems |
+| --- | --- |
+| Integers in range | `arith_fits` (every `BinOp` on an operand that fits, at least 2 bits), `neg_fits`, `bitNot_fits`, `wrap_fits`, `ofPattern_fits`, `checked_fits`, `clamp_fits`, `saturating_fits` |
+| Cell store | `get_set` (read after write), `get_set_disjoint` (a successful read at a disjoint path is unchanged) |
+| Codecs at the word | `ofPattern_pattern`, `Lane.get_put`, `Lane.put_low`, `Lane.put_high` (a lane store leaves the bytes below and above it), `Lane.get_shift`, `Lane.ofPattern_pack`, `bytesNat_natBytes`, `ofPattern_bytes` |
+| Codecs through the host | `storeState_loadState_{int,bool,ptr,string}` (unpacked slot), `storeState_loadState_lane` (an integer in a shared or unshared lane), `storeBytes_loadBytes_{int,bool,ptr,string}` (memory), `storeState_int_frame` (other slots unchanged) |
+| Preservation | `evalExpr_forward`: a `Forward` the typing rules accept, in a frame whose values are typed (`EnvTyped`), gives a value of the result's type |
+
+**The invariant** intended for preservation is `Program.check prog = .ok ()` and
+`Machine.violation prog cells m = none` (`Fe/Sem/Typing.lean`): every defined value, root cell,
+lane copy and work item value of every frame is of its type, references reaching values of their
+targets. The checked runner confirms it on every step of the corpus.
+
+**Open.**
+
+| Area | Open |
+| --- | --- |
+| Codecs | Aggregates, arrays, enums and newtypes in storage (with packing) and in memory: `storeState`/`loadState` and `storeBytes`/`loadBytes` iterate fields and variants with `for` loops over `zipIdx`/`zipExact`, which want rewriting as structural recursion first; the frame rule for every scalar kind but unpacked integers and for lanes (needs the lane's slot word law, which `put_low`/`put_high` give at the word) |
+| Preservation | Every `evalExpr` form but `Forward`; every statement kind and `Item` of `stepWork`; terminators; the composed theorem for `step` |
+| No-`malformed` | Not started |
+
 ## Questions for the compiler
 
 **(a) A halt during a halt's store-backs loses the copies after it.** `docs/language/accesses.md`
