@@ -61,8 +61,7 @@ def ceAfter : Machine := { frames := [{ ceFrame with work := [.finish] }] }
 theorem ceBefore_untyped (ty : TypeId) :
     Machine.violation ceProg { cells := #[some (.int 3)], tys := #[ty] } ceBefore ≠ none := by
   intro h
-  obtain ⟨-, hfr⟩ := (violation_eq_none _ _ _).1 h
-  have hok := hfr ceFrame (by simp [ceBefore])
+  obtain ⟨-, -, hok, -⟩ := (violation_cons _ _ ceBefore ceFrame [] rfl).1 h
   have hroot := hok.roots 0 (.cell 0 []) _ rfl rfl
   have henv := hok.env 0 _ _ rfl rfl
   simp [refHasType, cellPathTy, ceBody, ceFrame, ceProg, typeFuel, hasType, ceTy] at hroot henv

@@ -114,8 +114,7 @@ theorem FrameOk.ext {prog : Program} {st st' : InterpState} (hc : StoreExt st st
 def InterpState.withCell (st : InterpState) (ty : TypeId) (v : Option Value) : InterpState :=
   { st with cells := st.cells.push v, tys := st.tys.push ty }
 
-theorem storeExt_withCell (st : InterpState) (ty : TypeId) (v : Option Value)
-    (hs : st.tys.size = st.cells.size) : StoreExt st (st.withCell ty v) := by
+theorem storeExt_withCell (st : InterpState) (ty : TypeId) (v : Option Value) : StoreExt st (st.withCell ty v) := by
   refine ⟨TysExt.push _ _, fun id x h => ⟨x, ?_⟩⟩
   simp only [InterpState.withCell, Array.getElem?_push]
   have : id < st.cells.size := (Array.getElem?_eq_some_iff.mp h).1

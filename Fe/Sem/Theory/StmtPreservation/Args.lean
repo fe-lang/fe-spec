@@ -16,18 +16,18 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-theorem hasType_ref {prog : Program} {st : InterpState} {k : Nat} {t : TypeId} {r : Ref}
-    (h : hasType prog st (k + 1) t (.ref r) = true) :
+theorem hasType_ref {prog : Program} {tys : Array TypeId} {k : Nat} {t : TypeId} {r : Ref}
+    (h : hasType prog tys (k + 1) t (.ref r) = true) :
     ∃ info kd target, prog.types[t]? = some info ∧ info.kind = .capability kd target ∧
-      refHasType prog st k target r = true := by
+      refHasType prog tys target r = true := by
   unfold hasType at h
   split at h <;> simp_all
   exact ⟨_, _, ⟨rfl, rfl⟩, h⟩
 
-theorem hasType_cap_nonref {prog : Program} {st : InterpState} {k : Nat} {t : TypeId}
+theorem hasType_cap_nonref {prog : Program} {tys : Array TypeId} {k : Nat} {t : TypeId}
     {info : TypeInfo} {kd : CapabilityKind} {target : TypeId} {x : Value}
     (hinfo : prog.types[t]? = some info) (hkind : info.kind = .capability kd target)
-    (hx : ∀ r, x ≠ .ref r) : hasType prog st (k + 1) t x = false := by
+    (hx : ∀ r, x ≠ .ref r) : hasType prog tys (k + 1) t x = false := by
   unfold hasType
   obtain ⟨name, kind, memory, storage, pinned, dynString, dropGlue, needsDrop, dropImpl⟩ := info
   simp only at hkind
@@ -35,10 +35,10 @@ theorem hasType_cap_nonref {prog : Program} {st : InterpState} {k : Nat} {t : Ty
   rw [hinfo]
   cases x <;> simp_all
 
-theorem hasType_of_cap {prog : Program} {st : InterpState} {k : Nat} {t : TypeId}
+theorem hasType_of_cap {prog : Program} {tys : Array TypeId} {k : Nat} {t : TypeId}
     {info : TypeInfo} {kd : CapabilityKind} {target : TypeId} {r : Ref}
     (hinfo : prog.types[t]? = some info) (hkind : info.kind = .capability kd target)
-    (h : refHasType prog st k target r = true) : hasType prog st (k + 1) t (.ref r) = true := by
+    (h : refHasType prog tys target r = true) : hasType prog tys (k + 1) t (.ref r) = true := by
   unfold hasType
   obtain ⟨name, kind, memory, storage, pinned, dynString, dropGlue, needsDrop, dropImpl⟩ := info
   simp only at hkind
@@ -49,10 +49,10 @@ theorem hasType_of_cap {prog : Program} {st : InterpState} {k : Nat} {t : TypeId
 /-- An argument of type `actual`, passed for a parameter of type `expected` the checker finds it
     compatible with, is of the type `argTypes` gives it. -/
 theorem arg_typed (prog : Program) (name : String) (func : Func) (body : Body)
-    (cells : Array (Option Value)) (k : Nat) (actual expected : TypeId) (x : Value)
-    (hx : hasType prog st (k + 1) actual x = true)
+    (tys : Array TypeId) (k : Nat) (actual expected : TypeId) (x : Value)
+    (hx : hasType prog tys (k + 1) actual x = true)
     (hc : (BodyCtx.mk prog name func body).callArgCompatible actual expected = true) :
-    hasType prog st (k + 1)
+    hasType prog tys (k + 1)
       (match x, prog.types[expected]?.map (fun i : TypeInfo => i.kind) with
         | .ref _, _ => (expected, x)
         | _, some (TyKind.capability _ target) => (target, x)
@@ -127,13 +127,13 @@ def CallArgsChecked (prog : Program) (name : String) (func : Func) (body : Body)
     (BodyCtx.paramTys f)[i]? = some (some param) → ∃ info : ValueInfo, body.values[a.value]? = some info ∧
       (BodyCtx.mk prog name func body).callArgCompatible info.ty param = true
 
-theorem argTypes_typed (prog : Program) (cells : Array (Option Value)) (fr : Frame) (name : String)
+theorem argTypes_typed (prog : Program) (tys : Array TypeId) (fr : Frame) (name : String)
     (func : Func) (callee : FuncId) (f : Func) (hf : prog.funcs[callee]? = some f)
     (args : Array Operand) (argValues : Array Value) (hlen : argValues.size = args.size)
     (hvals : ∀ (i : Nat) (a : Operand) (x : Value), args[i]? = some a → argValues[i]? = some x →
       fr.env[a.value]? = some (some x))
-    (henv : EnvTyped prog st fr) (hcompat : CallArgsChecked prog name func fr.body f args) :
-    ∀ p ∈ argTypes prog callee argValues, hasType prog st (typeFuel prog st) p.1 p.2 = true := by
+    (henv : EnvTyped prog tys fr) (hcompat : CallArgsChecked prog name func fr.body f args) :
+    ∀ p ∈ argTypes prog callee argValues, hasType prog tys (typeFuel prog) p.1 p.2 = true := by
   intro p hp
   unfold argTypes at hp
   rw [hf] at hp
@@ -154,9 +154,9 @@ theorem argTypes_typed (prog : Program) (cells : Array (Option Value)) (fr : Fra
       · rw [Array.getElem?_eq_none h] at hx; cases hx
     obtain ⟨info, hinfo, hc⟩ := hcompat i args[i] ty (Array.getElem?_eq_getElem hia) hty
     have hxt := henv _ x info (hvals i _ x (Array.getElem?_eq_getElem hia) hx) hinfo
-    obtain ⟨k, hk⟩ := typeFuel_succ prog st
+    obtain ⟨k, hk⟩ := typeFuel_succ prog
     rw [hk] at hxt ⊢
-    have := arg_typed prog name func fr.body cells k info.ty ty x hxt hc
+    have := arg_typed prog name func fr.body tys k info.ty ty x hxt hc
     rw [← hmap]
     revert this
     generalize Option.map (fun x => x.kind) prog.types[ty]? = o
@@ -200,8 +200,7 @@ theorem statementWork_define_call_body (prog : Program) (host : Host ρ σ) (m :
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  have hfr : FrameOk prog st 1023 fr :=
-    (violation_eq_none _ _ _).1 hviol fr (by rw [hm]; exact List.mem_cons_self)
+  have hfr : FrameOk prog st 1023 fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
   simp only [statementWork, hkind] at hrun
   obtain ⟨f', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨hf', rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
@@ -215,13 +214,14 @@ theorem statementWork_define_call_body (prog : Program) (host : Host ρ σ) (m :
   rw [hfk] at h₃
   simp only [heffects] at h₃
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
-  refine violation_top hviol hm _ fun h => frameOk_set_work h _ ?_ ?_
+  refine violation_top hviol hm _ (fun h => frameOk_set_work h _ ?_ ?_)
+    fun h => frameShape_work h _ (by simp [GotOk, gotOk]) (by simp [Item.waits])
   · intro i hi
     simp only [List.mem_singleton] at hi
     subst hi
-    refine ⟨fun p hp => ?_, by simp [itemRefs]⟩
+    refine ⟨fun p hp => ?_, by simp only [itemRefs, effectTypes]; split <;> simp⟩
     simp only [itemValues] at hp
-    refine argTypes_typed prog st' fr name func callee f hf args _ ?_ ?_ h.env hargs p hp
+    refine argTypes_typed prog st'.tys fr name func callee f hf args _ ?_ ?_ h.env hargs p hp
     · simpa using hlen
     · intro i a x ha hx
       exact hvals i a x (by simpa using ha) (by simpa using hx)
