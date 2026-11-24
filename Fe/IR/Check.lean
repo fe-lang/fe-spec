@@ -238,26 +238,31 @@ def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
   -- `ins[b]`: the values defined on every path to `b`'s start (none for an unreached block).
   let mut ins : Array (Option (List ValueId)) := Array.replicate body.blocks.size none
   ins := ins.set! body.entry (some entryDefs)
+  -- Rounds of a monotone dataflow: each block's set starts unset, is set once and then only
+  -- shrinks, so a fixed point comes within a bounded number of rounds (`blocks.size + 2`
+  -- suffices: a path witnessing a missing definition can be taken simple). The result is
+  -- checked to be a fixed point, so the bound is never trusted (a `for` over a range, unlike
+  -- `while`, is total).
   let mut changed := true
-  let mut rounds := 0
-  while changed && rounds < body.blocks.size + 2 do
-    changed := false
-    rounds := rounds + 1
-    for (b, i) in body.blocks.zipIdx do
-      let some start := ins[i]! | continue
-      let defined := start ++ b.params.toList ++ b.statements.toList.filterMap fun s =>
-        match s.kind with
-        | .define r _ => some r
-        | _ => none
-      for succ in successors b.terminator do
-        let params := (body.blocks[succ]?.map (·.params.toList)).getD []
-        let incoming := defined ++ params
-        let next := match ins[succ]? with
-          | some (some old) => old.filter (incoming.contains ·)
-          | _ => incoming.eraseDups
-        if ins[succ]? != some (some next) then
-          ins := ins.set! succ (some next)
-          changed := true
+  for _ in [0:body.blocks.size + 2] do
+    if changed then
+      changed := false
+      for (b, i) in body.blocks.zipIdx do
+        let some start := ins[i]! | continue
+        let defined := start ++ b.params.toList ++ b.statements.toList.filterMap fun s =>
+          match s.kind with
+          | .define r _ => some r
+          | _ => none
+        for succ in successors b.terminator do
+          let params := (body.blocks[succ]?.map (·.params.toList)).getD []
+          let incoming := defined ++ params
+          let next := match ins[succ]? with
+            | some (some old) => old.filter (incoming.contains ·)
+            | _ => incoming.eraseDups
+          if ins[succ]? != some (some next) then
+            ins := ins.set! succ (some next)
+            changed := true
+  checkThat (!changed) fun _ => s!"{name}: the definedness dataflow did not settle"
   for (b, i) in body.blocks.zipIdx do
     let some start := ins[i]! | continue
     let mut defined := start ++ b.params.toList
