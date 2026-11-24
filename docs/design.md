@@ -350,6 +350,7 @@ environment lists them.
 | Direct store to a packed lane | Deferred: a function given a lane holds a copy for its whole body and stores it back at calls, returns and halts (`LaneCopy`, `HeldCopy`) | Stored at the statement | Stored at the statement | Exporter vs MIR/fe-spec: the order of the store against later failures, calls and logs (`review.fe`: `Bad` reverts with no data before its overflow; `Check` reads the stored word back). |
 | Lane copies of `mut` effect arguments and borrows | Values threaded through `Carrier::Value` and outs | Copy-in/copy-out cells, stored back unconditionally | Same as fe-spec | None intended. |
 | Halt store-back order | Unwinding, by frame | Innermost frame first, within a frame by creation | `halts.rs` `flush`: the copies held on every path first, by local, then those held on some paths only (by their flags) | When two copies held at a halt would fail differently on store-back and one is held on some paths only. |
+| Inspecting an enum read from contract state | — | The whole value is decoded at the `Load`: a payload's invalid tag panics `0x21` | A value MIR binds to its place (`PlaceBoundValue`, e.g. one rooted at a contract field) has only its tag read by a `match`, `GetEnumTag` or `IsEnumVariant`, and its payload where a part is used | When contract state holds an enum whose dead payload holds an invalid tag (written by raw storage access) and the program inspects the enum without reading that payload: fe-spec panics `0x21`, bytecode goes on. |
 | A halt in a store-back of a halt | — | Halts at once | Same: the flush calls the plain codec | The copies not yet stored back are lost (`review3.fe` `Both`). A compiler question rather than a difference: `effects.md` says a halt stores back every copy. |
 | Halt unwinding | `Fe.M.unwind` of callees | Store back, then halt | The unwinding variant copies the return data to a fresh allocation first (`record_halt`) | `msize` only; not observable after the halt. |
 | `needs_drop::<T>()` | `ty_has_drop_glue` | `runtime_needs_drop` (serialized) | `runtime_needs_drop` | Exporter vs bytecode: branches on `needs_drop` in `core::ptr`. |
@@ -396,12 +397,15 @@ need have elaboration only where it can run: blocks are cut at the first call to
 cannot return (`mayReturn`, `semantic_may_return`), as the access analysis cuts them; a body
 whose `mayReturn` is false must reach no `Return`. Preservation is proved for `Forward` only.
 
-A `Load` in `read` mode of an aggregate is decoded whole at the load. MIR binds such a value to
-its place (`PlaceCarrier`/`PlaceBoundValue`) and reads parts, a tag query reading only the tag,
-where they are used; so an invalid tag in a payload no one reads panics `0x21` in fe-spec and
-not in bytecode (`match` of a storage enum whose payload holds an invalid tag). Which loads MIR
-binds is its lowering's choice and not in the IR; deciding the language's rule, or serializing
-the choice, is open.
+A `Load` of an aggregate is decoded whole at the load, in every mode. MIR decides whether a
+value read from a place stays bound to it not by the IR's `ReadMode` but by the semantic
+body's local roles: `ReadMode::Read` marks an `InspectPlace` of a non-`Copy` type
+(`normalize.rs` 734–742), and its local's role is `PlaceBoundValue` only when its type is a
+capability or it projects from a place carrier (`lower/local_facts.rs` 64–72, 502–540), or, in
+MIR, when it is a direct value rooted at a root provider (`runtime/lower/infer.rs` 541–553).
+`enum_tag_expr` (`runtime/lower/body.rs` 2699–2733) reads only the tag of such a local's place.
+So the IR does not determine the laziness, and fe-spec keeps the eager load (see the
+differences table).
 
 Corpus (`scripts/probe-corpus.sh` over Fe's `crates/fe/tests/fixtures/fe_test` and the proofs
 repo's contracts): 260 of 260 contracts serialize. The probe (each `init` and arm with
@@ -409,6 +413,33 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 0 malformed, and 4 unsupported, all creations: the reference host knows no creation code
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
+
+## Questions for the compiler
+
+**(a) A halt during a halt's store-backs loses the copies after it.** `docs/language/accesses.md`
+(lines 477–479) and `contract-storage.md` (39–40): a lane copy "is stored back … before the
+execution halts successfully … while the access is open, wherever the halt happens". A minimal
+program (`crates/lean-export/tests/fixtures/ir/review3.fe`, `Both`): a collection packs `u8`
+elements with a codec whose `set` halts when it writes `0xee`; `set_halt(mut hs[0], mut small.a)`
+writes `0xee` and `5` and halts. `halts.rs` `rewrite_block` (around 840–880) calls the halting
+callee's unwinding variant because the caller holds both copies; on its halt record the caller
+runs `flush` (673–700), whose statements call the plain `LaneCodec::set` (the flush's calls are
+pushed after the rewrite and not rewritten again). That `set` halts, and so the execution halts
+there: `small.a` is never stored back, against the documentation. (`hs[0]` is not either, which is
+its codec's choice.) Should the flush's calls be the unwinding variants, so that each copy is
+stored back or the halt within it recorded and the rest still flushed?
+
+**(b) `executable_flow` and `check.rs` disagree on calls without a source.** The access
+analysis cuts a block at its first call to a callee that cannot return
+(`hir/src/analysis/semantic/access/check.rs` 290–300, `position` over every `Define` of a
+`Call`), but `executable_flow` (`access/control.rs` 41–52) finds it with
+`find_map(… => statement.source)`, so a call whose `NStatement::source` is `None` (a statement
+the normalizer synthesizes, such as a call it inserts for an index or a method the source does not
+spell) is skipped there and the search goes on to later calls. A body whose only
+never-returning call has no source is then `may_return` in `semantic_may_return` while the drop
+elaboration treats its later statements as dead. I have not built a program that reaches it;
+the condition is a never-returning callee called only through a synthesized statement (for
+example an `Index::index` that always reverts, if that call is synthesized without a source).
 
 ## Open items for later phases
 
