@@ -1,4 +1,5 @@
 import Fe.Sem.Theory.MemCodec
+import Fe.Sem.Theory.Run
 
 /-!
 # Aggregates in memory
@@ -342,32 +343,6 @@ theorem pairwise_zip_left {α β : Type} {R : α → α → Prop} :
     rw [List.zip_cons_cons]
     obtain ⟨ha, hl⟩ := List.pairwise_cons.mp h
     exact List.pairwise_cons.mpr ⟨fun q hq => ha q.1 (List.of_mem_zip hq).1, pairwise_zip_left hl⟩
-
-/-- A specification failure is no success. -/
-theorem runI_throw_ne {α : Type} (e : SpecError) (st st' : InterpState) (r : ρ) (s s' : σ) (a : α) :
-    runI (throwThe SpecError e : InterpM ρ σ α) st r s ≠ some (.ok (.ok (a, st'), s')) := by
-  simp [runI, throwThe, MonadExceptOf.throw, StateT.run, ExceptT.run, ReaderT.run, StateT.lift,
-    ExceptT.mk, pure, ReaderT.pure, StateT.pure, ExceptT.pure, bind, StateT.bind, ExceptT.bind,
-    ExceptT.bindCont, ReaderT.bind, Option.bind, throw, liftM, monadLift, MonadLift.monadLift]
-
-theorem runI_throw_bind_ne {α β : Type} (e : SpecError) (f : α → InterpM ρ σ β) (st st' : InterpState)
-    (r : ρ) (s s' : σ) (b : β) :
-    runI ((throwThe SpecError e : InterpM ρ σ α) >>= f) st r s ≠ some (.ok (.ok (b, st'), s')) := by
-  intro h
-  obtain ⟨_, _, _, h₁, _⟩ := runI_bind _ _ _ _ _ _ _ _ h
-  exact runI_throw_ne _ _ _ _ _ _ _ h₁
-
-/-- `zipExact` that succeeds had parts of one number. -/
-theorem runI_zipExact {α β γ : Type} (what : String) (a : Array α) (b : Array β)
-    (f : Array (α × β) → InterpM ρ σ γ) (st st' : InterpState) (r : ρ) (s s' : σ) (c : γ)
-    (h : runI (zipExact what a b >>= f) st r s = some (.ok (.ok (c, st'), s'))) :
-    a.size = b.size ∧ runI (f (a.zip b)) st r s = some (.ok (.ok (c, st'), s')) := by
-  unfold zipExact at h
-  split at h
-  · rename_i hs
-    rw [pure_bind] at h
-    exact ⟨by simpa using hs, h⟩
-  · exact absurd h (runI_throw_bind_ne _ _ _ _ _ _ _ _)
 
 theorem mem_zip_map {α β γ : Type} (g : α → γ) :
     ∀ {l : List α} {l' : List β} {c : γ} {b : β}, (c, b) ∈ (l.map g).zip l' →
