@@ -402,13 +402,14 @@ memory as the exported entries do (`reserve`), so that no allocation is at addre
 
 The export audit (`scripts/audit_exports.sh`) runs each Fe-test call and each generated call
 three ways from one world and feed: the bytecode in EVMLean, the exported model, and `runtime`
-/ `initEntry` of the serialized IR on `specHost` (each entry call bounded by `interpFuel` steps).
+/ `initEntry` of the serialized IR on `specHost`, run by `runChecked` (each entry call bounded
+by `interpFuel` steps, the machine's typing checked after each).
 The deployment's result is the runtime code followed by `initEntry`'s immutable words, as for the
 model. The comparison is the proofs repository's `P1` relation (outcome kind, return or revert
 data, panic codes as their revert data, account map including transient storage, logs), with
 its escapes for out-of-gas and stack overflow on the bytecode side; memory is not compared.
 The audit prints `DIFF3` lines (pairs that disagree), `SPEC` lines (`unsupported`, `malformed`,
-`outOfFuel`), `NOIR` lines (no IR for a target) and three-way counts. The proofs repository's
+or no result within the bound), `NOIR` lines (no IR for a target) and three-way counts. The proofs repository's
 README documents the lines and the command.
 
 ## Open items for later phases
