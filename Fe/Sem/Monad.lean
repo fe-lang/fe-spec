@@ -27,9 +27,11 @@ inductive SpecError where
   deriving Repr, BEq, Inhabited
 
 /-- The interpreter's state: the cells that hold frame-local roots, by number.  A cell holds
-    nothing before its root is initialized. -/
+    nothing before its root is initialized.  `tys` is a ghost field: the type each cell was made
+    for (the store typing the typing invariant reads), which no behaviour depends on. -/
 structure InterpState where
   cells : Array (Option Value) := #[]
+  tys : Array TypeId := #[]
   deriving Repr, Inhabited
 
 abbrev InterpM (ρ σ : Type) := StateT InterpState (ExceptT SpecError (Fe.M ρ σ))
@@ -76,9 +78,10 @@ def liftOp (r : OpResult α) : InterpM ρ σ α :=
   | .error (.panic code) => liftHost (Fe.M.panic code)
   | .error .revertEmpty => liftHost (Fe.M.revert ByteArray.empty)
 
-def newCell (v : Option Value) : InterpM ρ σ Nat := do
+/-- A fresh cell for a value of type `ty`, holding `v`. -/
+def newCell (ty : TypeId) (v : Option Value) : InterpM ρ σ Nat := do
   let s ← getThe InterpState
-  MonadStateOf.set { s with cells := s.cells.push v }
+  MonadStateOf.set { s with cells := s.cells.push v, tys := s.tys.push ty }
   pure s.cells.size
 
 def readCell (id : Nat) (path : List CellStep) : InterpM ρ σ Value := do

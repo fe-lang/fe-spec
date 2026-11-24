@@ -1,4 +1,5 @@
 import Tests.Support
+import Fe.Sem.Theory.MemAggregate
 
 /-!
 # Tests
@@ -222,6 +223,20 @@ def codecProgram : Program := {
 
 def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
   exec m {} world
+
+/-- The store typing (review 4's invariant counterexamples): a reference into a cell is typed by
+    the cell's type, not by what the cell holds now, so a `u8` reference into a `u256` cell
+    holding 3 is ill-typed before any store makes the cell hold 300. -/
+def storeTypingTests : TestM Unit := do
+  let p := codecProgram
+  check "a reference into a cell of another type is ill-typed"
+    (!refHasType p #[5] 0 (.cell 0 []) && refHasType p #[5] 5 (.cell 0 []))
+  let st : InterpState := { cells := #[some (.int 300)], tys := #[0] }
+  check "a cell holding a value outside its type is a violation"
+    ((cellViolation p st).isSome)
+  let st' : InterpState := { cells := #[some (.int 3)], tys := #[0] }
+  check "a cell holding a value of its type is no violation" ((cellViolation p st').isNone)
+  check "a machine with no frame is a violation" ((Machine.violation p st' ⟨[]⟩).isSome)
 
 /-- A callee with a parameter it does not bind (`_`) has no input for it; a call still passes an
     argument for it, of a type the IR does not give (review 4, 2.2). -/
@@ -947,6 +962,15 @@ def cornerTests : TestM Unit := do
     | .ok v w' => v == .agg #[literal] && w'.memory == memory
     | _ => false)
 
+/-- The memory layouts of every fixture have the facts the memory codec theorems assume
+    (`MemWF`, decided by `memWF?`, which `memWF?_sound` proves sound), so those theorems apply to
+    them. -/
+def layoutTests : TestM Unit := do
+  for file in ["enums", "erc20", "immutables", "init_pattern", "ints", "lane_holds", "loops",
+      "review", "review2", "review3", "review4", "scalar_store", "trust"] do
+    let p ← loadProgram s!"fixtures/{file}.json"
+    check s!"{file}: memory layouts have MemWF" (memWF? p)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -954,6 +978,7 @@ def main : IO UInt32 := do
     arithTests
     codecTests
     heldCopyTests
+    storeTypingTests
     unusedParamTests
     scalarStoreTests
     intsTests
@@ -970,6 +995,7 @@ def main : IO UInt32 := do
     callTests
     erc20Tests
     malformedTests
-    haltTests : TestM Unit).run {}
+    haltTests
+    layoutTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)
