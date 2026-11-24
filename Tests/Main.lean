@@ -806,6 +806,43 @@ def review3Tests : TestM Unit := do
   check "a destroyed variant with drop glue" (reverts (replace 0 1) (assertData "one"))
   check "a destroyed tag out of range" (panics (replace 5 0) 0x21) (describe (replace 5 0))
 
+/-! ## A destructured `init` parameter (`tests/fixtures/ir/init_pattern.fe`)
+
+`fe build` accepts `init(_ (a, b): (u256, u256))`; its one parameter is the tuple, decoded from
+the two words after the creation code.  By hand: `init(3, 4)` stores 34. -/
+
+def initPatternTests : TestM Unit := do
+  let p ← loadProgram "fixtures/init_pattern.json"
+  match deploy p [3, 4] with
+  | .ok immutables w =>
+    let o := callDeployed p immutables (calldata (sel "x()") []) w
+    check "a destructured init parameter" (stopsWith o (word 34)) (describe o)
+  | o => check "a destructured init parameter deploys" false (describe o)
+
+/-! ## Host and constant corners
+
+By hand: an empty write leaves memory as it is, even past its end; a `DynString` literal is
+fresh memory holding its length word and its bytes padded to a word, also inside a tuple. -/
+
+def cornerTests : TestM Unit := do
+  let w : Reference.World := { memory := ⟨#[1, 2]⟩ }
+  check "an empty write touches nothing" (match exec (liftHost (Reference.host.memWrite 100 .empty) :
+      InterpM Reference.Env Reference.World Unit) {} w with
+    | .ok () w' => w'.memory == w.memory
+    | _ => false)
+  let dyn : TypeInfo := { u256Info with name := "DynString", kind := .tuple #[], dynString := true }
+  let tup : TypeInfo := { u256Info with name := "(DynString,)", kind := .tuple #[1] }
+  let p : Program := { mini #[] 0 with types := #[u256Info, dyn, tup] }
+  let literal : Value := .agg #[.ptr 0, .int 2, .int 64]
+  let memory : ByteArray := word 2 ++ ⟨#[0x68, 0x69] ++ Array.replicate 30 0⟩
+  check "a DynString literal" (match exec (constValue p Reference.host (.bytes 1 "6869")) {} {} with
+    | .ok v w' => v == literal && w'.memory == memory
+    | _ => false)
+  check "a DynString literal in a tuple" (match exec (constValue p Reference.host
+      (.tuple 2 #[.bytes 1 "6869"])) {} {} with
+    | .ok v w' => v == .agg #[literal] && w'.memory == memory
+    | _ => false)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -820,6 +857,8 @@ def main : IO UInt32 := do
     reviewTests
     review2Tests
     review3Tests
+    initPatternTests
+    cornerTests
     immutablesTests
     callTests
     erc20Tests
