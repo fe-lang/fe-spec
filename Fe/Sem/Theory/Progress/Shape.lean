@@ -480,3 +480,55 @@ theorem stepWork_pop_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest
 end
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- `Return` to a caller that waits on a statement's call or a slide keeps the shape (the
+    caller's pending call is cleared and its work set). -/
+theorem execTerminator_return_shaped {prog : Program} {host : Host ρ σ} {m : Machine} {fr : Frame}
+    {st : InterpState} {r : ρ} {s : σ} {m' : Machine} {st' : InterpState} {s' : σ}
+    (h : m.Shaped prog) (caller : Frame) (rest' : List Frame)
+    (hframes : m.frames = fr :: caller :: rest') (value : Option Operand) (p : Pending)
+    (hp : caller.pending = some p) (hkind : p.kind ≠ .item)
+    (hret : Returns (execTerminator prog host m fr (caller :: rest') (.return value)) st r s
+      (.inl m') st' s') :
+    m'.Shaped prog := by
+  have hc := h.frames caller (by rw [hframes]; simp)
+  have hpop : ∀ (w : List Item), Sum.inl (β := Value) m' =
+      Sum.inl { m with frames := { caller with pending := none, work := w } :: rest' } → m'.Shaped prog :=
+    fun w heq => (Sum.inl.inj heq) ▸ h.pop hframes _ ((hc.with_pending none).with_work w)
+  unfold execTerminator at hret
+  simp only [hp] at hret
+  split at hret
+  · obtain ⟨_, _, _, hm, -⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    rw [runI_malformed] at hm; cases hm
+  cases value with
+  | none =>
+    cases hk : p.kind with
+    | define result =>
+      simp only [hk] at hret
+      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+      exact hpop _ heq
+    | slide =>
+      simp only [hk] at hret
+      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+      exact hpop _ heq
+    | item => exact absurd hk hkind
+  | some o =>
+    obtain ⟨v, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    cases hk : p.kind with
+    | define result =>
+      simp only [hk] at hret
+      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+      exact hpop _ heq
+    | slide =>
+      simp only [hk] at hret
+      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+      exact hpop _ heq
+    | item => exact absurd hk hkind
+
+end Fe.Sem
