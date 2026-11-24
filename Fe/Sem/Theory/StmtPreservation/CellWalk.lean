@@ -206,4 +206,83 @@ theorem stepWork_walk_store_cell (prog : Program) (host : Host ρ σ) (hdepth : 
       (frameShape_prepend ((frameShape_iff _ _).1 ht) hwork .finish [] (by simp [gotOk]) rfl)
   · exact (frameOk_replace_item (new := .finish) hwork ⟨rfl, rfl, rfl⟩ hfr).ext hext
 
+/-- The innermost frame with its next work item replaced by one whose values are typed and that
+    holds no reference or lane copy. -/
+theorem frameOk_replace_typed {prog : Program} {st : InterpState} {fuel : Nat}
+    {fr : Frame} {item new : Item} {items : List Item} (hwork : fr.work = item :: items)
+    (hnew : itemRefs prog new = [] ∧ itemCopies new = #[])
+    (hok : ∀ p ∈ itemValues prog fr new, hasType prog st.tys (typeFuel prog) p.1 p.2 = true)
+    (h : FrameOk prog st fuel fr) : FrameOk prog st fuel { fr with work := new :: items } := by
+  have h' := frameOk_drop_item hwork h
+  refine ⟨h.env, h.roots, fun copy hcopy => h'.copies copy ?_, fun i hi => ?_, h.sessions⟩
+  · rw [mem_frameLaneCopies] at hcopy ⊢
+    simp only [workCopies_cons, hnew.2, Array.empty_append] at hcopy
+    exact hcopy
+  · rcases List.mem_cons.1 hi with rfl | hi
+    · exact ⟨by rw [itemValues_with_work]; exact hok, by simp [hnew.1]⟩
+    · exact h'.work i hi
+
+/-- A load through a place in a cell: the part of the cell's value the place reaches is
+    defined. -/
+theorem stepWork_walk_load_cell (prog : Program) (host : Host ρ σ) (hdepth : TypeDepth prog)
+    (m : Machine) (fr : Frame) (rest : List Frame) (id : Nat) (path : List CellStep) (ty : TypeId)
+    (steps : List Step) (result : ValueId) (lty : TypeId) (items : List Item)
+    (hsteps : NoEntry steps)
+    (hplace : ∀ info, fr.body.values[result]? = some info → StorePlaceTy prog ty steps info.ty)
+    (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
+    (hwork : fr.work = .walk (.cell id path) ty steps (.load result lty) :: items)
+    (hrun : RunsTo (stepWork prog host m fr rest (.walk (.cell id path) ty steps
+      (.load result lty)) items) st r s m' st' s') :
+    Machine.violation prog st' m' = none := by
+  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
+  have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
+  have href : refHasType prog st.tys ty (.cell id path) = true :=
+    hitem.2 (ty, .cell id path) (by simp [itemRefs])
+  simp only [refHasType] at href
+  obtain ⟨T, hT, hpathT⟩ : ∃ T, st.tys[id]? = some T ∧ cellPathTy prog T path = some ty := by
+    cases h : st.tys[id]? with
+    | none => simp [h] at href
+    | some T => rw [h] at href; exact ⟨T, rfl, by simpa using href⟩
+  simp only [stepWork] at hrun
+  obtain ⟨⟨r₁, ty₁, steps₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hst₁, hs₁, rfl, css, hcss, hr₁, hty₁⟩ :=
+    spec_walkPlain_cell prog fr id steps path ty hsteps _ _ _ _ _ _ h₁
+  subst st₁ s₁
+  simp only at hr₁ hty₁
+  subst hr₁
+  simp only [afterPlace, loadRef] at h₂
+  obtain ⟨⟨work, fr₁⟩, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨x, st₃, s₃, h₄, h₅⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨hw, hst₃, hs₃⟩ := runI_pure _ _ _ _ _ _ _ h₅
+  simp only [Prod.mk.injEq] at hw
+  obtain ⟨hw1, hw2⟩ := hw
+  subst work fr₁ st₂ s₂
+  obtain ⟨hm', hst', hs'⟩ := runI_pure _ _ _ _ _ _ _ h₃
+  subst m' st' s'
+  obtain ⟨w, hw, hget⟩ := readCell_inv _ _ _ _ _ _ _ _ h₄
+  have hst₃ := keepsCells_readCell _ _ _ _ _ _ _ _ h₄
+  subst st₃
+  have hxty : ∀ info, fr.body.values[result]? = some info →
+      hasType prog st.tys (typeFuel prog) info.ty x = true := by
+    intro info hinfo
+    have hpath : cellPathTy prog T (path ++ css) = some info.ty := by
+      rw [cellPathTy_append, hpathT]
+      exact hplace info hinfo css hcss
+    have hwty := hc.2 id w T hw hT
+    obtain ⟨f, hf⟩ := get_typed prog st.tys (path ++ css) T info.ty w x _ hwty hget hpath
+    exact hasType_typeFuel_of_depth hdepth hf
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨hca, ?_, hsh⟩, hc, ?_, hrest⟩
+  · exact (frameShape_iff _ _).2
+      (frameShape_prepend ((frameShape_iff _ _).1 ht) hwork (.define result x) [] (by simp [gotOk])
+        rfl)
+  · refine frameOk_replace_typed hwork ⟨rfl, rfl⟩ (fun p hp => ?_) hfr
+    simp only [itemValues] at hp
+    split at hp
+    · rename_i info hinfo
+      simp only [List.mem_singleton] at hp
+      subst hp
+      exact hxty info hinfo
+    · simp at hp
+
 end Fe.Sem
