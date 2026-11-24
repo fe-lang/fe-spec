@@ -639,6 +639,30 @@ def malformedTests : TestM Unit := do
   check "a use defined on one path only is rejected" (!defined
     (#[⟨#[], #[], .branch ⟨1, .copy⟩ ⟨1, #[]⟩ ⟨2, #[]⟩⟩,
       ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  -- Typing and well-formedness (`Fe/IR/Verify.lean`): each fragment that is `malformed` when
+  -- run above is rejected statically.
+  -- v0 is the first statement's result.
+  let ctx := fun (p : Program) => BodyCtx.mk p "f" p.funcs[0]! (match p.funcs[0]!.kind with
+    | .body _ _ _ _ b => { b with values := b.values.set! 0 { miniValue with definition := .statement 0 0 } }
+    | _ => default)
+  let wellFormed := fun (p : Program) => ((ctx p).typing *> (ctx p).checkWellFormed) matches .ok ()
+  check "a byte constant of odd length is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.bytes 1 "abc")], ret⟩] 1))
+  check "a byte constant that is no hex is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.bytes 1 "zz")], ret⟩] 1))
+  check "a constant out of range is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1))
+  check "a constant in range is accepted" (wellFormed
+    (mini #[⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .return (some ⟨0, .copy⟩)⟩] 1))
+  check "a constant of another type than its value is rejected" (!wellFormed
+    (mini #[⟨#[], #[constant 0 (.bool 0 true)], ret⟩] 1))
+  check "a store of another type is rejected" (!wellFormed (mini
+    #[⟨#[], #[⟨0, .store ⟨.root 0, #[], 1⟩ ⟨0, .copy⟩⟩], ret⟩] 1
+    (roots := #[⟨.localSlot none, 1, .memory, true⟩])))
+  check "a zero-bit integer type is rejected"
+    (!(checkTypeTable { mini #[] 0 with types := #[{ u256Info with kind := .int 0 false }] } matches .ok ()))
+  check "a type that contains itself is rejected"
+    (!(checkTypeTable { mini #[] 0 with types := #[{ u256Info with kind := .tuple #[0] }] } matches .ok ()))
   -- Drops that can run, and bodies that cannot return (`checkExecutable`): f1 cannot return.
   let executable := fun (mayReturn : Bool) (blocks : Array Block) =>
     let p := mini blocks 2

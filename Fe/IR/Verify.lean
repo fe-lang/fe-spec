@@ -416,4 +416,138 @@ def typing : CheckM Unit := do
     c.terminator block.terminator
 
 end BodyCtx
+/-- The arguments a call of function `f` passes. -/
+def Program.arity (prog : Program) (f : FuncId) : Option Nat :=
+  match prog.funcs[f]? with
+  | some { kind := .body _ _ _ _ body, .. } => some body.paramCount
+  | some { kind := .intrinsic _ params _ _, .. } => some params.size
+  | none => none
+
+/-! ## What the interpreter relies on beyond `verify.rs`
+
+Each rule rules out a `malformed` the interpreter would otherwise reach. -/
+
+section
+variable (prog : Program)
+
+/-- The types a value of `ty` holds in place (not behind a pointer or capability). -/
+def containedTys (ty : TypeId) : Array TypeId :=
+  match kind? prog ty with
+  | some (.array elem _) => #[elem]
+  | some (.tuple fs) | some (.closure fs) => fs
+  | some (.struct fs) => fs.map (·.ty)
+  | some (.enum vs) => vs.flatMap (·.fields)
+  | _ => #[]
+
+/-- The type table: integer widths the EVM's are (`IntTy` needs a bit), and no type contains
+    itself (the codecs recurse over types with fuel `types.size + 1`). -/
+def checkTypeTable : CheckM Unit := do
+  for (info, i) in prog.types.zipIdx do
+    if let .int bits _ := info.kind then
+      checkThat ([8, 16, 32, 64, 128, 256].contains bits) fun _ =>
+        s!"type {i} ({info.name}): an integer of {bits} bits"
+  -- Depth by depth: a type at depth `types.size` lies on a cycle.
+  let mut frontier := (List.range prog.types.size).toArray
+  for _ in [0:prog.types.size] do
+    frontier := (frontier.flatMap (containedTys prog)).toList.eraseDups.toArray
+  checkThat frontier.isEmpty fun _ =>
+    s!"types that contain themselves: {frontier.toList.map (tyName prog)}"
+
+/-- A constant of its type (`constValue`). -/
+def checkConst (name : String) : ConstValue → CheckM Unit
+  | .unit => pure ()
+  | .bool ty _ => checkThat (isBool prog ty) fun _ => s!"{name}: a bool constant of {tyName prog ty}"
+  | .int ty n =>
+    match kind? prog ty with
+    | some (.int bits signed) =>
+      let fits := if signed then -(2 ^ (bits - 1) : Int) ≤ n.val && n.val < 2 ^ (bits - 1)
+        else 0 ≤ n.val && n.val < 2 ^ bits
+      checkThat fits fun _ => s!"{name}: constant {n.val} out of range"
+    | some (.string _) => checkThat (0 ≤ n.val && n.val < 2 ^ 256) fun _ =>
+        s!"{name}: string constant {n.val} out of range"
+    | _ => throw s!"{name}: an integer constant of {tyName prog ty}"
+  | .bytes ty hex => do
+    let digits := hex.toList
+    checkThat (digits.length % 2 == 0 && digits.all Char.isHexDigit) fun _ =>
+      s!"{name}: byte constant {hex} is no hex"
+    let len := digits.length / 2
+    match kind? prog ty with
+    | some (.string _) => checkThat (len ≤ 32) fun _ => s!"{name}: string constant longer than a word"
+    | some (.array elem n) => checkThat (kind? prog elem == some (.int 8 false) && n == len) fun _ =>
+        s!"{name}: byte array constant of {len} bytes for {tyName prog ty}"
+    | _ => checkThat ((prog.types[ty]?.map (·.dynString)).getD false) fun _ =>
+        s!"{name}: byte constant of {tyName prog ty}"
+  | .tuple _ elems | .struct _ elems | .array _ elems => elems.attach.forM fun ⟨e, _⟩ => checkConst name e
+  | .enum ty variant fields => do
+    let some (.enum variants) := kind? prog ty | throw s!"{name}: an enum constant of {tyName prog ty}"
+    checkThat (variant < variants.size) fun _ => s!"{name}: no variant {variant} of {tyName prog ty}"
+    fields.attach.forM fun ⟨e, _⟩ => checkConst name e
+
+end
+
+namespace BodyCtx
+variable (c : BodyCtx)
+
+/-- The drop elaboration in range: flags, the points of their updates, the drop statements it
+    describes, and the parts' paths (`Frame.applyFlags`, `Item.dropParts`). -/
+def checkDrops : CheckM Unit := do
+  let some drops := c.body.drops | pure ()
+  let statements := c.body.blocks.toList.flatMap (·.statements.toList)
+  let flag := fun (f : Nat) => checkThat (f < drops.flags.size) fun _ => s!"{c.name}: no drop flag {f}"
+  for update in drops.updates do
+    flag update.flag
+    checkThat (match update.«at» with
+      | .after s => statements.any (·.id == s)
+      | .blockStart b | .beforeTerminator b => b < c.body.blocks.size) fun _ =>
+      s!"{c.name}: a drop flag update at no point"
+  for d in drops.drops do
+    let some s := statements.find? (·.id == d.statement)
+      | c.fail s!"drop elaboration of no statement {d.statement}"
+    let ty ← match s.kind with
+      | .drop (.value v) => c.valueTy v
+      | .drop (.place p) => pure p.ty
+      | _ => c.fail s!"drop elaboration of statement {d.statement}, which is no drop"
+    for part in d.parts do
+      part.flags.forM flag
+      discard <| c.pathTy ty (part.path.toList.map fun
+        | .field f => .field f
+        | .variant v f => .variantField v f
+        | .index i => .index (.const i))
+
+def checkWellFormed : CheckM Unit := do
+  c.checkDrops
+  let projection := c.func.kind matches .body _ true _ _ _
+  for block in c.body.blocks do
+    for s in block.statements do
+      if let .define _ (.const (.value v)) := s.kind then checkConst c.prog c.name v
+      if let .define _ (.const (.ref _ _ (some v))) := s.kind then checkConst c.prog c.name v
+    match block.terminator with
+    -- A match covers every variant (`execTerminator`'s "no case for variant").
+    | .matchEnum _ enumTy cases none => do
+      let some (.enum variants) := kind? c.prog enumTy | pure ()
+      checkThat ((List.range variants.size).all fun v => cases.any (·.variant == v)) fun _ =>
+        s!"{c.name}: a match of {tyName c.prog enumTy} with no case for a variant"
+    | .yield .. => checkThat projection fun _ => s!"{c.name}: a yield in no projection"
+    | _ => pure ()
+  -- Entry parameters are inputs, and inputs are where `enter` puts them.
+  for (info, v) in c.body.values.zipIdx do
+    if info.definition matches .entryParam _ then
+      checkThat (c.body.inputs.any (·.target == .value v)) fun _ =>
+        s!"{c.name}: entry parameter v{v} is no input"
+  for input in c.body.inputs do
+    if let .root r := input.target then
+      let some root := c.body.roots[r]? | c.fail s!"no root r{r}"
+      checkThat (root.kind matches .localSlot _ | .paramPlace _) fun _ =>
+        s!"{c.name}: an input into root r{r}, which holds no input"
+  -- Entry locations: `locate(self, root, key)`, `get(word, offset)`, `set(word, offset, value)`.
+  for e in c.body.entries do
+    discard (kindOf c.prog c.name e.keyTy)
+    let arity := fun (f : FuncId) (n : Nat) => checkThat (c.prog.arity f == some n) fun _ =>
+      s!"{c.name}: f{f} of an entry location takes no {n} arguments"
+    arity e.locate 3
+    if let some codec := e.codec then
+      arity codec.get 2; arity codec.set 3
+
+end BodyCtx
+
 end Fe.IR
