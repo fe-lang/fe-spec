@@ -32,9 +32,10 @@ namespace Fe.Sem
 
 open Fe.IR Fe.Host
 
-variable {ρ σ : Type}
+variable {ρ σ : Type} {M : Type → Type} [Monad M] [MonadStateOf InterpState M]
+  [MonadExceptOf SpecError M] [MonadHost ρ σ M]
 
-def typeInfo (prog : Program) (ty : TypeId) : InterpM ρ σ TypeInfo :=
+def typeInfo (prog : Program) (ty : TypeId) : M TypeInfo :=
   expectSome s!"no type {ty}" prog.types[ty]?
 
 def intTy? (prog : Program) (ty : TypeId) : Option IntTy :=
@@ -42,7 +43,7 @@ def intTy? (prog : Program) (ty : TypeId) : Option IntTy :=
   | some { kind := .int bits signed, .. } => some ⟨bits, signed⟩
   | _ => none
 
-def intTyOf (prog : Program) (ty : TypeId) : InterpM ρ σ IntTy :=
+def intTyOf (prog : Program) (ty : TypeId) : M IntTy :=
   expectSome s!"type {ty} is no integer type" (intTy? prog ty)
 
 /-- `common::layout::enum_tag_bits`. -/
@@ -51,7 +52,7 @@ def enumTagBits (count : Nat) : Nat :=
   if max < 2 ^ 8 then 8 else if max < 2 ^ 16 then 16 else if max < 2 ^ 32 then 32 else 64
 
 /-- The type of the part `step` reaches of a value of `ty`. -/
-def stepTy (prog : Program) (ty : TypeId) (step : Step) : InterpM ρ σ TypeId := do
+def stepTy (prog : Program) (ty : TypeId) (step : Step) : M TypeId := do
   let info ← typeInfo prog ty
   match info.kind, step with
   | .tuple fields, .field i | .closure fields, .field i =>
@@ -96,17 +97,17 @@ def bytesNat (bytes : ByteArray) : Nat := bytes.foldl (fun acc b => acc * 256 + 
 def natBytes (n len : Nat) : ByteArray :=
   ⟨(List.range len).reverse.map (fun i => UInt8.ofNat (n / 256 ^ i % 256)) |>.toArray⟩
 
-def stateRead (host : Host ρ σ) : AddressSpace → Nat → InterpM ρ σ Nat
+def stateRead (host : Host ρ σ) : AddressSpace → Nat → M Nat
   | .storage, slot => liftHost (host.sload slot)
   | .transient, slot => liftHost (host.tload slot)
   | space, _ => malformed s!"slot of {repr space}"
 
-def stateWrite (host : Host ρ σ) : AddressSpace → Nat → Nat → InterpM ρ σ Unit
+def stateWrite (host : Host ρ σ) : AddressSpace → Nat → Nat → M Unit
   | .storage, slot, word => liftHost (host.sstore slot word)
   | .transient, slot, word => liftHost (host.tstore slot word)
   | space, _, _ => malformed s!"slot of {repr space}"
 
-def bytesRead (host : Host ρ σ) : AddressSpace → Nat → Nat → InterpM ρ σ ByteArray
+def bytesRead (host : Host ρ σ) : AddressSpace → Nat → Nat → M ByteArray
   | .memory, addr, len => liftHost (host.memRead addr len)
   | .calldata, addr, len => liftHost (host.callDataRead addr len)
   | .code, addr, len => liftHost (host.codeRead addr len)
@@ -137,7 +138,7 @@ def placementLane (p : Placement) : Option Lane :=
 
 /-- The integer type and value of the scalar a packed field of type `ty` holds: an integer, a
     `bool` (one byte), or a newtype's field. -/
-def packedScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (IntTy × Int)
+def packedScalar (prog : Program) : Nat → TypeId → Value → M (IntTy × Int)
   | 0, _, _ => malformed "type nesting"
   | fuel + 1, ty, v => do
     let info ← typeInfo prog ty
@@ -152,7 +153,7 @@ def packedScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (
 
 /-- The value of type `ty` at slot `slot` of `space`, in `lane` if it has one. -/
 def loadState (prog : Program) (host : Host ρ σ) :
-    Nat → AddressSpace → Nat → Option Lane → TypeId → InterpM ρ σ Value
+    Nat → AddressSpace → Nat → Option Lane → TypeId → M Value
   | 0, _, _, _, _ => malformed "type nesting"
   | fuel + 1, space, slot, lane, ty => do
     let info ← typeInfo prog ty
@@ -212,7 +213,7 @@ def loadState (prog : Program) (host : Host ρ σ) :
 
 /-- Store `v` of type `ty` at slot `slot` of `space`, in `lane` if it has one. -/
 def storeState (prog : Program) (host : Host ρ σ) :
-    Nat → AddressSpace → Nat → Option Lane → TypeId → Value → InterpM ρ σ Unit
+    Nat → AddressSpace → Nat → Option Lane → TypeId → Value → M Unit
   | 0, _, _, _, _, _ => malformed "type nesting"
   | fuel + 1, space, slot, lane, ty, v => do
     let info ← typeInfo prog ty
@@ -288,12 +289,12 @@ def storeState (prog : Program) (host : Host ρ σ) :
             (pending.foldl (fun w (off, bits) => w + bits * 2 ^ (8 * off)) 0)
     | _, _ => unsupported s!"store of {repr v} as {info.name} in contract state"
 
-def memLayout (info : TypeInfo) : InterpM ρ σ MemLayout :=
+def memLayout (info : TypeInfo) : M MemLayout :=
   expectSome s!"memory layout of {info.name}" info.memory
 
 /-- The value of type `ty` at byte address `addr` of `space` (memory, calldata or code). -/
 def loadBytes (prog : Program) (host : Host ρ σ) :
-    Nat → AddressSpace → Nat → TypeId → InterpM ρ σ Value
+    Nat → AddressSpace → Nat → TypeId → M Value
   | 0, _, _, _ => malformed "type nesting"
   | fuel + 1, space, addr, ty => do
     let info ← typeInfo prog ty
@@ -337,7 +338,7 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
 
 /-- Store `v` of type `ty` at byte address `addr` of memory. -/
 def storeBytes (prog : Program) (host : Host ρ σ) :
-    Nat → Nat → TypeId → Value → InterpM ρ σ Unit
+    Nat → Nat → TypeId → Value → M Unit
   | 0, _, _, _ => malformed "type nesting"
   | fuel + 1, addr, ty, v => do
     let info ← typeInfo prog ty
@@ -374,7 +375,7 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
     | _, _ => unsupported s!"store of {repr v} as {info.name} in memory"
 
 /-- The value of type `ty` that `r` reaches. -/
-def loadRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) : InterpM ρ σ Value :=
+def loadRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) : M Value :=
   match r with
   | .cell id path => readCell id path
   | .host space addr lane =>
@@ -385,7 +386,7 @@ def loadRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) : Inter
 
 /-- Store `v` of type `ty` where `r` reaches. -/
 def storeRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) (v : Value) :
-    InterpM ρ σ Unit :=
+    M Unit :=
   match r with
   | .cell id path => writeCell id path v
   | .host space addr lane =>

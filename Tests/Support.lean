@@ -1,5 +1,5 @@
 import Fe.IR.Json
-import Fe.Sem.Contract
+import Fe.Sem.Bounded
 import Fe.Host.Reference
 
 /-!
