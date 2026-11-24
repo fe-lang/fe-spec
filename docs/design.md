@@ -186,12 +186,11 @@ product casts as its field. `__bitcast` is the same rule.
 abbrev InterpM (ρ σ) := StateT InterpState (ExceptT SpecError (Fe.M ρ σ))
 ```
 
-`InterpState` holds the cells, the count of calls the statement in progress has made, and an
-optional step bound for tools (`fuel`; `none` for the semantics). `SpecError` is
-`unsupported (what)` (a construct not defined yet), `malformed (what)` (a program breaking the
-IR's invariants, including reaching an `Unreachable` terminator, a mismatched arity or part
-count, a missing layout or drop elaboration), `outOfFuel` (a tool's bound reached), or
-`pendingCall` (internal to the machine; never a run's outcome). It is a layer outside `Fe.M`,
+`InterpState` holds the cells. `SpecError` is `unsupported (what)` (a construct not defined
+yet) or `malformed (what)` (a program breaking the IR's invariants, including reaching an
+`Unreachable` terminator, a mismatched arity or part count, a missing layout or drop
+elaboration). The interpreter's helpers are polymorphic in the monad (`MonadHost`), run at
+`InterpM`. `SpecError` is a layer outside `Fe.M`,
 so it can never be mistaken for a Fe `Exit`; `Exit.stop` carries only the host world.
 
 ### Machine
@@ -209,14 +208,15 @@ by `run` from there is `run`. Everything structural (arithmetic, casts, codecs, 
 place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
 `types.size + 1`, and running out is `malformed`.
 
-* **Calls in the middle of a statement.** Locating a collection's entry (`StateIndex::locate`),
-  reading or writing an element a collection packs into a lane (`LaneCodec::get`/`set`), and
-  destroying a value (`Drop::drop`) are calls a statement makes in the middle of its work.
-  `callFor` returns the result of the statement's k-th call if the frame holds it; otherwise it
-  raises `pendingCall`, which `execStatement` catches: the interpreter state rolls back, the
-  machine makes the call (a frame whose pending result is `inner`), and when it returns the
-  statement is done again from its start with one more result. Everything a statement does
-  before its last call is a read, so doing it again changes nothing.
+* **Work items.** A statement whose work needs calls (locating a collection's entry, a packed
+  element's codec `get`/`set`, destructors, lane store-backs at `End`, return and halts) keeps
+  what is left of its work as items in its frame (`Frame.work`, `Item`); `step` does one item.
+  An item that needs a call pushes the callee's frame; its `Return` hands the value to the item
+  waiting for it. Nothing is done twice: the calls a statement needs run in the order it needs
+  them, each in the world the previous one left, and the statement's own work around them runs
+  once, reading each place when MIR reads it (a call's effect arguments in order, each located
+  and held before the next, `resolve_place_address`/`hold_lane`; a drop's parts in order, each
+  read where it lies right before its destructor, `drops.rs` `read_part`).
 * **Places.** A place resolves step by step (`walkPlace`): a cell reference extends its path; a
   storage reference moves by field placement, enum field slots and array strides, re-rooting in
   the space a part's type is pinned to after each step; a byte reference adds the memory
@@ -242,11 +242,13 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   the granted value. A session opened while one for the same value is open is `malformed`. `End`
   of a session pushes the suspended frame; the slide's `Return` stores back the session's lane
   copies. A frame that returns with a session or borrow open is `malformed`.
-* **Drops.** A drop destroys the parts its elaboration lists whose flags are set and whose types
-  have drop glue: a call of the type's `Drop::drop`, except for the destruction of a `Drop`
-  impl's own `self` whole (field-wise), or each field of a struct or tuple, or of the variant an
-  enum value is. Flags start as the elaboration says and are updated at block starts, after
-  statements and before terminators. A drop needing nothing reads nothing.
+* **Drops.** A drop destroys the parts its elaboration lists whose flags are set and, for each
+  variant field on the path, whose value is that variant: a part with drop glue is passed to its
+  type's `Drop::drop`, except the running `drop`'s own `self` (destroyed field-wise); otherwise
+  its components in order (the variant's fields, an array's elements, a struct's fields). The
+  spec is target-independent: every live part with drop glue is destroyed; `needs_drop::<T>()`
+  is the serialized per-target fact. Flags start as the elaboration says and are updated at block
+  starts, after statements and before terminators. A drop needing nothing reads nothing.
 * **Halts** (`ReturnData`, `Stop`, `SelfDestruct`): the data is read first, then every lane
   copy on the stack is stored back, innermost frame first and within a frame in creation order,
   then `Fe.M.stop`. Revert, panic and trap abort with nothing stored back. Slides do not run on a
@@ -287,6 +289,9 @@ store-back.
   (`emit_nonpayable_guard`); `decode_runtime_args(mut root)`; the arm body on `argFields` of the
   message, with the effects of the arm's plan; `ContractHost::return_value(mut root, result)` or
   a halt with no data.
+* The entry semantics take the runner of each call (`Runner`; `run` by default). Tools pass a
+  bounded one (`Fe/Sem/Bounded.lean`: `runBounded`, and `runChecked`, which checks typing after
+  every step); a bounded run that does not finish counts as diverging.
 * `initEntry`: non-payable check; if `init` takes arguments: revert with no data if
   `codesize < current_code_region_len`, copy the bytes after the region into fresh memory,
   `decoder_new()`, `decode_payload(mut decoder, view span)`, and take `argFields` of the tuple.
@@ -331,7 +336,7 @@ environment lists them.
 | Halt store-back order | Unwinding, by frame | Innermost frame first, within a frame by creation | `halts.rs` `flush`: the copies held on every path first, by local, then those held on some paths only (by their flags) | When two copies held at a halt would fail differently on store-back and one is held on some paths only. |
 | Halt unwinding | `Fe.M.unwind` of callees | Store back, then halt | The unwinding variant copies the return data to a fresh allocation first (`record_halt`) | `msize` only; not observable after the halt. |
 | `needs_drop::<T>()` | `ty_has_drop_glue` | `runtime_needs_drop` (serialized) | `runtime_needs_drop` | Exporter vs bytecode: branches on `needs_drop` in `core::ptr`. |
-| Destructors | Called | Called | On EVM a part whose `drop` has no effect is not destroyed | None: such a `drop` does nothing observable. |
+| Destructors | Called | Every live part with drop glue | On EVM a part whose `drop` has no effect is not destroyed (`runtime_needs_drop`) | A destructor that diverges, or a part whose read faults (an invalid enum tag): fe-spec diverges or fails where bytecode goes on. |
 | Dead-load elision | Executes the load | Executes every `Load` | Drops unused whole-root loads (`body.rs` 941–950, 4754–4775) | A dead load of an enum whose stored tag is out of range: `Panic(0x21)` in fe-spec, success in bytecode. |
 | Cells vs linear memory | Locals are Lean variables | Frame roots are abstract cells | Locals live in EVM memory/stack; scratch `0x00–0x40`, free-memory pointer | `msize()`, raw `mload` of unallocated memory, pointer values: allocation addresses differ (the reference host allocates from address 0 like `World.lean`). |
 | Init `codesize` check | Omitted | `codesize < current_code_region_len` reverts with no data (`synthetic.rs` 471–492) | Same as fe-spec | Exporter vs bytecode on truncated creation code. |
@@ -365,6 +370,11 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | Terminators, `Yield` (sessions, slides) | yes | yes |
 | Roots: all kinds; immutables during `init` | yes | yes |
 | Entry plan: runtime dispatch, arms, `init`, immutables | yes | yes |
+
+Checking (`Fe/IR/Check.lean`, `Fe/Sem/Typing.lean`): every corpus program passes `Program.check`,
+and the checked runner finds no ill-typed machine in any run. The typing of expressions and
+places by `verify.rs`'s rules, def-before-use along the control flow, and the proofs of
+preservation and of no-`malformed` are not done.
 
 Corpus (`scripts/probe-corpus.sh` over Fe's `crates/fe/tests/fixtures/fe_test` and the proofs
 repo's contracts): 260 of 260 contracts serialize. The probe (each `init` and arm with

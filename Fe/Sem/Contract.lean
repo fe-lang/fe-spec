@@ -49,33 +49,35 @@ def entryEffects (prog : Program) (host : Host ρ σ) (effects : Array EntryEffe
     | .usesParam _ => malformed s!"entry effect of provider {effect.provider}"
 
 /-- The entry of a recv arm. -/
-def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ σ Empty := do
+def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan)
+    (runner : Runner ρ σ := run prog host) : InterpM ρ σ Empty := do
   if !arm.payable then nonPayable host
   let root ← rootObject prog
   let args ← match arm.decode with
     | some decode => do
-      let .agg fields ← callFunc prog host decode #[root]
+      let .agg fields ← callFunc prog host decode #[root] (runner := runner)
         | malformed s!"{arm.name}: decoded message is no struct"
       arm.argFields.mapM fun field => expectSome s!"{arm.name}: no field {field}" fields[field]?
     | none => pure #[]
-  let result ← callFunc prog host arm.func args (← entryEffects prog host arm.effects)
+  let result ← callFunc prog host arm.func args (← entryEffects prog host arm.effects) runner
   match arm.returnValue with
   | some returnValue => do
-    let _ ← callFunc prog host returnValue #[root, result]
+    let _ ← callFunc prog host returnValue #[root, result] (runner := runner)
     malformed s!"{arm.name}: `return_value` returned"
   | none => liftHost (Fe.M.stop ByteArray.empty)
 
 /-- The runtime entry: the entry of the arm the call's selector picks. -/
-def runtime (prog : Program) (host : Host ρ σ) : InterpM ρ σ Empty := do
+def runtime (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run prog host) :
+    InterpM ρ σ Empty := do
   let arms := prog.contract.runtime.arms
   let otherwise : InterpM ρ σ Empty := match arms.find? (·.fallback) with
-    | some arm => armEntry prog host arm
+    | some arm => armEntry prog host arm runner
     | none => liftHost (Fe.M.revert ByteArray.empty)
   if (← liftHost (host.ctx .callDataSize)) < 4 then otherwise
   else
     let selector := bytesNat (← liftHost (host.callDataRead 0 32)) / 2 ^ 224
     match arms.find? (fun arm => !arm.fallback && arm.selector == some selector) with
-    | some arm => armEntry prog host arm
+    | some arm => armEntry prog host arm runner
     | none => otherwise
 
 /-- A `core::ptr::MemSpan` of `len` bytes at `addr`. -/
@@ -92,7 +94,8 @@ def spanValue (prog : Program) (ty : TypeId) (addr len : Nat) : InterpM ρ σ Va
     after its own region.  Returns the words of the immutable fields, which the deployed code
     holds after the runtime code (the deployed code is the runtime code region followed by
     them; the region's bytes are the host's). -/
-def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := do
+def initEntry (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run prog host) :
+    InterpM ρ σ ByteArray := do
   let plan := prog.contract.init
   if !plan.payable then nonPayable host
   let args ← match plan.decode with
@@ -104,10 +107,10 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
       let len := size - own
       let tail ← liftHost (host.alloc len)
       liftHost (host.memWrite tail (← liftHost (host.codeRead own len)))
-      let decoder ← callFunc prog host decode.decoderNew #[]
+      let decoder ← callFunc prog host decode.decoderNew #[] (runner := runner)
       let span ← spanValue prog decode.spanTy tail len
       -- `decode_payload` takes the decoder by `mut` access and the input by view.
-      let .agg fields ← callFunc prog host decode.decodePayload #[decoder, span]
+      let .agg fields ← callFunc prog host decode.decodePayload #[decoder, span] (runner := runner)
         | malformed "decoded constructor arguments are no tuple"
       plan.argFields.mapM fun field =>
         expectSome s!"init: no field {field} of the decoded arguments" fields[field]?
@@ -127,7 +130,7 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
     | _ => do
       let given ← expectSome "an entry effect" (← entryEffects prog host #[effect])[0]?
       pure (given, none)
-  let _ ← callFunc prog host plan.func args (effects.map (·.1))
+  let _ ← callFunc prog host plan.func args (effects.map (·.1)) runner
   -- Each immutable field, at its word of the buffer, as it lies in memory
   -- (`serialize_init_immutables_into_buffer`).
   (effects.filterMap (·.2)).forM fun (field, cell) => do

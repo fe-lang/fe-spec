@@ -665,6 +665,29 @@ def callTests : TestM Unit := do
       (call p (calldata 0x11 [6]) w { callees := [(6, .reverts (word 9))] }) (word 9))
   | o => check "trust init" false (describe o)
 
+/-! ## The second code review's scenarios (`tests/fixtures/ir/review2.fe`)
+
+By hand from the source: destructors run in order, each part read right before its destructor
+(`drops.rs`); a `SolArray<u8>` packs its elements into lanes its codec reads and writes. -/
+
+def review2Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review2.json"
+  let arm := fun (sig : String) (args : List Nat) => call p (calldata (sel sig) args) {}
+  check "array elements are destroyed in order" (reverts (arm "array()" []) (assertData "one"))
+    (describe (arm "array()" []))
+  check "fields are destroyed in order" (reverts (arm "fields(uint256)" [1]) (assertData "one"))
+  check "the second field" (reverts (arm "fields(uint256)" [0]) (assertData "two"))
+  check "a forgotten field is not destroyed" (stopsWith (arm "forgotten()" []) (word 0))
+    (describe (arm "forgotten()" []))
+  check "a payload is destroyed in its variant" (reverts (arm "option(bool)" [1]) (assertData "two"))
+  check "no payload, nothing destroyed" (stopsWith (arm "option(bool)" [0]) (word 0))
+  check "packed elements" (stopsWith (arm "push(uint8)" [7]) (word 2008))
+    (describe (arm "push(uint8)" [7]))
+  check "a mut borrow of a packed element" (stopsWith (arm "bump()" []) (word 6))
+    (describe (arm "bump()" []))
+  check "pop clears an element" (stopsWith (arm "pop()" []) (word 1001))
+    (describe (arm "pop()" []))
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -677,6 +700,7 @@ def main : IO UInt32 := do
     loopsTests
     laneTests
     reviewTests
+    review2Tests
     immutablesTests
     callTests
     erc20Tests

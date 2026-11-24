@@ -1,11 +1,12 @@
 import Tests.Support
+import Fe.IR.Check
 
 /-!
 # The coverage probe
 
 `lake exe fe-spec-probe FILE.json…` runs each serialized contract on the reference host: `init`
 with zero-filled arguments, then each recv arm with zero-filled arguments of its ABI head's
-shape, each call bounded in steps, and prints the outcome class of each:
+shape, each call bounded in steps (`runBounded`; a call that does not finish counts as diverging), and prints the outcome class of each:
 `returned`, `reverted`, `panicked(code)`, `static`, `trap`, `oob`, `unsupported(what)`,
 `malformed(what)` or `diverged-under-fuel`, and a summary.
 -/
@@ -35,20 +36,27 @@ def classify {α : Type} : Outcome α → String
   | .exit .oob => "oob"
   | .spec (.unsupported what) => s!"unsupported({what})"
   | .spec (.malformed what) => s!"malformed({what})"
-  | .spec .outOfFuel => "diverged-under-fuel"
-  | .spec (.pendingCall ..) => "malformed(a pending call escaped)"
-  | .diverged => "diverged"
+  | .diverged => "diverged-under-fuel"
 
 def fuel : Nat := 1000000
 
 def main (args : List String) : IO UInt32 := do
+  -- `--checked`: check after every step that every value is of its type.
+  let (checked, args) := match args with
+    | "--checked" :: rest => (true, rest)
+    | rest => (false, rest)
   let mut counts : Std.HashMap String Nat := {}
   for path in args do
     let prog ← loadProgram path
+    if let .error what := prog.check then
+      IO.println s!"{path} check: {what}"
+      counts := counts.insert "check failed" (counts.getD "check failed" 0 + 1)
+    let runner : Runner Reference.Env Reference.World :=
+      if checked then runChecked prog Reference.host fuel else runBounded fuel prog Reference.host
     let initWords := headWords prog 64 prog.contract.init.argsTy
     let creation : ByteArray := ⟨#[0xfe, 0xfe, 0xfe, 0xfe]⟩
     let code := creation ++ ⟨Array.replicate (32 * initWords) 0⟩
-    let init := classify (execWith { fuel := some fuel } (initEntry prog Reference.host)
+    let init := classify (exec (initEntry prog Reference.host runner)
       { code, codeRegionLen := creation.size } {})
     IO.println s!"{path} init: {init}"
     let initKey := (init.takeWhile (· != '(')).toString
@@ -56,7 +64,7 @@ def main (args : List String) : IO UInt32 := do
     for arm in prog.contract.runtime.arms do
       let words := headWords prog 64 arm.argsTy
       let data := calldata (arm.selector.getD 0) (List.replicate words 0)
-      let o := classify (execWith { fuel := some fuel } (runtime prog Reference.host)
+      let o := classify (exec (runtime prog Reference.host runner)
         { calldata := data } {})
       IO.println s!"{path} {arm.name}: {o}"
       let key := (o.takeWhile (· != '(')).toString
