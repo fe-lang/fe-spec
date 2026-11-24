@@ -381,11 +381,9 @@ def expr (result : ValueId) (e : Expr) : CheckM Unit := do
     checkThat (effectArgs.size == required.size) fun _ =>
       s!"{c.name}: {callee.name} requires {required.size} effects, given {effectArgs.size}"
     let expected := funcResult callee
-    -- `structural_types_are_boundary_compatible` strips no capability at the top: both are
-    -- capabilities or neither is.
-    let isCap := fun (ty : TypeId) => kind? c.prog ty matches some (.capability ..)
-    typed (kind? c.prog expected == some .never ||
-      isCap resultTy == isCap expected && c.boundaryCompatible c.fuel resultTy expected)
+    -- The result is of the callee's result type: `Return` defines the caller's value with the
+    -- callee's value as it is (no coercion at return).
+    typed (kind? c.prog expected == some .never || resultTy == expected)
   -- `verify_repack` checks the mapping against the types' leaves; the interpreter forwards the
   -- value (as MIR does), which needs the types to be of one shape.
   | .structuralRepack v _ => typed (c.sameShape c.fuel (← c.operandTy v) resultTy)

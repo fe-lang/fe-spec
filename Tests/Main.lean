@@ -884,6 +884,13 @@ def review3Tests : TestM Unit := do
   -- Iterating a packed array: elements 1, 2, 3, each bumped by 10 through a `mut` loop.
   let sweep := arm "sweep()" [] {}
   check "iterating a packed array" (stopsWith sweep (word 36013)) (describe sweep)
+  -- Review 5 (C2.1): `locate` gives offset 256 for key 32; the checked runner finds every step
+  -- well-typed (an entry lane's offset is any word).
+  let checkedPut := exec (runtime p Reference.host (runChecked p Reference.host 100000))
+    { calldata := calldata (sel "put(uint256,uint8)") [32, 0] } {}
+  check "a packed element at offset 256, checked" (match checkedPut with
+    | .spec _ => false
+    | _ => true) (describe checkedPut)
   -- `panic_with_value(v)` reverts with `v`'s encoding, a word.
   let fail := arm "fail(uint256)" [77] {}
   check "a panic with a value" (reverts fail (word 77)) (describe fail)

@@ -8,7 +8,9 @@ import Fe.IR.Check
 with zero-filled arguments, then each recv arm with zero-filled arguments of its ABI head's
 shape, each call bounded in steps (`runBounded`; a call that does not finish counts as diverging), and prints the outcome class of each:
 `returned`, `reverted`, `panicked(code)`, `static`, `trap`, `oob`, `unsupported(what)`,
-`malformed(what)` or `diverged-under-fuel`, and a summary.
+`malformed(what)`, `obligation(what)` or `diverged-under-fuel`, and a summary.  With
+`--patterns` (after `--checked`), each arm also runs with every argument word 1, 32, 255 and all
+ones.
 -/
 
 open Fe.IR Fe.Sem Fe.Host Tests
@@ -46,6 +48,10 @@ def main (args : List String) : IO UInt32 := do
   let (checked, args) := match args with
     | "--checked" :: rest => (true, rest)
     | rest => (false, rest)
+  -- `--patterns`: also run each arm with every argument word 1, 32, 255 and all ones.
+  let (patterns, args) := match args with
+    | "--patterns" :: rest => ([1, 32, 255, 2 ^ 256 - 1], rest)
+    | rest => ([], rest)
   let mut counts : Std.HashMap String Nat := {}
   for path in args do
     let prog ← loadProgram path
@@ -70,6 +76,12 @@ def main (args : List String) : IO UInt32 := do
       IO.println s!"{path} {arm.name}: {o}"
       let key := (o.takeWhile (· != '(')).toString
       counts := counts.insert key (counts.getD key 0 + 1)
+      for w in patterns do
+        let o := classify (exec (runtime prog Reference.host runner)
+          { calldata := calldata (arm.selector.getD 0) (List.replicate words w) } {})
+        IO.println s!"{path} {arm.name} [{w}]: {o}"
+        let key := (o.takeWhile (· != '(')).toString
+        counts := counts.insert key (counts.getD key 0 + 1)
   for (k, n) in counts.toList do
     IO.println s!"summary {k}: {n}"
   pure 0
