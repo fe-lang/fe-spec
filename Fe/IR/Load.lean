@@ -2,6 +2,7 @@ import Lean.Elab.Command
 import Lean.Elab.Deriving.ToExpr
 import Lean.Meta.Tactic.Simp.Attr
 import Fe.IR.Json
+import Fe.Sem.Lemmas.Attr
 
 /-!
 # Programs as Lean constants
@@ -15,7 +16,7 @@ kernel and `simp` can work with:
 * `p.contractPlan : Contract`;
 * `p : Program`, assembled from them, so that no single term holds the whole program.
 
-and `rfl` lemmas, all `@[simp]`, that reduce a lookup with a literal index to the named
+and `rfl` lemmas, in the simp set `fe_prog`, that reduce a lookup with a literal index to the named
 constant without unfolding the rest of the program:
 
 * `p.types_get_i : p.types[i]? = some p.ty_i`, `p.funcs_get_i : p.funcs[i]? = some p.fn_i`,
@@ -139,11 +140,12 @@ def addDefn (name : Name) (type value : Lean.Expr) : CoreM Unit := do
 /-- Add `name : type`, an equation proved by `Eq.refl` and checked by the kernel, as a `simp`
     lemma. -/
 def addRflSimpType (name : Name) (type : Lean.Expr) : MetaM Unit := do
-  let some (α, lhs, _) := type.eq? | throwError "fe_program: {name} is no equation"
-  let u ← getLevel α
-  addDecl (Declaration.thmDecl {
-    name, levelParams := [], type, value := mkApp2 (mkConst ``Eq.refl [u]) α lhs })
-  addSimpTheorem simpExtension name (post := true) (inv := false) .global (prio := eval_prio default)
+  let value ← forallTelescope type fun xs body => do
+    let some (α, lhs, _) := body.eq? | throwError "fe_program: {name} is no equation"
+    mkLambdaFVars xs (mkApp2 (mkConst ``Eq.refl [← getLevel α]) α lhs)
+  addDecl (Declaration.thmDecl { name, levelParams := [], type, value })
+  let some ext ← getSimpExtension? `fe_prog | throwError "fe_program: no simp set `fe_prog`"
+  addSimpTheorem ext name (post := true) (inv := false) .global (prio := eval_prio default)
 
 /-- `addRflSimpType` of `lhs = rhs`. -/
 def addRflSimpEq (name : Name) (lhs rhs : Lean.Expr) : MetaM Unit := do
@@ -181,7 +183,7 @@ open Load in
   let n := fun (s : String) => base ++ Name.mkSimple s
   let nId := fun (s : String) => mkIdent (n s)
   let pId := mkIdent base
-  liftTermElabM do
+  liftTermElabM <| withTheReader Core.Context (fun c => { c with maxRecDepth := 100000 }) do
     -- The parts.
     let tyNames := (List.range prog.types.size).toArray.map fun i => n s!"ty_{i}"
     for h : i in [0:prog.types.size] do
@@ -214,9 +216,17 @@ open Load in
     addRflSimp (n "contract_eq") (← `(($pId).contract = $(nId "contractPlan")))
     for i in [0:prog.types.size] do
       addRflSimp (n s!"types_get_{i}") (← `(($pId).types[$(quote i)]? = some $(nId s!"ty_{i}")))
+      let tyE := mkConst (n s!"ty_{i}")
+      let info := prog.types[i]!
+      -- A type is small: it unfolds to its literal, so that a `match` on it reduces.
+      addRflSimpEq (n s!"ty_{i}_eq") tyE (toExpr info)
+      addRflSimp (n s!"types_getElem_{i}")
+        (← `(∀ h : $(quote i) < ($pId).types.size, ($pId).types[$(quote i)]'h = $(nId s!"ty_{i}")))
     for h : i in [0:prog.funcs.size] do
       let fn := nId s!"fn_{i}"
       addRflSimp (n s!"funcs_get_{i}") (← `(($pId).funcs[$(quote i)]? = some $fn))
+      addRflSimp (n s!"funcs_getElem_{i}")
+        (← `(∀ h : $(quote i) < ($pId).funcs.size, ($pId).funcs[$(quote i)]'h = $fn))
       addRflSimp (n s!"fn_{i}_name") (← `(($fn).name = $(quote prog.funcs[i].name)))
       match prog.funcs[i].kind with
       | .body owner projection dropImpl result body =>
@@ -238,6 +248,8 @@ open Load in
           let blkE := mkConst (n s!"fn_{i}_blk_{j}")
           let block := body.blocks[j]
           addRflSimp (n s!"fn_{i}_body_blocks_get_{j}") (← `(($b).blocks[$(quote j)]? = some $blk))
+          addRflSimp (n s!"fn_{i}_body_blocks_getElem_{j}")
+            (← `(∀ h : $(quote j) < ($b).blocks.size, ($b).blocks[$(quote j)]'h = $blk))
           for (field, value) in [(``Block.params, toExpr block.params),
               (``Block.statements, toExpr block.statements),
               (``Block.terminator, toExpr block.terminator)] do

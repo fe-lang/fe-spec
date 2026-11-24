@@ -1,0 +1,122 @@
+import Fe.Sem.Lemmas.Run
+
+/-!
+# Symbolic execution tactics
+
+On a goal about a run from an interpreter state, `((run prog host m).run s).run = …`, of a
+loaded program (`fe_program`, whose lookup lemmas are the simp set `fe_prog`):
+
+* `fe_look`: resolve the innermost frame's block and statement (`step` and the lookups only).
+* `fe_simp`: do the statement or terminator found: the interpreter's definitions, the monad
+  lemmas (`fe_sem`), and the array and arithmetic facts they need, with `simp only`.
+* `fe_step`: one machine step: `go_run`, then `fe_look`, then `fe_simp`.
+* `fe_run`: `fe_step` until the goal no longer has a `run` to unfold at its head (the machine
+  returned, or the step stopped at a branch on a symbolic condition, which the user splits).
+
+`fe_look` runs before the definitions are unfolded so that `simp` meets a concrete statement:
+unfolding `statementWork` on a statement still behind a lookup unfolds all of its cases, and
+costs ten times as much.
+-/
+
+namespace Fe.Sem
+
+open Lean Meta Simp
+
+/-- Whether `e` is closed: no free or meta variables, so that evaluating it is safe and
+    terminates on the program's data. -/
+private def closed (e : Lean.Expr) : Bool := !e.hasFVar && !e.hasMVar && !e.hasLooseBVars
+
+/-- A `BEq` test of closed values (derived `BEq` on IR constructors), by evaluation. -/
+simproc_decl fe_closed_beq (BEq.beq _ _) := fun e => do
+  unless closed e do return .continue
+  let r ← withTransparency .all <| whnf e
+  if r.isConstOf ``Bool.true || r.isConstOf ``Bool.false then
+    return .done { expr := r }
+  return .continue
+
+/-- Whether the closed proposition `c` holds, with its proof, by evaluating `decide` with an
+    instance synthesized afresh (the instance in the goal may have been transported by `simp`
+    through `propext`, where evaluation gets stuck). -/
+private def decideClosed (c : Lean.Expr) : MetaM (Option (Bool × Lean.Expr)) := do
+  unless closed c do return none
+  let .some inst ← trySynthInstance (mkApp (mkConst ``Decidable) c) | return none
+  let d ← withTransparency .all <| whnf (mkApp2 (mkConst ``Decidable.decide) c inst)
+  let refl := fun (b : Name) => mkApp2 (mkConst ``Eq.refl [1]) (mkConst ``Bool) (mkConst b)
+  if d.isConstOf ``Bool.true then
+    return some (true, mkApp3 (mkConst ``of_decide_eq_true) c inst (refl ``Bool.true))
+  if d.isConstOf ``Bool.false then
+    return some (false, mkApp3 (mkConst ``of_decide_eq_false) c inst (refl ``Bool.false))
+  return none
+
+/-- `decide` of a closed proposition, by evaluation. -/
+simproc_decl fe_closed_decide (Decidable.decide _) := fun e => do
+  let_expr Decidable.decide c inst := e | return .continue
+  let some (b, h) ← decideClosed c | return .continue
+  if b then
+    return .done { expr := mkConst ``Bool.true, proof? := some (mkApp3 (mkConst ``decide_eq_true) c inst h) }
+  return .done { expr := mkConst ``Bool.false, proof? := some (mkApp3 (mkConst ``decide_eq_false) c inst h) }
+
+/-- A conditional on a closed decidable proposition, by evaluating the decision. -/
+simproc_decl fe_closed_ite (ite _ _ _) := fun e => do
+  let_expr ite α c inst t f := e | return .continue
+  let some (b, h) ← decideClosed c | return .continue
+  let u ← getLevel α
+  if b then
+    return .done { expr := t, proof? := some (mkApp6 (mkConst ``if_pos [u]) c inst h α t f) }
+  return .done { expr := f, proof? := some (mkApp6 (mkConst ``if_neg [u]) c inst h α t f) }
+
+/-- A dependent conditional on a closed decidable proposition, by evaluating the decision. -/
+simproc_decl fe_closed_dite (dite _ _ _) := fun e => do
+  let_expr dite α c inst t f := e | return .continue
+  let some (b, h) ← decideClosed c | return .continue
+  let u ← getLevel α
+  if b then
+    return .done { expr := mkApp t h, proof? := some (mkApp6 (mkConst ``dif_pos [u]) c inst h α t f) }
+  return .done { expr := mkApp f h, proof? := some (mkApp6 (mkConst ``dif_neg [u]) c inst h α t f) }
+
+/-- The lookups of `step` only. -/
+syntax "fe_look" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
+macro_rules | `(tactic| fe_look) => `(tactic| fe_look [])
+macro_rules | `(tactic| fe_look [$ts,*]) => `(tactic| simp only [fe_closed_beq, fe_closed_decide, fe_closed_ite, fe_closed_dite, $ts,*, fe_prog, fe_sem,
+  step, Option.bind_eq_bind, Option.bind_some, pure_bind, bind_assoc, List.getElem?_toArray,
+  List.getElem?_cons_zero, List.getElem?_cons_succ])
+
+/-- The interpreter's definitions for the statement or terminator at hand. -/
+syntax "fe_simp" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
+macro_rules | `(tactic| fe_simp) => `(tactic| fe_simp [])
+macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, fe_closed_decide, fe_closed_ite, fe_closed_dite, $ts,*,
+  -- monad and program
+  fe_prog, fe_sem, pure_bind, bind_assoc, Option.bind_eq_bind, Option.bind_some,
+  Bool.false_eq_true, Bool.true_and, Bool.and_true, Bool.and_false, Bool.false_and, Bool.not_true,
+  Bool.not_false, and_self, and_true, true_and, and_false, false_and, not_true_eq_false,
+  not_false_eq_true, decide_true, decide_false, ite_true, ite_false, dite_true, dite_false,
+  -- arrays and lists of literals
+  Array.getElem?_setIfInBounds, Array.size_setIfInBounds, Array.getElem?_set, Array.size_set, Array.size_replicate, Array.getElem?_replicate,
+  Array.size_push, Array.getElem?_push, Array.getElem_set, List.getElem?_toArray,
+  List.getElem?_cons_zero, List.getElem?_cons_succ, List.size_toArray, List.length_cons,
+  List.length_nil, List.foldlM_toArray', List.foldlM_nil, List.foldlM_cons, Array.foldlM_empty,
+  List.mapM_toArray, List.mapM_nil, List.mapM_cons, List.forM_toArray', List.forM_nil,
+  List.forM_cons, List.find?_toArray, List.find?_cons, List.find?_nil, List.zip_toArray,
+  List.zip_cons_cons, List.zip_nil_left, List.zip_nil_right, List.map_toArray, List.map_cons,
+  List.map_nil, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none,
+  -- the machine
+  execStatement, statementWork, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
+  Frame.define, Frame.next, Frame.applyFlags, typeInfo, intTyOf, intTy?, constValue,
+  binaryValue, unaryValue, liftOp, materialize, enumValue,
+  -- arithmetic
+  IntTy.arith, IntTy.checked, IntTy.fits, IntTy.min, IntTy.max, IntTy.bitwise, IntTy.shr,
+  IntTy.shl, IntTy.pattern, IntTy.ofPattern, IntTy.wrap, IntTy.compare, IntTy.neg, IntTy.bitNot,
+  Int.reducePow, Int.reduceSub, Int.reduceAdd, Int.reduceNeg, Nat.reducePow, Nat.reduceSub,
+  Nat.reduceAdd, Nat.reduceMul, Nat.ToInt.natCast_ofNat, Int.reduceMod, Int.reduceToNat, Nat.reduceMod])
+
+/-- One machine step. -/
+syntax "fe_step" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
+macro_rules | `(tactic| fe_step) => `(tactic| fe_step [])
+macro_rules | `(tactic| fe_step [$ts,*]) => `(tactic| (rw [go_run]; fe_look [$ts,*]; fe_simp [$ts,*]))
+
+/-- Machine steps while there is a run to unfold. -/
+syntax "fe_run" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
+macro_rules | `(tactic| fe_run) => `(tactic| fe_run [])
+macro_rules | `(tactic| fe_run [$ts,*]) => `(tactic| repeat fe_step [$ts,*])
+
+end Fe.Sem
