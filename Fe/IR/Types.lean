@@ -43,11 +43,12 @@ structure VariantInfo where
   deriving Repr, BEq, Inhabited
 
 /-- The shape of a type.  `item` is a zero-sized function or contract item; `constArg` a type
-    argument that is a value, such as an array length, which only appears as a type argument. -/
+    argument that is a value, such as an array length, which only appears as a type argument;
+    `string` is a fixed `String<capacity>` (the capacity where the compiler has evaluated it). -/
 inductive TyKind where
   | never
   | bool
-  | string
+  | string (capacity : Option Nat)
   | item
   | constArg
   | int (bits : Nat) (signed : Bool)
@@ -106,6 +107,9 @@ structure TypeInfo where
   pinned : Option AddressSpace
   dynString : Bool
   dropGlue : Bool
+  /-- Whether destroying a value of the type does anything on the target: the compiler's
+      `runtime_needs_drop`, which `core::mem::needs_drop` is. -/
+  needsDrop : Bool
   /-- The `Drop::drop` instance that destroys a value of the type, if it implements `Drop`. -/
   dropImpl : Option FuncId
   deriving Repr, BEq, Inhabited

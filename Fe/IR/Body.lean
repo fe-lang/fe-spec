@@ -128,7 +128,7 @@ inductive SConst where
   | value (value : ConstValue)
   | description (value : ConstValue)
   | evidence (value : ConstValue)
-  | invalid (value : ConstValue)
+  | invalid
   | «ref» (func : FuncId) (ty : TypeId) (value : Option ConstValue)
   deriving Repr, BEq, Inhabited
 
@@ -355,6 +355,8 @@ structure EntryLocate where
 
 /-- `NormalizedBody`, with its inputs and the drop and entry facts it needs. -/
 structure Body where
+  /-- The number of arguments a caller passes: a recv arm one for each of its bindings. -/
+  paramCount : Nat
   inputs : Array Input
   values : Array ValueInfo
   roots : Array RootInfo

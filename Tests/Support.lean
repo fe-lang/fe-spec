@@ -67,4 +67,14 @@ def call (prog : Program) (calldata : ByteArray) (world : Reference.World) (env 
     Outcome Empty :=
   exec (runtime prog Reference.host) { env with calldata } { world with memory := ByteArray.empty }
 
+/-- The deployed code a deployment's result makes: a stand-in for the runtime code region,
+    followed by the immutable fields' words `initEntry` returns. -/
+def deployedCode (immutables : ByteArray) : ByteArray := ⟨#[0xfe, 0xfe, 0xfe, 0xfe]⟩ ++ immutables
+
+/-- Call the contract a deployment returned `immutables` for, in a world whose storage is
+    `world`'s. -/
+def callDeployed (prog : Program) (immutables : ByteArray) (calldata : ByteArray)
+    (world : Reference.World) (env : Reference.Env := {}) : Outcome Empty :=
+  call prog calldata world { env with code := deployedCode immutables }
+
 end Tests

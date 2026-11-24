@@ -76,8 +76,6 @@ structure Frame where
 structure Machine where
   /-- The frames, innermost first. -/
   frames : List Frame
-  /-- The lane copies the entry code that started the run holds for its call. -/
-  held : Array LaneCopy := #[]
   deriving Inhabited
 
 namespace Frame
@@ -91,8 +89,16 @@ def value (fr : Frame) (v : ValueId) : InterpM ρ σ Value :=
 def valueTy (fr : Frame) (v : ValueId) : InterpM ρ σ TypeId :=
   (·.ty) <$> expectSome s!"no value v{v}" fr.body.values[v]?
 
+/-- The frame with `v` defined as `x`.  A temporary or a capability's representation made for
+    `v` is made anew where its place is next named: MIR writes the value into the root's slot at
+    every definition of `v`. -/
 def define (fr : Frame) (v : ValueId) (x : Value) : InterpM ρ σ Frame :=
-  if h : v < fr.env.size then pure { fr with env := fr.env.set v (some x) h }
+  if h : v < fr.env.size then
+    let roots := (fr.roots.zip fr.body.roots).map fun (r, info) =>
+      match info.kind with
+      | .temporary source | .capabilityRepresentation source => if source == v then none else r
+      | _ => r
+    pure { fr with env := fr.env.set v (some x) h, roots }
   else malformed s!"definition of v{v}, which the body does not have"
 
 def setRoot (fr : Frame) (root : RootId) (r : Ref) : InterpM ρ σ Frame :=
@@ -232,7 +238,13 @@ def refStep (prog : Program) (fr : Frame) (r : Ref) (ty : TypeId) (step : Step) 
           let stride := (← memLayout (← typeInfo prog part)).size
           pure (Ref.host space ((addr + n * stride) % wordMod) none)
         | _, _ => unsupported s!"step {repr step} of {info.name} in {repr space}"
-    | .entryLane .. => unsupported "a part of an element a collection packs into a lane"
+    | .entryLane space slot offset get set elementTy path => do
+      let cellStep ← match step with
+        | .field i => pure (CellStep.field i)
+        | .variantField v i => pure (CellStep.variant v i)
+        | .index index => CellStep.index <$> indexNat fr index
+        | .entry _ => malformed "an entry step outside `walkPlace`"
+      pure (Ref.entryLane space slot offset get set elementTy (path ++ [cellStep]))
   pure (pinRef prog part r', part)
 
 /-- The value the next call of the statement in progress returns: a statement that locates an
@@ -271,7 +283,7 @@ def entryRef (prog : Program) (fr : Frame) (r : Ref) (ty : TypeId) (key : ValueI
   let .agg #[.int at_, .int offset] := location | malformed "a location of no slot and offset"
   let space := entry.space.getD space
   let r := match entry.codec with
-    | some codec => Ref.entryLane space at_.toNat offset.toNat codec.get codec.set entry.entryTy
+    | some codec => Ref.entryLane space at_.toNat offset.toNat codec.get codec.set entry.entryTy []
     | none => Ref.host space at_.toNat none
   pure (pinRef prog entry.entryTy r, entry.entryTy)
 
@@ -321,8 +333,9 @@ def resolvePlace (prog : Program) (fr : Frame) (place : Place) : InterpM ρ σ (
 def loadAt (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) (ty : TypeId) :
     InterpM ρ σ Value :=
   match r with
-  | .entryLane space slot offset get _ _ => do
-    callFor fr get #[.int (← stateRead host space slot), .int offset]
+  | .entryLane space slot offset get _ _ path => do
+    let element ← callFor fr get #[.int (← stateRead host space slot), .int offset]
+    expect (element.get path)
   | r => loadRef prog host r ty
 
 /-- Store `v` of type `ty` at `r`; an element a collection packs is stored as the word its
@@ -330,8 +343,13 @@ def loadAt (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) (ty : Typ
 def storeAt (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) (ty : TypeId) (v : Value) :
     InterpM ρ σ Unit :=
   match r with
-  | .entryLane space slot offset _ set _ => do
-    let .int word ← callFor fr set #[.int (← stateRead host space slot), .int offset, v]
+  | .entryLane space slot offset get set _ path => do
+    let word := ← stateRead host space slot
+    -- A part of the element is written into the element as it is.
+    let element ← if path.isEmpty then pure v else do
+      let element ← callFor fr get #[.int word, .int offset]
+      expect (element.set path v)
+    let .int word ← callFor fr set #[.int word, .int offset, element]
       | malformed "a lane codec's `set` returned no word"
     stateWrite host space slot word.toNat
   | r => storeRef prog host r ty v
@@ -353,12 +371,14 @@ def frameCopies : Nat → Frame → InterpM ρ σ (Array LaneCopy)
       pure (acc ++ (← frameCopies fuel suspended) ++ copies)
     pure (((fr.pending.map (·.copies)).getD #[]) ++ sessions ++ fr.borrows.map (·.2))
 
-/-- Store back every lane copy held on the call stack, innermost frame first, then the entry
-    code's: what a successful halt does before it halts.  A session's slide does not run. -/
+/-- Store back every lane copy held on the call stack, innermost frame first, and within a
+    frame (with the sessions it holds, which MIR inlines into it) in the order the copies were
+    made (`halts.rs` collects a body's held copies by local, in creation order): what a
+    successful halt does before it halts.  A session's slide does not run. -/
 def storeBackAll (prog : Program) (host : Host ρ σ) (m : Machine) : InterpM ρ σ Unit := do
-  let copies ← m.frames.foldlM (init := #[]) fun acc fr => do
-    pure (acc ++ (← frameCopies (m.frames.length + 1024) fr))
-  (copies ++ m.held).forM (storeBack prog host)
+  m.frames.forM fun fr => do
+    let copies ← frameCopies (m.frames.length + 1024) fr
+    (copies.qsort (·.cell < ·.cell)).forM (storeBack prog host)
 
 /-- A value of `ty` with the one-field products around a scalar peeled off: the scalar's type
     and value. -/
@@ -387,7 +407,7 @@ def ofWord (prog : Program) (ty : TypeId) (w : Nat) : InterpM ρ σ Value := do
   | .int bits signed => pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern w))
   | .bool => pure (.bool (w != 0))
   | .ptr .. => pure (.ptr w)
-  | .string => pure (.word w)
+  | .string _ => pure (.word w)
   | _ =>
     match fieldTys info with
     | some #[field] => do pure (.agg #[← ofWord' field])
@@ -411,9 +431,9 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .bool, .int .., .bool b => pure (.int (if b then 1 else 0))
     | .int .., .bool, .int n => pure (.bool (n != 0))
     | .bool, .bool, v => pure v
-    | .string, .int bits signed, .word w => pure (.int ((⟨bits, signed⟩ : IntTy).wrap w))
-    | .int .., .string, .int n => pure (.word (n % (wordMod : Int)).toNat)
-    | .string, .string, v => pure v
+    | .string _, .int bits signed, .word w => pure (.int ((⟨bits, signed⟩ : IntTy).wrap w))
+    | .int .., .string _, .int n => pure (.word (n % (wordMod : Int)).toNat)
+    | .string _, .string _, v => pure v
     | _, _, .agg #[x] =>
       match fieldTys fromInfo with
       | some #[field] => castValue prog fuel field to x
@@ -422,6 +442,54 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
       match fieldTys toInfo with
       | some #[field] => do pure (.agg #[← castValue prog fuel from_ field v])
       | _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+
+/-- The zero of a type: the value a cleared place holds (`Clearable`). -/
+def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
+  | 0, _ => malformed "type nesting"
+  | fuel + 1, ty => do
+    let info ← typeInfo prog ty
+    match info.kind with
+    | .int .. => pure (.int 0)
+    | .bool => pure (.bool false)
+    | .ptr .. => pure (.ptr 0)
+    | .string _ => pure (.word 0)
+    | .item => pure .item
+    | .array elem len => do pure (.agg (Array.replicate len (← zeroValue prog fuel elem)))
+    | .tuple fields | .closure fields => .agg <$> fields.mapM (zeroValue prog fuel)
+    | .struct fields => .agg <$> fields.mapM (zeroValue prog fuel ·.ty)
+    | .enum variants => do
+      let variant ← expectSome s!"an enum of no variants, {info.name}" variants[0]?
+      .variant 0 <$> variant.fields.mapM (zeroValue prog fuel)
+    | _ => malformed s!"zero of {info.name}"
+
+/-- A reference as a borrow or view hands it out: a lane read and written with the rest of its
+    slot is the whole slot (`lower_runtime.rs`'s `AddrOf` keeps only a partial lane). -/
+def wholeRef : Ref → Ref
+  | .host space addr (some l) => if l.partial then .host space addr (some l) else .host space addr none
+  | r => r
+
+/-- The bytes a byte constant's lower-case hex is. -/
+def hexBytes (hex : String) : InterpM ρ σ (List Nat) := do
+  let digit := fun (c : Char) =>
+    if c.isDigit then some (c.toNat - '0'.toNat)
+    else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10) else none
+  let digits ← expectSome s!"byte constant `{hex}` is no hex" (hex.toList.mapM digit)
+  if digits.length % 2 != 0 then malformed s!"byte constant `{hex}` has an odd length"
+  let rec pairs : List Nat → List Nat
+    | hi :: lo :: rest => (hi * 16 + lo) :: pairs rest
+    | _ => []
+  pure (pairs digits)
+
+/-- A `DynString` literal: fresh memory holding its length word, then its bytes, padded to whole
+    words; the string is its pointer, length and allocation size (MIR's
+    `lower_dyn_string_literal`). -/
+def dynStringLiteral (host : Host ρ σ) (bytes : List Nat) : InterpM ρ σ Value := do
+  let size := 32 + (bytes.length + 31) / 32 * 32
+  let ptr ← liftHost (host.alloc size)
+  liftHost (host.memWrite ptr (natBytes bytes.length 32))
+  if !bytes.isEmpty then
+    liftHost (host.memWrite (ptr + 32) ⟨(bytes.map (·.toUInt8)).toArray⟩)
+  pure (.agg #[.ptr ptr, .int bytes.length, .int size])
 
 /-- The value of a constant. -/
 def constValue (prog : Program) : ConstValue → InterpM ρ σ Value
@@ -432,23 +500,19 @@ def constValue (prog : Program) : ConstValue → InterpM ρ σ Value
     | some t => if t.fits n.val then pure (.int n.val) else malformed s!"constant {n.val} out of range"
     | none =>
       match (← typeInfo prog ty).kind with
-      | .string => pure (.word n.val.toNat)
+      | .string _ => pure (.word n.val.toNat)
       | _ => malformed "integer constant of no integer type"
   | .bytes ty hex => do
     let info ← typeInfo prog ty
-    let digit := fun (c : Char) =>
-      if c.isDigit then some (c.toNat - '0'.toNat)
-      else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10) else none
-    let digits ← expectSome s!"byte constant `{hex}` is no hex" (hex.toList.mapM digit)
-    if digits.length % 2 != 0 then malformed s!"byte constant `{hex}` has an odd length"
-    let rec pairs : List Nat → List Nat
-      | hi :: lo :: rest => (hi * 16 + lo) :: pairs rest
-      | _ => []
-    let bytes := pairs digits
+    let bytes ← hexBytes hex
     match info.kind with
-    | .string =>
+    | .string _ =>
       if bytes.length ≤ 32 then pure (.word (bytes.foldl (fun w b => w * 256 + b) 0))
-      else unsupported "string constant longer than a word"
+      else malformed "string constant longer than a word"
+    -- A byte array constant: one `u8` per byte.
+    | .array _ len =>
+      if bytes.length == len then pure (.agg (bytes.map fun (b : Nat) => Value.int (b : Int)).toArray)
+      else malformed s!"byte array constant of {bytes.length} bytes for {info.name}"
     | _ => unsupported s!"byte constant of type {info.name}"
   | .tuple _ elems | .struct _ elems | .array _ elems => do
     pure (.agg (← elems.attach.mapM fun ⟨e, _⟩ => constValue prog e))
@@ -493,6 +557,7 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
     InterpM ρ σ Value := do
   if params.size != args.size then
     malformed s!"a callee without a body of {params.size} parameters given {args.size} arguments"
+  let accessArgs := args
   -- A callee the compiler implements takes a view of a scalar as the scalar.
   let typed ← (params.zip args).mapM fun (param, arg) => do
     match (← typeInfo prog param).kind, arg with
@@ -514,7 +579,14 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
     | .unary op, #[a] => unaryValue prog param0 op a
     | .saturating op, #[.int a, .int b] => pure (.int ((← intTyOf prog param0).saturating op a b))
     | op, _ => unsupported s!"numeric intrinsic {repr op}"
-  | .contractMetadata .. => unsupported "contract metadata"
+  | .contractMetadata kind (some contract) => do
+    let (offset, len) ← match ← liftHost (host.initCodeRegion contract) with
+      | some region => pure region
+      | none => unsupported s!"the creation code of `{contract}` on this host"
+    res (match kind with
+      | .initCodeOffset => offset
+      | .initCodeLen => len)
+  | .contractMetadata _ none => malformed "contract metadata of an unnamed contract"
   | .builtin name =>
     match name with
     | .Malloc | .TryMalloc => res (← liftHost (host.alloc (← word 0)))
@@ -568,8 +640,16 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
         res (if low ≥ 2 ^ (bits - 1) then wordMod - 2 ^ bits + low else low)
       else res x
     -- EVM memory is big-endian, so an integer is its own big-endian representation.
-    | .ToBigEndian | .FromBigEndian | .BlackBox => expectSome "argument" args[0]?
-    | .ToLittleEndian | .FromLittleEndian | .SwapBytes => do
+    | .BlackBox => expectSome "argument" args[0]?
+    | .ToBigEndian | .FromBigEndian =>
+      if prog.target.name == "evm" then expectSome "argument" args[0]?
+      else unsupported s!"byte order on target {prog.target.name}"
+    | .ToLittleEndian | .FromLittleEndian =>
+      if prog.target.name == "evm" then do
+        let .int n ← expectSome "argument" args[0]? | malformed "swap of no integer"
+        pure (.int ((← intTyOf prog param0).swapBytes n))
+      else unsupported s!"byte order on target {prog.target.name}"
+    | .SwapBytes => do
       let .int n ← expectSome "argument" args[0]? | malformed "swap of no integer"
       pure (.int ((← intTyOf prog param0).swapBytes n))
     | .LeadingZeros => do
@@ -607,6 +687,10 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
         let .int n := w | malformed "keccak of a word that is no integer"
         pure (bytes ++ natBytes n.toNat 32)
       res (← liftHost (host.keccak256 bytes))
+    -- An implementation-defined constant: whether the target destroys a value of the type.
+    | .NeedsDrop => do
+      let ty ← expectSome "needs_drop without a type argument" tyArgs[0]?
+      pure (.bool (← typeInfo prog ty).needsDrop)
     | .PtrOffsetBytes => res (((← word 0) + (← word 1)) % wordMod)
     | .PtrEq => pure (.bool ((← word 0) == (← word 1)))
     | .Revert => liftHost (Fe.M.revert (← mem (← word 0) (← word 1)))
@@ -619,6 +703,55 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
       storeBackAll prog host m
       liftHost (Fe.M.stop ByteArray.empty)
     | .Panic | .Todo => liftHost (Fe.M.fail .trap)
+    | .Call | .StaticCall | .StaticCallPrecompile | .DelegateCall => do
+      let kind : CallKind := match name with
+        | .Call => .call
+        | .StaticCall => .staticCall
+        | .StaticCallPrecompile => .staticCallPrecompile
+        | _ => .delegateCall
+      let words ← (List.range args.size).toArray.mapM word
+      match ← liftHost (host.messageCall kind words) with
+      | some success => res success
+      | none => unsupported s!"message calls on this host"
+    | .Create | .Create2 => do
+      let kind : CreateKind := if name == .Create then .create else .create2
+      let words ← (List.range args.size).toArray.mapM word
+      match ← liftHost (host.createAccount kind words) with
+      | some address => res address
+      | none => unsupported s!"creation on this host"
+    | .SelfDestruct => do
+      match ← liftHost (host.selfDestruct (← word 0)) with
+      | some () =>
+        storeBackAll prog host m
+        liftHost (Fe.M.stop ByteArray.empty)
+      | none => unsupported s!"self-destruct on this host"
+    | .ExtCodeCopy => do
+      let bytes ← liftHost (host.extCodeRead (← word 0) (← word 2) (← word 3))
+      liftHost (host.memWrite (← word 1) bytes); pure unitValue
+    -- EVM memory is never reclaimed, so a resize is a fresh allocation and a copy of the
+    -- bytes in use.
+    -- `clear` zeroes a place: its slots, its lane, its bytes, or the value a cell holds.
+    | .Clear => do
+      let (.ref r, some param) := (accessArgs[0]?.getD unitValue, params[0]?)
+        | malformed "clear of no access"
+      let zero ← zeroValue prog (prog.types.size + 1) param
+      match r with
+      | .host space slot none =>
+        match space with
+        | .storage | .transient => do
+          let slots := (← expectSome "storage layout" (← typeInfo prog param).storage).slots
+          (List.range slots).forM fun i => stateWrite host space ((slot + i) % wordMod) 0
+        | .memory => do
+          let size := (← memLayout (← typeInfo prog param)).size
+          liftHost (host.memWrite slot ⟨Array.replicate size 0⟩)
+        | space => malformed s!"clear of a place in {repr space}"
+      | .entryLane .. => unsupported "clear of an element a collection packs into a lane"
+      | r => storeRef prog host r param zero
+      pure unitValue
+    | .Realloc | .TryRealloc => do
+      let ptr ← liftHost (host.alloc (← word 2))
+      liftHost (host.memWrite ptr (← mem (← word 0) (← word 1)))
+      res ptr
     | .PanicCode => liftHost (Fe.M.panic (← word 0))
     | name => unsupported s!"builtin {repr name} (type arguments {tyArgs})"
 
@@ -639,13 +772,16 @@ def evalExpr (prog : Program) (host : Host ρ σ) (fr : Frame) (result : ValueId
       let cell ← newCell (some (← loadRef prog host r place.ty))
       let copy : LaneCopy := ⟨cell, r, place.ty⟩
       pure (.ref (.cell cell []), { fr with borrows := fr.borrows.push (result, copy) })
-    else pure (.ref r, fr)
+    else pure (.ref (wholeRef r), fr)
   | .makeView place _ => do
     let (r, fr) ← resolvePlace prog fr place
-    pure (.ref r, fr)
+    pure (.ref (wholeRef r), fr)
   | .const constant =>
     match constant with
-    | .value v => pure (← constValue prog v, fr)
+    | .value (.bytes ty hex) | .description (.bytes ty hex) | .evidence (.bytes ty hex) => do
+      if (← typeInfo prog ty).dynString then pure (← dynStringLiteral host (← hexBytes hex), fr)
+      else pure (← constValue prog (.bytes ty hex), fr)
+    | .value v | .description v | .evidence v => pure (← constValue prog v, fr)
     -- A constant is the value the compiler evaluates it to.
     | .ref _ _ (some v) => pure (← constValue prog v, fr)
     | .ref func _ none => unsupported s!"constant f{func} the compiler does not evaluate"
@@ -703,9 +839,8 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
     (effects : Array (Nat × Ref)) : InterpM ρ σ Frame := do
   let f ← expectSome s!"no function f{func}" prog.funcs[func]?
   let .body _ _ _ _ body := f.kind | malformed s!"{f.name} has no body"
-  let params := body.inputs.filter fun input => input.input matches .param ..
-  if params.size != args.size then
-    malformed s!"{f.name} takes {params.size} arguments, given {args.size}"
+  if body.paramCount != args.size then
+    malformed s!"{f.name} takes {body.paramCount} arguments, given {args.size}"
   let effect := fun (provider : Nat) =>
     expectSome s!"{f.name}: no effect argument for provider {provider}"
       ((effects.find? (·.1 == provider)).map (·.2))
@@ -719,9 +854,12 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
     | .provider binding =>
       match binding.source with
       | .usesParam _ | .contractField _ => some <$> effect binding.provider
+      -- The root object holds no data: the caller's, or a fresh one.
       | .rootProvider =>
-        some <$> (Ref.cell · []) <$>
-          newCell (some (← emptyValue prog (prog.types.size + 1) root.ty))
+        match effects.find? (·.1 == binding.provider) with
+        | some (_, r) => pure (some r)
+        | none => some <$> (Ref.cell · []) <$>
+            newCell (some (← emptyValue prog (prog.types.size + 1) root.ty))
     | .temporary _ | .capabilityRepresentation _ => pure none
   let fr : Frame := {
     func, body, block := body.entry, stmt := 0,
@@ -733,11 +871,13 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
       | .value v => fr.valueTy v
       | .root r => (·.ty) <$> expectSome "root" body.roots[r]?
     let v ← match input.input with
-      | .param index space sessionCopy => do
+      | .param index _ sessionCopy => do
         let arg ← expectSome s!"{f.name}: no argument {index}" args[index]?
         -- A projection holds a copy of a snapshot view parameter for its session
-        -- (`binding_is_session_copy`), unless it lies in code or calldata.
-        match arg, sessionCopy && space != .code && space != .calldata with
+        -- (`binding_is_session_copy`), unless the argument lies in code or calldata, which
+        -- nothing writes.
+        match arg, sessionCopy with
+        | .ref (.host .code ..), _ | .ref (.host .calldata ..), _ => pure arg
         | .ref r, true => do
           let .capability _ target := (← typeInfo prog ty).kind
             | malformed "session copy of no view"
@@ -777,10 +917,12 @@ def destroy (prog : Program) (fr : Frame) : Nat → TypeId → Value → Bool �
       match info.kind, v with
       | .enum variants, .variant tag fields => do
         let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
-        (variant.fields.zip fields).forM fun (fieldTy, x) => destroy prog fr fuel fieldTy x false
+        (← zipExact info.name variant.fields fields).forM fun (fieldTy, x) =>
+          destroy prog fr fuel fieldTy x false
       | _, .agg xs => do
         let tys ← expectSome s!"drop of {info.name}" (fieldTys info)
-        (tys.zip xs).forM fun (fieldTy, x) => destroy prog fr fuel fieldTy x false
+        (← zipExact info.name tys xs).forM fun (fieldTy, x) =>
+          destroy prog fr fuel fieldTy x false
       | _, _ => unsupported s!"drop of {info.name}"
 
 /-- Whether a part of a value of `ty` along `path` has drop glue, and its type. -/
@@ -822,17 +964,17 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
         let (r, fr) ← resolvePlace prog fr arg.place
         pure (refs.push r, fr)
       let (effects, copies) ← (effectArgs.zip refs).foldlM (init := (#[], #[]))
-        fun ((effects : Array (Nat × Ref)), (copies : Array (Place × LaneCopy))) (arg, r) => do
+        fun ((effects : Array (Nat × Ref)), (copies : Array LaneCopy)) (arg, r) => do
           if arg.requiredMut && packedLane? r then
-            match copies.find? (·.1 == arg.place) with
-            | some (_, copy) => pure (effects.push (arg.bindingIdx, Ref.cell copy.cell []), copies)
+            match copies.find? (·.loc == r) with
+            | some copy => pure (effects.push (arg.bindingIdx, Ref.cell copy.cell []), copies)
             | none =>
               let cell ← newCell (some (← loadRef prog host r arg.place.ty))
               pure (effects.push (arg.bindingIdx, Ref.cell cell []),
-                copies.push (arg.place, ⟨cell, r, arg.place.ty⟩))
-          else pure (effects.push (arg.bindingIdx, r), copies)
+                copies.push ⟨cell, r, arg.place.ty⟩)
+          else pure (effects.push (arg.bindingIdx, wholeRef r), copies)
       let callee ← enter prog host callee argValues effects
-      let caller := { fr with pending := some ⟨.define result, copies.map (·.2)⟩ }
+      let caller := { fr with pending := some ⟨.define result, copies⟩ }
       pure { m with frames := callee :: caller :: rest }
   | .define result expr => do
     let (v, fr) ← evalExpr prog host fr result expr
@@ -859,7 +1001,8 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
     else liftHost (Fe.M.panic 0x32)
   | .drop target => do
     let drops ← expectSome s!"f{fr.func}: a drop in a body without drop elaboration" fr.body.drops
-    let parts := ((drops.drops.find? (·.statement == statement.id)).map (·.parts)).getD #[]
+    let parts ← (·.parts) <$> expectSome s!"f{fr.func}: no drop elaboration of statement {statement.id}"
+      (drops.drops.find? (·.statement == statement.id))
     let ty ← match target with
       | .value v => fr.valueTy v
       | .place place => pure place.ty
@@ -1005,19 +1148,16 @@ theorem runFuel_run (prog : Program) (host : Host ρ σ) (fuel : Nat) (m : Machi
     | inl m' => simpa using ih m'
     | inr v => simp
 
-/-- Call the body of `func` on `args`, with the effect arguments `effects`, from entry code that
-    holds the lane copies `held` for the call and stores them back when it returns. -/
+/-- Call the body of `func` on `args`, with the effect arguments `effects` by provider. -/
 def callFunc (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value)
-    (effects : Array (Nat × Ref) := #[]) (held : Array LaneCopy := #[]) : InterpM ρ σ Value := do
-  let m : Machine := { frames := [← enter prog host func args effects], held }
+    (effects : Array (Nat × Ref) := #[]) : InterpM ρ σ Value := do
+  let m : Machine := { frames := [← enter prog host func args effects] }
   let v ← match (← get).fuel with
     | none => run prog host m
     | some fuel => do
       match ← runFuel prog host fuel m with
       | .inr v => pure v
       | .inl _ => throwThe SpecError .outOfFuel
-  for copy in held do
-    storeBack prog host copy
   pure v
 
 end Fe.Sem

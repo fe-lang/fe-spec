@@ -35,28 +35,18 @@ def rootObject (prog : Program) : InterpM ρ σ Value := do
   let ty ← expectSome "a contract with no root provider" prog.contract.runtime.rootProvider
   pure (.ref (.cell (← newCell (some (← emptyValue prog (prog.types.size + 1) ty))) []))
 
-/-- The effect arguments the entry code passes `func` (an arm or `init`): each contract field it
-    provides, where the field lies, and for one in a packed lane that a `mut` effect takes, a copy
-    of the lane, which the entry stores back when the call returns
-    (`docs/language/effects.md`; `synthetic.rs` passes each field as a reference). -/
-def entryEffects (prog : Program) (host : Host ρ σ) (func : FuncId) :
-    InterpM ρ σ (Array (Nat × Ref) × Array LaneCopy) := do
-  let f ← expectSome s!"no function f{func}" prog.funcs[func]?
-  let .body _ _ _ _ body := f.kind | malformed s!"{f.name} has no body"
-  let mut effects := #[]
-  let mut copies : Array (Nat × LaneCopy) := #[]
-  for root in body.roots do
-    if let .provider { provider, source := .contractField field, «mutable», .. } := root.kind then
-      let r ← fieldRef prog host field
-      if «mutable» && packedLane? r then
-        match copies.find? (·.1 == field) with
-        | some (_, copy) => effects := effects.push (provider, Ref.cell copy.cell [])
-        | none =>
-          let cell ← newCell (some (← loadRef prog host r root.ty))
-          copies := copies.push (field, ⟨cell, r, root.ty⟩)
-          effects := effects.push (provider, Ref.cell cell [])
-      else effects := effects.push (provider, r)
-  pure (effects, copies.map (·.2))
+/-- The effect arguments the entry code passes an arm or `init`, by provider: each contract
+    field where it lies, as a reference (`synthetic.rs`'s `emit_entry_effect_args` makes a
+    `MakeContractFieldRef` of each; no copy), and a root object, which holds no data. -/
+def entryEffects (prog : Program) (host : Host ρ σ) (effects : Array EntryEffect) :
+    InterpM ρ σ (Array (Nat × Ref)) :=
+  effects.mapM fun effect => do
+    match effect.source with
+    | .contractField field => pure (effect.provider, ← fieldRef prog host field)
+    | .rootProvider =>
+      pure (effect.provider,
+        .cell (← newCell (some (← emptyValue prog (prog.types.size + 1) effect.ty))) [])
+    | .usesParam _ => malformed s!"entry effect of provider {effect.provider}"
 
 /-- The entry of a recv arm. -/
 def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ σ Empty := do
@@ -68,8 +58,7 @@ def armEntry (prog : Program) (host : Host ρ σ) (arm : ArmPlan) : InterpM ρ �
         | malformed s!"{arm.name}: decoded message is no struct"
       arm.argFields.mapM fun field => expectSome s!"{arm.name}: no field {field}" fields[field]?
     | none => pure #[]
-  let (effects, held) ← entryEffects prog host arm.func
-  let result ← callFunc prog host arm.func args effects held
+  let result ← callFunc prog host arm.func args (← entryEffects prog host arm.effects)
   match arm.returnValue with
   | some returnValue => do
     let _ ← callFunc prog host returnValue #[root, result]
@@ -101,7 +90,8 @@ def spanValue (prog : Program) (ty : TypeId) (addr len : Nat) : InterpM ρ σ Va
 
 /-- The deployment entry: `init` on the constructor arguments, the bytes of the running code
     after its own region.  Returns the words of the immutable fields, which the deployed code
-    holds after the runtime code. -/
+    holds after the runtime code (the deployed code is the runtime code region followed by
+    them; the region's bytes are the host's). -/
 def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := do
   let plan := prog.contract.init
   if !plan.payable then nonPayable host
@@ -119,10 +109,30 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
       -- `decode_payload` takes the decoder by `mut` access and the input by view.
       let .agg fields ← callFunc prog host decode.decodePayload #[decoder, span]
         | malformed "decoded constructor arguments are no tuple"
-      pure fields
-  if prog.contract.codeSlotCount > 0 then unsupported "immutable contract fields"
-  let (effects, held) ← entryEffects prog host plan.func
-  let _ ← callFunc prog host plan.func args effects held
-  pure ByteArray.empty
+      plan.argFields.mapM fun field =>
+        expectSome s!"init: no field {field} of the decoded arguments" fields[field]?
+  -- The immutable fields' words: a buffer `init` leaves them in (`synthetic.rs` allocates it
+  -- after decoding the arguments). While `init` runs, each immutable field is a cell that
+  -- starts out as the zero of its type.
+  let words := prog.contract.codeSlotCount * 32
+  let buffer ← if words > 0 then liftHost (host.alloc words) else pure 0
+  let effects ← plan.effects.mapM fun effect => do
+    match effect.source with
+    | .contractField index => do
+      let field ← expectSome s!"no contract field {index}" prog.contract.fields[index]?
+      if field.space == .code then
+        let cell ← newCell (some (← zeroValue prog (prog.types.size + 1) field.ty))
+        pure ((effect.provider, Ref.cell cell []), some (field, cell))
+      else pure ((effect.provider, ← fieldRef prog host index), none)
+    | _ => do
+      let given ← expectSome "an entry effect" (← entryEffects prog host #[effect])[0]?
+      pure (given, none)
+  let _ ← callFunc prog host plan.func args (effects.map (·.1))
+  -- Each immutable field, at its word of the buffer, as it lies in memory
+  -- (`serialize_init_immutables_into_buffer`).
+  (effects.filterMap (·.2)).forM fun (field, cell) => do
+    storeBytes prog host (prog.types.size + 1) (buffer + field.slot.val.toNat * 32) field.ty
+      (← readCell cell [])
+  if words > 0 then liftHost (host.memRead buffer words) else pure ByteArray.empty
 
 end Fe.Sem

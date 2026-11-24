@@ -68,6 +68,11 @@ def expectSome (what : String) : Option α → m α
   | some a => pure a
   | none => malformed what
 
+/-- The pairs of `a` and `b`, which a well-formed program gives the same number of parts. -/
+def zipExact {β : Type} (what : String) (a : Array α) (b : Array β) : m (Array (α × β)) :=
+  if a.size == b.size then pure (a.zip b)
+  else malformed s!"{what}: {a.size} parts against {b.size}"
+
 end
 
 /-- An arithmetic failure, as the exit it is. -/
