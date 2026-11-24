@@ -452,9 +452,13 @@ side (`ScalarStore.get_spec`: one `host.sload 0`); a pure function's shallow sid
 says the interpreter never gives up (`SpecError`) on these arguments.  Proved so far
 (`Proofs/`): `ints` `Narrow`; `enums` `Area` (a call and an enum match) and `Grow` (a local slot,
 a `mut` borrow of its payload); `loops` `Triangle` (`while` over local slots) and `Collatz`
-(`loop` with `break`, a call and an `Option` match per iteration); the bodies of FeScalarStore's
-`get` and `set` arms, and a set followed by a get on any host with read-after-write storage
-(`LawfulStorage`, which the reference host satisfies).
+(`loop` with `break`, a call and an `Option` match per iteration); FeScalarStore's runtime
+dispatcher (`dispatch_spec`), the `get` arm's whole entry through the standard library's ABI
+decode and `return_value` (`get_entry_spec`, composed in `runtime_spec`), the bodies of the `get`
+and `set` arms, and a set followed by a get on any host with read-after-write storage
+(`LawfulStorage`, which the reference host satisfies).  An entry theorem's right side has the
+entry's type, `Fe.M ρ σ (Except SpecError (Empty × InterpState))`, and is written polymorphically
+(`Shallow.getEntry host : Fe.M ρ σ α`), since an entry only halts or fails.
 
 Loops are equalities too, not partial correctness: the shallow loop is a `partial_fixpoint`
 like the golden model's, and the loop lemma (`Loops.loop_spec`, `collatz_loop`) is stated at the
@@ -479,10 +483,12 @@ after a host operation the proof continues under it with `apply bind_congr; intr
 applies.  The `facts` normalize what the interpreter computes to the shallow side's terms, e.g.
 `((x.fdiv 2 % 256).toNat &&& 15) % 256 = x / 2 % 16` for a `u8`, `Int.tdiv_eq_ediv_of_nonneg`.
 
-Costs (Apple M-series, Lean 4.35.0, one module each): loading a fixture 6–14 s, `.olean`
-8–16 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `Narrow` (5 branches × 13
-statements) about 50 s; `enums` (two arms, 7 branches) about 2.5 min; `loops` (both loops) about
-1.5 min.
+Costs (this machine, Lean 4.35.0, `lake env lean` of one module): loading a fixture 3–8 s,
+`.olean` 8.6–17 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `Proofs/Ints/Narrow`
+(5 branches × 13 statements) 9 s; `Proofs/Enums` (two arms, 7 branches) 28 s; `Proofs/Loops`
+(both loops, their arms) 48 s; `Proofs/ScalarStore` (dispatcher, the `get` entry's ~300 steps)
+100 s.  Writing a proof is mostly finding, at each stop, the fact or lemma the next step needs;
+an exploration of the `get` entry took 3–8 minutes per iteration.
 
 ### What the kernel evaluates
 
@@ -501,7 +507,7 @@ FeScalarStore `get()` through `runtime` on the reference host 6.6 s.
 Ranked by payoff.  Each is a change to `Fe/Sem/*` that the proofs need; none changes the
 semantics.
 
-1. **No array-literal patterns** (`Machine.lean`: `intrinsic`'s numeric arm `| .binary op, #[a, b]`,
+1. **No array-literal patterns** (vault issue `fe-spec-array-literal-matches-block-simp`) (`Machine.lean`: `intrinsic`'s numeric arm `| .binary op, #[a, b]`,
    `peelScalar`, `ofWord`, `castValue`, `deliver`'s `.agg #[.int at_, .int offset]`;
    `Layout.lean`: `storeState`'s `#[x]`, `packedScalar`, `newtype?`).  Lean 4.35 generates no
    equation lemmas for a `match` on an array literal ("failed to generate equality theorems for
@@ -510,8 +516,8 @@ semantics.
    reduces the match by evaluation) and hand-proved equations (`peelScalar_succ`,
    `peelScalar_scalar`, `ofWord_scalar`, `castValue_int`, `storeState_int`, `storeBytes_int`,
    by definitional unfolding).  Fix: match on `xs.toList` (`| [a, b] =>`) or test `xs.size`.
-   This blocks FeScalarStore's entry (`runtime`) more than anything else: the ABI code calls
-   intrinsics and casts at every step.
+   It cost the most time on FeScalarStore's entry: the ABI code calls intrinsics and casts at
+   every step, and each workaround lemma had to be found by a stuck proof.
 2. **`constValue` by structural recursion** (`Machine.lean`): a mutual `constValues : List
    ConstValue → …` instead of `elems.attach.mapM` (well-founded).  It is the one definition that
    keeps the kernel from evaluating concrete runs (`decide +kernel` then checks `get()` in 7 s).
@@ -530,12 +536,14 @@ semantics.
 
 ### Not proved yet
 
-* FeScalarStore's entry (`runtime`) end to end.  The symbolic run reaches through the dispatcher,
-  `decode_runtime_args` and the `get` arm into `return_value`'s `encode` (host operations so far:
-  `ctx callDataSize`, `sload 0`, `alloc 32`, `memWrite` of the zeroed buffer), each step needing
-  one of the request-1 workarounds; what is left is `return_value`'s encode and `return_data`.
-  At the current cost (about 3 minutes per exploration of a 300-step path) it is a few hours of
-  routine work, or much less after request 1.
+* FeScalarStore's `set` arm entry.  Its decode of the argument word runs the calldata size
+  through `usize`/`u64` conversions (`downcast_saturate`, `sign_extend`, `from_word` of `i256`),
+  so the conditions on it are nested casts and masks of `size % 2 ^ 256`; each needs a
+  normalization lemma (`(n % 2^256 : Int) % 2^256 = …`, `n &&& (2^64 - 1) = n % 2^64`, …) before
+  the case split on `size < 36` reads plainly.  Routine, a few hours at the current cost.
+  With it, `runtime_spec`'s `set` branch becomes a shallow function too.
+* `LawfulStorage` is an equation of host computations; `Fe/Sem/Theory/HostCodec.lean`
+  (interpreter owner) states `StorageLaws` on runs.  One form should be chosen.
 * `ints` `Signed`/`Mixed` (signed bit-level operations: the shallow side needs lemmas relating
   `IntTy.wrap`/`shl` to readable formulas), `enums` `Half`, and anything with storage entries or
   drops.
