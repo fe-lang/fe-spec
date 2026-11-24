@@ -1,4 +1,4 @@
-import Fe.IR.Program
+import Fe.IR.Verify
 
 /-!
 # A well-formedness checker
@@ -22,15 +22,10 @@ import Fe.IR.Program
 * every `Drop` that can run has drop elaboration, and a body that cannot return reaches no
   `Return` (`checkExecutable`).
 
-The typing of expressions, places and statements (`verify.rs`'s rules) is not checked here yet.
+* the typing rules of `verify.rs` (`BodyCtx.typing`, `Fe/IR/Verify.lean`).
 -/
 
 namespace Fe.IR
-
-abbrev CheckM := Except String
-
-def checkThat (ok : Bool) (what : Unit → String) : CheckM Unit :=
-  if ok then pure () else throw (what ())
 
 section
 
@@ -330,6 +325,7 @@ def Program.check (prog : Program) : CheckM Unit := do
       checkBody prog f.name body
       checkDefinedBeforeUse f.name body
       checkExecutable prog f body
+      (BodyCtx.mk prog f.name f body).typing
   let c := prog.contract
   c.fields.forM fun field => checkTy prog s!"field {field.name}" field.ty
   checkThat (prog.isBody c.init.func .init) fun _ => "the entry plan's init is no init body"

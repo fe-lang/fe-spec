@@ -28,7 +28,7 @@ deriving instance FromJson for Overflow, CompOp, BinOp, UnOp, ReadMode, Index, S
   CodeRegionTarget, EffectArg, Expr, DropTarget, StatementKind, Statement, Successor, MatchCase,
   FailReason, Terminator, Block, ValueDef, ValueInfo, ProviderSource, ProviderKind,
   ProviderBinding, RootKind, RootInfo, InputKind, InputTarget, Input, DropStep, DropPart,
-  StatementDrops, DropPoint, FlagUpdate, Drops, Codec, EntryLocate, Body
+  StatementDrops, DropPoint, FlagUpdate, Drops, Codec, EntryLocate, EffectRequirement, Body
 
 deriving instance FromJson for Builtin, SaturatingOp, NumericOp, MetadataKind, IntrinsicKind,
   Owner, FuncKind, Func, FieldLane, ContractField, EntryEffect, InitDecode, InitPlan, ArmPlan, RuntimePlan,

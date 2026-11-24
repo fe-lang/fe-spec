@@ -578,6 +578,7 @@ def miniBody (blocks : Array Block) (values : Nat) (inputs : Array Input)
   unsafeSplits := #[]
   drops := some ⟨#[], #[], #[]⟩
   entries := #[]
+  requirements := #[]
 
 /-- A program of one function whose body is `blocks` over the values `values` (all `u256`). -/
 def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
