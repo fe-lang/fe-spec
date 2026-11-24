@@ -164,10 +164,10 @@ theorem runI_expectSome {α : Type} (w : String) (o : Option α) (st st' : Inter
 
 /-- A frame without a violation on a stack without one. -/
 theorem violation_of_frameOk {prog : Program} {cells : InterpState} {fr : Frame}
-    {rest : List Frame} (hfr : FrameOk prog cells 1023 fr)
+    {rest : List Frame} (hfr : FrameOk prog cells fr)
     (hrest : Typing prog cells { frames := rest }) :
     Typing prog cells { frames := fr :: rest } :=
-  (typing_cons _ _ _ _).mpr ⟨(frameViolation_succ_none_iff _ _ _ _).mpr hfr, hrest⟩
+  (typing_cons _ _ _ _).mpr ⟨(frameViolation_none_iff _ _ _).mpr hfr, hrest⟩
 
 /-- The machine after a jump of the innermost frame. -/
 theorem jump_violation (prog : Program) (fr : Frame) (rest : List Frame) (target : Successor)
@@ -177,8 +177,8 @@ theorem jump_violation (prog : Program) (fr : Frame) (rest : List Frame) (target
     (h : runI (jump fr target) st r s = some (.ok (.ok (fr', st'), s'))) :
     Typing prog st' { frames := fr' :: rest } := by
   obtain ⟨hfr, hrest⟩ := (typing_cons _ _ _ _).mp hv
-  rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr
-  obtain ⟨hok, -, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog _ fr target st r s fr' st' s' st hfr hsucc h
+  rw [frameViolation_none_iff] at hfr
+  obtain ⟨hok, -, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog fr target st r s fr' st' s' st hfr hsucc h
   exact violation_of_frameOk hok hrest
 
 theorem execTerminator_goto (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)

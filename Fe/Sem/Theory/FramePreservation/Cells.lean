@@ -133,13 +133,15 @@ def ItemOk (prog : Program) (tys : Array TypeId) (fr : Frame) (item : Item) : Pr
   (∀ p ∈ itemValues prog fr item, Typed prog tys p.1 p.2) ∧
     ∀ p ∈ itemRefs prog item, RefTyped prog tys p.1 p.2
 
-/-- The parts of `frameViolation` for one frame, its sessions' frames at `fuel`. -/
-structure FrameOk (prog : Program) (st : InterpState) (fuel : Nat) (fr : Frame) : Prop where
+/-- The parts of `frameViolation` for one frame; its sessions' frames are of their shape and
+    have no violation. -/
+structure FrameOk (prog : Program) (st : InterpState) (fr : Frame) : Prop where
   env : EnvOk prog st.tys fr
   roots : RootsOk prog st.tys fr
   copies : ∀ copy ∈ checkedCopies fr, CopyOk prog st copy
   work : ∀ item ∈ fr.work, ItemOk prog st.tys fr item
-  sessions : ∀ e ∈ fr.sessions, frameViolation prog st fuel e.2.1 = none
+  sessions : ∀ e ∈ fr.sessions,
+    frameShapeViolation false e.2.1 = none ∧ frameViolation prog st e.2.1 = none
 
 theorem zipIdx_forall {α β : Type} (xs : Array α) (p : α × Nat → Option β) :
     (∀ x ∈ xs.zipIdx, p x = none) ↔ ∀ (i : Nat) a, xs[i]? = some a → p (a, i) = none := by
@@ -149,14 +151,24 @@ theorem zipIdx_forall {α β : Type} (xs : Array α) (p : α × Nat → Option �
   · intro h x hx
     exact h x.2 x.1 (Array.mem_zipIdx_iff_getElem?.mp hx)
 
-theorem frameViolation_succ_none_iff (prog : Program) (st : InterpState) (fuel : Nat)
-    (fr : Frame) : frameViolation prog st (fuel + 1) fr = none ↔ FrameOk prog st fuel fr := by
-  unfold frameViolation
+theorem sessionsViolation_none_iff (prog : Program) (st : InterpState) :
+    ∀ l : List (ValueId × Frame × Array LaneCopy), sessionsViolation prog st l = none ↔
+      ∀ e ∈ l, frameShapeViolation false e.2.1 = none ∧ frameViolation prog st e.2.1 = none
+  | [] => by simp [sessionsViolation]
+  | e :: l => by
+    rw [sessionsViolation.eq_2, List.forall_mem_cons, ← sessionsViolation_none_iff prog st l]
+    simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_none_iff, and_assoc]
+
+theorem frameViolation_none_iff (prog : Program) (st : InterpState)
+    (fr : Frame) : frameViolation prog st fr = none ↔ FrameOk prog st fr := by
+  obtain ⟨func, body, block, stmt, env, roots, borrows, pending, ⟨sessions⟩, work, flags⟩ := fr
+  rw [frameViolation.eq_1]
   simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_none_iff,
-    Array.findSome?_eq_none_iff, List.findSome?_eq_none_iff, zipIdx_forall]
+    Array.findSome?_eq_none_iff, List.findSome?_eq_none_iff, zipIdx_forall,
+    sessionsViolation_none_iff]
   constructor
   · rintro ⟨h1, h2, h3, h4, h5⟩
-    refine ⟨?_, ?_, ?_, ?_, h5⟩
+    refine ⟨?_, ?_, ?_, ?_, fun e he => h5 e (Array.mem_def.mp he)⟩
     · intro i x info he hv
       have := h1 i (some x, info) (Array.getElem?_zip_eq_some.mpr ⟨he, hv⟩)
       simpa using this
@@ -184,7 +196,7 @@ theorem frameViolation_succ_none_iff (prog : Program) (st : InterpState) (fuel :
       have := h4 item hm
       exact ⟨fun p hp => by simpa using this.1 p hp, fun p hp => by simpa using this.2 p hp⟩
   · intro hok
-    refine ⟨?_, ?_, ?_, ?_, hok.sessions⟩
+    refine ⟨?_, ?_, ?_, ?_, fun e he => hok.sessions e (Array.mem_def.mpr he)⟩
     · rintro i ⟨o, info⟩ ha
       obtain ⟨he, hv⟩ := Array.getElem?_zip_eq_some.mp ha
       rcases o with _ | x
@@ -202,9 +214,22 @@ theorem frameViolation_succ_none_iff (prog : Program) (st : InterpState) (fuel :
       have := hok.work item hm
       exact ⟨fun p hp => by simp [this.1 p hp], fun p hp => by simp [this.2 p hp]⟩
 
-theorem frameViolation_zero (prog : Program) (st : InterpState) (fr : Frame) :
-    frameViolation prog st 0 fr ≠ none := by
-  simp [frameViolation]
+theorem sessionsOfProgram_iff (prog : Program) :
+    ∀ l : List (ValueId × Frame × Array LaneCopy),
+      Frame.sessionsOfProgram prog l ↔ ∀ e ∈ l, Frame.ofProgram prog e.2.1
+  | [] => by simp [Frame.sessionsOfProgram]
+  | e :: l => by
+    rw [Frame.sessionsOfProgram.eq_2, List.forall_mem_cons, sessionsOfProgram_iff prog l]
+
+/-- `Frame.ofProgram`, unfolded: the frame runs its function's body, and so does every frame
+    suspended in its sessions. -/
+theorem ofProgram_iff (prog : Program) (fr : Frame) : Frame.ofProgram prog fr ↔
+    (∃ f owner projection dropImpl result, prog.funcs[fr.func]? = some f ∧
+      f.kind = .body owner projection dropImpl result fr.body) ∧
+      ∀ e ∈ fr.sessions, Frame.ofProgram prog e.2.1 := by
+  obtain ⟨func, body, block, stmt, env, roots, borrows, pending, ⟨sessions⟩, work, flags⟩ := fr
+  rw [Frame.ofProgram.eq_1, sessionsOfProgram_iff]
+  simp only [Array.mem_def]
 
 /-! ## Monotonicity under extension -/
 
@@ -229,25 +254,20 @@ theorem ItemOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} {item : Item}
 end
 
 /-- A frame without a violation keeps none when the store is extended. -/
-theorem frameViolation_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st') :
-    ∀ (fuel : Nat) (fr : Frame), frameViolation prog st fuel fr = none →
-      frameViolation prog st' fuel fr = none
-  | 0, fr, h => absurd h (frameViolation_zero _ _ _)
-  | fuel + 1, fr, h => by
-    rw [frameViolation_succ_none_iff] at h ⊢
-    exact ⟨h.env.extend hc.1, h.roots.extend hc.1, fun c hm => (h.copies c hm).extend hc,
-      fun i hm => (h.work i hm).extend hc.1,
-      fun e hm => frameViolation_extend prog hc fuel e.2.1 (h.sessions e hm)⟩
-
-/-- More fuel keeps a frame without a violation: the fuel bounds only how deep sessions nest. -/
-theorem frameViolation_fuel_succ (prog : Program) (st : InterpState) :
-    ∀ (fuel : Nat) (fr : Frame), frameViolation prog st fuel fr = none →
-      frameViolation prog st (fuel + 1) fr = none
-  | 0, fr, h => absurd h (frameViolation_zero _ _ _)
-  | fuel + 1, fr, h => by
-    rw [frameViolation_succ_none_iff] at h ⊢
-    exact { h with
-      sessions := fun e he => frameViolation_fuel_succ prog st fuel e.2.1 (h.sessions e he) }
+theorem frameViolation_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
+    (fr : Frame) (h : frameViolation prog st fr = none) : frameViolation prog st' fr = none := by
+  rw [frameViolation_none_iff] at h ⊢
+  exact ⟨h.env.extend hc.1, h.roots.extend hc.1, fun c hm => (h.copies c hm).extend hc,
+    fun i hm => (h.work i hm).extend hc.1,
+    fun e hm => ⟨(h.sessions e hm).1, frameViolation_extend prog hc e.2.1 (h.sessions e hm).2⟩⟩
+termination_by sizeOf fr
+decreasing_by
+  obtain ⟨func, body, block, stmt, env, roots, borrows, pending, ⟨sessions⟩, work, flags⟩ := fr
+  obtain ⟨id, sub, cs⟩ := e
+  have : sizeOf (id, sub, cs) < sizeOf sessions := List.sizeOf_lt_of_mem (Array.mem_def.mp hm)
+  simp_wf
+  simp only [Prod.mk.sizeOf_spec] at this
+  omega
 
 /-! ## The store's own check -/
 
@@ -279,7 +299,7 @@ theorem cellViolation_none_iff (prog : Program) (st : InterpState) :
 /-- The typing part of `Machine.violation`: the store's check, and every frame without a
     violation (the machine's shape, `frameShapeViolation` and the waiting callers, is apart). -/
 def Typing (prog : Program) (st : InterpState) (m : Machine) : Prop :=
-  CellsOk prog st ∧ ∀ fr ∈ m.frames, frameViolation prog st 1024 fr = none
+  CellsOk prog st ∧ ∀ fr ∈ m.frames, frameViolation prog st fr = none
 
 /-- A machine without a violation has its typing part. -/
 theorem typing_of_violation (prog : Program) (st : InterpState) (m : Machine)
@@ -288,11 +308,11 @@ theorem typing_of_violation (prog : Program) (st : InterpState) (m : Machine)
   simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_none_iff,
     List.findSome?_eq_none_iff] at h
   obtain ⟨-, hc, -, -, hf⟩ := h
-  exact ⟨(cellViolation_none_iff _ _).mp hc, hf⟩
+  exact ⟨(cellViolation_none_iff _ _).mp hc, hf.2⟩
 
 theorem typing_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : List Frame) :
     Typing prog st { frames := fr :: rest } ↔
-      frameViolation prog st 1024 fr = none ∧ Typing prog st { frames := rest } := by
+      frameViolation prog st fr = none ∧ Typing prog st { frames := rest } := by
   simp only [Typing, List.mem_cons, forall_eq_or_imp]
   exact ⟨fun ⟨a, b, c⟩ => ⟨b, a, c⟩, fun ⟨b, a, c⟩ => ⟨a, b, c⟩⟩
 
@@ -300,7 +320,7 @@ theorem typing_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : Lis
     caller's. -/
 theorem typing_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
     (hcells : CellsOk prog st') (m : Machine) (h : Typing prog st m) : Typing prog st' m :=
-  ⟨hcells, fun fr hm => frameViolation_extend prog hc _ fr (h.2 fr hm)⟩
+  ⟨hcells, fun fr hm => frameViolation_extend prog hc fr (h.2 fr hm)⟩
 
 /-! ## The cell operations -/
 

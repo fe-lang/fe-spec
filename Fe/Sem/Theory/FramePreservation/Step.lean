@@ -18,21 +18,18 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-theorem frameViolation_withFlags (prog : Program) (cells : InterpState) (n : Nat)
-    (fr : Frame) (flags : Array Bool) (h : frameViolation prog cells n fr = none) :
-    frameViolation prog cells n { fr with flags } = none := by
-  cases n with
-  | zero => exact absurd h (frameViolation_zero _ _ _)
-  | succ n =>
-    rw [frameViolation_succ_none_iff] at h ⊢
-    exact h.withFlags flags
+theorem frameViolation_withFlags (prog : Program) (cells : InterpState)
+    (fr : Frame) (flags : Array Bool) (h : frameViolation prog cells fr = none) :
+    frameViolation prog cells { fr with flags } = none := by
+  rw [frameViolation_none_iff] at h ⊢
+  exact h.withFlags flags
 
 theorem typing_withFlags (prog : Program) (cells : InterpState) (fr : Frame)
     (rest : List Frame) (flags : Array Bool)
     (h : Typing prog cells { frames := fr :: rest }) :
     Typing prog cells { frames := { fr with flags } :: rest } := by
   obtain ⟨h₁, h₂⟩ := (typing_cons _ _ _ _).mp h
-  exact (typing_cons _ _ _ _).mpr ⟨frameViolation_withFlags _ _ _ _ _ h₁, h₂⟩
+  exact (typing_cons _ _ _ _).mpr ⟨frameViolation_withFlags _ _ _ _ h₁, h₂⟩
 
 /-- `step` at a terminator. -/
 theorem step_at_terminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)

@@ -768,8 +768,8 @@ theorem enter_typed (prog : Program) (host : Host ρ σ) (func : FuncId) (args :
         InputRootsFresh body)
     (hload : LoadTyped prog host) (hempty : EmptyValueTyped (ρ := ρ) (σ := σ) prog)
     (h : runI (enter prog host func args effects) st r s = some (.ok (.ok (fr', st'), s'))) :
-    StoreExtend st st' ∧ CellsOk prog st' ∧ FrameOk prog st' 1023 fr' ∧
-      Frame.ofProgram prog 1024 fr' := by
+    StoreExtend st st' ∧ CellsOk prog st' ∧ FrameOk prog st' fr' ∧
+      Frame.ofProgram prog fr' := by
   rw [enter_eq] at h
   obtain ⟨f, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain ⟨hf, hst₁, hs₁⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
@@ -850,7 +850,7 @@ theorem enter_typed (prog : Program) (host : Host ρ σ) (func : FuncId) (args :
         rw [hfinal.sessions] at he; simp at he
     · -- The frame runs the body of its function, and suspends no session.
       have hfunc : fr'.func = func := hfinal.hfunc
-      unfold Frame.ofProgram
+      rw [ofProgram_iff]
       refine ⟨⟨f, owner, projection, dropImpl, result, by rw [hfunc]; exact hf, by
         rw [hfinal.hbody]; exact hk⟩, ?_⟩
       intro e he

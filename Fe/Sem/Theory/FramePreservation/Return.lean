@@ -169,11 +169,11 @@ theorem workCopies_storeBacks (l : List LaneCopy) : workCopies [.storeBacks l] =
   simp [workCopies]
 
 /-- The caller with its pending call replaced by the store-back of its copies and `item`. -/
-theorem FrameOk.resume {prog : Program} {cells : InterpState} {fuel : Nat}
-    {caller : Frame} {pending : Pending} (h : FrameOk prog cells fuel caller)
+theorem FrameOk.resume {prog : Program} {cells : InterpState}
+    {caller : Frame} {pending : Pending} (h : FrameOk prog cells caller)
     (hp : caller.pending = some pending) (item : Item) (hitem : ItemOk prog cells.tys caller item)
     (hcopies : workCopies [item] = #[]) :
-    FrameOk prog cells fuel
+    FrameOk prog cells
       { caller with pending := none, work := [.storeBacks pending.copies.toList, item] } where
   env := h.env
   roots := h.roots
@@ -213,7 +213,7 @@ theorem execTerminator_return_define (prog : Program) (host : Host ρ σ) (m : M
     Typing prog st' m' := by
   obtain ⟨hfr, hv'⟩ := (typing_cons _ _ _ _).mp hv
   obtain ⟨hcaller, hrest⟩ := (typing_cons _ _ _ _).mp hv'
-  rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr hcaller
+  rw [frameViolation_none_iff] at hfr hcaller
   obtain ⟨w, hw, h'⟩ := return_prefix prog host m fr _ value st r s _ st' s' h
   simp only [returnTo, hpending] at h'
   obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h'
@@ -239,7 +239,7 @@ theorem execTerminator_return_slide (prog : Program) (host : Host ρ σ) (m : Ma
     Typing prog st' m' := by
   obtain ⟨-, hv'⟩ := (typing_cons _ _ _ _).mp hv
   obtain ⟨hcaller, hrest⟩ := (typing_cons _ _ _ _).mp hv'
-  rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hcaller
+  rw [frameViolation_none_iff] at hcaller
   obtain ⟨w, -, h'⟩ := return_prefix prog host m fr _ value st r s _ st' s' h
   simp only [returnTo, hpending] at h'
   obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h'
@@ -256,7 +256,7 @@ def DeliverKeeps (prog : Program) (host : Host ρ σ) (caller : Frame) (item : I
   ∀ work caller' st' s', runI (deliver prog host caller v item) st r s =
     some (.ok (.ok ((work, caller'), st'), s')) →
     StoreExtend st st' ∧ CellsOk prog st' ∧
-      FrameOk prog st' 1023 { caller' with work := work ++ items }
+      FrameOk prog st' { caller' with work := work ++ items }
 
 /-- `Return` to a caller whose next work item waits for the call's value. -/
 theorem execTerminator_return_item (prog : Program) (host : Host ρ σ) (m : Machine)
