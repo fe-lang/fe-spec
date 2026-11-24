@@ -52,7 +52,8 @@ def cellPathTy (prog : Program) : TypeId → List CellStep → Option TypeId
     let next ← match info.kind, step with
       | .tuple fields, .field i | .closure fields, .field i => fields[i]?
       | .struct fields, .field i => (·.ty) <$> fields[i]?
-      | .array elem _, .index _ => some elem
+      -- A cell path's index is a number: in range, or the reference reaches nothing.
+      | .array elem len, .index i => if i < len then some elem else none
       | .enum variants, .variant v i => variants[v]? >>= (·.fields[i]?)
       | _, _ => none
     cellPathTy prog next rest
