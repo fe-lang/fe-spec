@@ -1,0 +1,109 @@
+import Fe.Host.Host
+import Fe.Host.Keccak
+
+/-!
+# The reference host
+
+A host in plain Lean, so that the package runs Fe programs on its own: flat byte memory that
+grows as `Fe/EVM/World.lean`'s does (an allocation is the next bytes at the end of memory, and
+memory never reaches `2 ^ 256` bytes: a run that would get there diverges), storage and
+transient storage as maps from slots to words, logs, a static-call flag that makes every state
+change fail with `Exit.static`, and the call's context.  It makes no message calls.
+-/
+
+namespace Fe.Host.Ref
+
+open Fe.Host
+
+/-- The call's context, which the run only reads. -/
+structure Env where
+  calldata : ByteArray := ByteArray.empty
+  /-- The running code: the creation code and its arguments, or the deployed code. -/
+  code : ByteArray := ByteArray.empty
+  /-- The size of the code region the running code is, before any data appended to it. -/
+  codeRegionLen : Nat := 0
+  callValue : Nat := 0
+  caller : Nat := 0
+  address : Nat := 0
+  origin : Nat := 0
+  /-- Whether the call is a static call, under which no state changes. -/
+  static : Bool := false
+  returnData : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+/-- What the run changes. -/
+structure World where
+  memory : ByteArray := ByteArray.empty
+  storage : List (Nat × Nat) := []
+  transient : List (Nat × Nat) := []
+  logs : Array (Array Nat × ByteArray) := #[]
+  deriving Inhabited
+
+abbrev M := Fe.M Env World
+
+def lookup (map : List (Nat × Nat)) (key : Nat) : Nat :=
+  ((map.find? (·.1 == key)).map (·.2)).getD 0
+
+def insert (map : List (Nat × Nat)) (key value : Nat) : List (Nat × Nat) :=
+  (key, value) :: map.filter (·.1 != key)
+
+/-- The `len` bytes of `bytes` at `offset`, zero past its end. -/
+def readPadded (bytes : ByteArray) (offset len : Nat) : ByteArray :=
+  ⟨(List.range len).toArray.map fun i =>
+    if h : offset + i < bytes.size then bytes[offset + i] else 0⟩
+
+/-- `bytes` with `data` written at `offset`, grown with zeros as needed. -/
+def write (bytes : ByteArray) (offset : Nat) (data : ByteArray) : ByteArray := Id.run do
+  let mut out := bytes
+  if out.size < offset + data.size then
+    out := out ++ ⟨Array.replicate (offset + data.size - out.size) 0⟩
+  for i in List.range data.size do
+    out := out.set! (offset + i) (data.get! i)
+  out
+
+def bigEndian (bytes : ByteArray) : Nat := bytes.foldl (fun acc b => acc * 256 + b.toNat) 0
+
+def changing (f : World → World) : M Unit := do
+  if (← read).static then Fe.M.fail .static else modify f
+
+def host : Host Env World where
+  alloc size := do
+    let w ← get
+    if w.memory.size + size < 2 ^ 256 then
+      set { w with memory := w.memory ++ (⟨Array.replicate size 0⟩ : ByteArray) }
+      pure w.memory.size
+    else Fe.M.diverge
+  memRead addr len := do pure (readPadded (← get).memory addr len)
+  memWrite addr data := modify fun w => { w with memory := write w.memory addr data }
+  sload slot := do pure (lookup (← get).storage slot)
+  sstore slot value := changing fun w => { w with storage := insert w.storage slot value }
+  tload slot := do pure (lookup (← get).transient slot)
+  tstore slot value := changing fun w => { w with transient := insert w.transient slot value }
+  callDataRead offset len := do pure (readPadded (← read).calldata offset len)
+  codeRead offset len := do pure (readPadded (← read).code offset len)
+  returnDataRead offset len := do
+    let data := (← read).returnData
+    if data.size < offset + len then Fe.M.fail .oob else pure (data.extract offset (offset + len))
+  ctx c := do
+    let env ← read
+    match c with
+    | .address => pure env.address
+    | .caller => pure env.caller
+    | .callValue => pure env.callValue
+    | .origin => pure env.origin
+    | .callDataSize => pure env.calldata.size
+    | .codeSize => pure env.code.size
+    | .returnDataSize => pure env.returnData.size
+    | .msize => pure (← get).memory.size
+    | .currentCodeRegionLen => pure env.codeRegionLen
+    | _ => pure 0
+  balance _ := pure 0
+  blockHash _ := pure 0
+  blobHash _ := pure 0
+  extCodeSize _ := pure 0
+  extCodeHash _ := pure 0
+  keccak256 bytes := pure (bigEndian (Keccak.keccak256 bytes))
+  log topics data := changing fun w => { w with logs := w.logs.push (topics, data) }
+  messageCall := none
+
+end Fe.Host.Ref
