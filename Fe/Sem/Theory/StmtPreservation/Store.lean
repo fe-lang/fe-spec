@@ -63,3 +63,69 @@ theorem stepWork_walk_store_host (prog : Program) (host : Host ρ σ) (m : Machi
   | _ => exact absurd hhost id
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+theorem runI_getThe (st : InterpState) (r : ρ) (s : σ) :
+    runI (getThe InterpState : InterpM ρ σ InterpState) st r s = some (.ok (.ok (st, st), s)) := rfl
+
+theorem keepsCells_readCell (id : Nat) (path : List CellStep) :
+    KeepsCells (readCell id path : InterpM ρ σ Value) := by
+  intro st r s a st' s' h
+  unfold readCell at h
+  obtain ⟨st₀, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  rw [runI_getThe] at h₁
+  simp only [Option.some.injEq, Except.ok.injEq, Prod.mk.injEq] at h₁
+  obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h₁
+  split at h₂
+  · exact (runI_expect _ _ _ _ _ _ _ h₂).2.1
+  · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
+  · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
+
+/-- The store-back of a lane copy of a slot's lane (a host reference): the slot is written, and
+    the copy is held, until `release`, by the item that replaces `storeBacks`. -/
+theorem stepWork_storeBacks_host (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
+    (rest : List Frame) (copy : LaneCopy) (copies : List LaneCopy) (items : List Item)
+    (space : AddressSpace) (addr : Nat) (lane : Option Lane) (hloc : copy.loc = .host space addr lane)
+    (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hwork : fr.work = .storeBacks (copy :: copies) :: items)
+    (hrun : RunsTo (stepWork prog host m fr rest (.storeBacks (copy :: copies)) items) st r s m'
+      st' s') :
+    Machine.violation prog st'.cells m' = none := by
+  simp only [stepWork] at hrun
+  obtain ⟨work, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+  unfold storeBackItems at h₁
+  obtain ⟨v, st₂, s₂, h₁, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₁
+  obtain rfl := keepsCells_readCell _ _ _ _ _ _ _ _ h₁
+  rw [hloc] at h₃
+  simp only at h₃
+  obtain ⟨u, st₄, s₄, h₄, h₅⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
+  obtain rfl := keepsCells_storeRef_host _ _ _ _ _ _ _ _ _ _ _ _ _ h₄
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₅
+  refine violation_top hviol hm _ fun h => ⟨h.env, h.roots, fun c hc => h.copies c ?_, ?_, h.sessions⟩
+  · rw [mem_frameLaneCopies] at hc ⊢
+    rw [hwork]
+    simp only [List.nil_append, workCopies_cons, itemCopies, Array.mem_append] at hc ⊢
+    have hlist : ∀ c, c ∈ (copy :: copies).toArray ↔ c = copy ∨ c ∈ copies.toArray := by
+      intro c; simp only [List.mem_toArray, List.mem_cons]
+    rw [hlist]
+    rcases hc with hc | hc | hc | hc
+    · exact .inl hc
+    · exact .inr (.inl (.inl (by simpa using hc)))
+    · exact .inr (.inl (.inr hc))
+    · exact .inr (.inr hc)
+  · intro item hitem
+    simp only [List.nil_append, List.mem_cons] at hitem
+    rcases hitem with rfl | rfl | hitem
+    · exact ⟨by simp [itemValues], by simp [itemRefs]⟩
+    · exact ⟨by simp [itemValues], by simp [itemRefs]⟩
+    · have := h.work item (by rw [hwork]; exact List.mem_cons_of_mem _ hitem)
+      exact ⟨by rw [itemValues_with_work]; exact this.1, this.2⟩
+
+end Fe.Sem
