@@ -465,8 +465,11 @@ memory as the exported entries do (`reserve`), so that no allocation is at addre
 
 The export audit (`scripts/audit_exports.sh`) runs each Fe-test call and each generated call
 three ways from one world and feed: the bytecode in EVMLean, the exported model, and `runtime`
-/ `initEntry` of the serialized IR on `specHost`, run by `runChecked` (each entry call bounded
-by `interpFuel` steps, the machine's typing checked after each).
+/ `initEntry` of the serialized IR on `specHost`, run by `runBounded` (each entry call bounded
+by `interpFuel` steps; `SPEC_FUEL` sets another bound), or by `runChecked` with `SPEC_CHECKED=1`.
+A contract the exporter stops at is still compared, between the interpreter and the bytecode.
+`FeProofs/Targeted/` of the proofs repository drives the code reviews' scenarios and this
+document's differences as Fe tests.
 The deployment's result is the runtime code followed by `initEntry`'s immutable words, as for the
 model. The comparison is the proofs repository's `P1` relation (outcome kind, return or revert
 data, panic codes as their revert data, account map including transient storage, logs), with
