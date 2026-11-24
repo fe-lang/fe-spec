@@ -532,3 +532,92 @@ theorem execTerminator_return_shaped {prog : Program} {host : Host ρ σ} {m : M
     | item => exact absurd hk hkind
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+section
+variable {prog : Program} {host : Host ρ σ} {m : Machine} {fr : Frame} {rest : List Frame}
+  {st : InterpState} {r : ρ} {s : σ} {m' : Machine} {st' : InterpState} {s' : σ}
+
+/-- `placeBase` returns a shaped frame: the frame itself, or the frame with a root set. -/
+theorem FrameShaped.placeBase (h : FrameShaped prog fr) (place : Place) {ref : Ref} {ty : TypeId}
+    {steps : List Step} {fr' : Frame}
+    (hret : Returns (Fe.Sem.placeBase prog fr place : InterpM ρ σ _) st r s (ref, ty, steps, fr') st' s') :
+    FrameShaped prog fr' := by
+  unfold Fe.Sem.placeBase at hret
+  split at hret
+  · obtain ⟨info, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    split at hret
+    · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+      cases heq; exact h
+    · split at hret <;>
+      first
+        | (obtain ⟨_, _, _, hm, -⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+           rw [runI_malformed] at hm; cases hm)
+        | (obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+           obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+           obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+           obtain ⟨fr₁, _, _, hset, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+           obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+           cases heq; exact h.setRoot hset)
+    · rw [runI_malformed] at hret; cases hret
+  · obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    split at hret
+    · split at hret
+      · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+        cases heq; exact h
+      · rw [runI_malformed] at hret; cases hret
+    · rw [runI_malformed] at hret; cases hret
+  · obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    split at hret
+    · obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+      obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+      split at hret
+      · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+        cases heq; exact h
+      · rw [runI_malformed] at hret; cases hret
+    · rw [runI_malformed] at hret; cases hret
+
+/-- The statements that resolve a place base and leave a walk keep the shape. -/
+theorem statementWork_place_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (statement : Statement)
+    (hkind : (∃ result place mode, statement.kind = .define result (.load place mode)) ∨
+      (∃ result place kind pr, statement.kind = .define result (.borrow place kind pr)) ∨
+      (∃ result place a, statement.kind = .define result (.makeView place a)) ∨
+      (∃ d v, statement.kind = .store d v))
+    (hret : Returns (statementWork prog host m fr rest statement) st r s m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  unfold statementWork at hret
+  have tail : ∀ (place : Place) (g : Ref × TypeId × List Step × Frame → Machine),
+      (∀ x, ∃ w, g x = { m with frames := { x.2.2.2 with work := w } :: rest }) → ∀ st₁ s₁,
+      runI (Fe.Sem.placeBase prog fr place >>= fun x => pure (g x)) st₁ r s₁ =
+        some (.ok (.ok (m', st'), s')) → m'.Shaped prog := by
+    intro place g hg st₁ s₁ hrun
+    obtain ⟨x, _, _, hb, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+    subst heq
+    obtain ⟨w, hw⟩ := hg x
+    rw [hw]
+    obtain ⟨rr, ty, steps, fr₁⟩ := x
+    exact h.replace hframes _ ((hfr.placeBase place hb).with_work _)
+  rcases hkind with ⟨result, place, mode, hk⟩ | ⟨result, place, kind, pr, hk⟩ |
+    ⟨result, place, a, hk⟩ | ⟨d, v, hk⟩
+  · rw [hk] at hret; simp only at hret; exact tail place _ (fun _ => ⟨_, rfl⟩) _ _ hret
+  · rw [hk] at hret; simp only at hret; exact tail place _ (fun _ => ⟨_, rfl⟩) _ _ hret
+  · rw [hk] at hret; simp only at hret; exact tail place _ (fun _ => ⟨_, rfl⟩) _ _ hret
+  · rw [hk] at hret
+    simp only at hret
+    obtain ⟨x, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    exact tail d _ (fun _ => ⟨_, rfl⟩) _ _ hret
+
+end
+
+end Fe.Sem
