@@ -25,3 +25,4 @@ import Fe.Sem.Theory.Preservation
 import Fe.Sem.Theory.HostCodec
 import Fe.Sem.Theory.StateCodec
 import Fe.Sem.Theory.MemCodec
+import Fe.Sem.Theory.MemAggregate
