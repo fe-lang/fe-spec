@@ -140,6 +140,145 @@ theorem FrameShaped.setRoot {fr fr' : Frame} {root : RootId} {ref : Ref} (h : Fr
       exact wf.rootsSome i info hi hr
   · exact absurd hret (fun h' => by rw [Returns, runI_malformed] at h'; cases h')
 
+theorem Returns.unique {α : Type} {x : InterpM ρ σ α} {st : InterpState} {r : ρ} {s : σ} {a b : α}
+    {st₁ st₂ : InterpState} {s₁ s₂ : σ} (ha : Returns x st r s a st₁ s₁) (hb : Returns x st r s b st₂ s₂) :
+    a = b := by
+  rw [Returns] at ha hb
+  rw [ha] at hb
+  cases hb
+  rfl
+
+/-- The flag updates keep a frame shaped (`checkDrops`: each update's flag is in range). -/
+theorem FrameShaped.applyFlags {fr fr' : Frame} {point : DropPoint} (h : FrameShaped prog fr)
+    (hflags : ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size)
+    {st : InterpState} {r : ρ} {s : σ} {st' : InterpState} {s' : σ}
+    (hret : Returns (fr.applyFlags point : InterpM ρ σ Frame) st r s fr' st' s') : FrameShaped prog fr' := by
+  obtain ⟨fr'', h'', henv, hbody, hblock, hfl⟩ := fr.applyFlags_returns point hflags st r s
+  have := Returns.unique hret h''
+  subst this
+  -- `applyFlags` changes only the flags.
+  unfold Frame.applyFlags at h''
+  cases hd : fr.body.drops with
+  | none =>
+    simp only [hd] at h''
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ h''
+    subst heq; exact h
+  | some drops =>
+    simp only [hd] at h''
+    obtain ⟨flags, _, _, -, hp⟩ := runI_bind _ _ _ _ _ _ _ _ h''
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+    subst heq
+    exact h.of_same rfl rfl rfl rfl rfl hfl h.sessions
+
+/-- `Frame.next` keeps a frame shaped. -/
+theorem FrameShaped.next {fr fr' : Frame} (h : FrameShaped prog fr)
+    (hflags : ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size)
+    {st : InterpState} {r : ρ} {s : σ} {st' : InterpState} {s' : σ}
+    (hret : Returns (fr.next : InterpM ρ σ Frame) st r s fr' st' s') : FrameShaped prog fr' := by
+  unfold Frame.next at hret
+  obtain ⟨statement, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨fr₁, _, _, h₁, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+  subst heq
+  have hs := h.applyFlags hflags h₁
+  exact hs.of_same rfl rfl rfl rfl rfl rfl hs.sessions
+
+/-- Defining block parameters keeps a frame shaped. -/
+theorem FrameShaped.define_params {st : InterpState} {r : ρ} {s : σ} :
+    ∀ (pairs : List (ValueId × Value)) (fr fr' : Frame) (st' : InterpState) (s' : σ), FrameShaped prog fr →
+      Returns (pairs.foldlM (init := fr) fun fr (param, arg) => fr.define param arg : InterpM ρ σ Frame)
+        st r s fr' st' s' → FrameShaped prog fr' ∧ fr'.flags = fr.flags ∧ fr'.body = fr.body
+  | [], fr, fr', _, _, h, hret => by
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    subst heq; exact ⟨h, rfl, rfl⟩
+  | (param, arg) :: pairs, fr, fr', st', s', h, hret => by
+    simp only [List.foldlM_cons] at hret
+    obtain ⟨fr₁, st₁, s₁, h₁, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    have hs₁ := h.define h₁
+    -- A run from `st₁` of the rest: `define` changes no state.
+    have hst : st₁ = st ∧ s₁ = s := by
+      unfold Frame.define at h₁
+      split at h₁
+      · obtain ⟨-, h2, h3⟩ := runI_pure _ _ _ _ _ _ _ h₁; exact ⟨h2, h3⟩
+      · exact absurd h₁ (fun h' => by rw [runI_malformed] at h'; cases h')
+    obtain ⟨rfl, rfl⟩ := hst
+    have hfl : fr₁.flags = fr.flags ∧ fr₁.body = fr.body := by
+      unfold Frame.define at h₁
+      split at h₁
+      · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ h₁; subst heq; exact ⟨rfl, rfl⟩
+      · exact absurd h₁ (fun h' => by rw [runI_malformed] at h'; cases h')
+    obtain ⟨hs, hf, hb⟩ := FrameShaped.define_params pairs fr₁ fr' st' s' hs₁ hrest
+    exact ⟨hs, hf.trans hfl.1, hb.trans hfl.2⟩
+
+/-- `jump` keeps a frame shaped, given the target block is the body's (`checkBody`:
+    `successor`) and the flag updates are in range (`checkDrops`). -/
+theorem FrameShaped.jump {fr fr' : Frame} {target : Successor} (h : FrameShaped prog fr)
+    (htarget : target.block < fr.body.blocks.size)
+    (hflags : ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size)
+    {st : InterpState} {r : ρ} {s : σ} {st' : InterpState} {s' : σ}
+    (hret : Returns (Fe.Sem.jump fr target : InterpM ρ σ Frame) st r s fr' st' s') : FrameShaped prog fr' := by
+  unfold Fe.Sem.jump at hret
+  obtain ⟨block, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  simp only at hret
+  split at hret
+  · obtain ⟨_, _, _, hm, -⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    rw [runI_malformed] at hm; cases hm
+  obtain ⟨args, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨fr₁, _, _, h₁, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  rw [← Array.foldlM_toList] at h₁
+  obtain ⟨hs₁, hf₁, hb₁⟩ := FrameShaped.define_params _ fr fr₁ _ _ h h₁
+  have hs₂ : FrameShaped prog { fr₁ with block := target.block, stmt := 0, work := [] } := by
+    have wf := hs₁.wf
+    refine .mk _ ⟨wf.body, by simp only; rw [hb₁]; exact htarget, wf.envSize, wf.rootsSize,
+      wf.flagsSize, wf.rootsSome⟩ hs₁.sessions
+  exact hs₂.applyFlags (fun drops hd u hu => by
+    simp only at hd ⊢; rw [hf₁]; exact hflags drops (hb₁ ▸ hd) u hu) hret
+
+/-! ## The frame list -/
+
+/-- Replacing the innermost frame by a shaped one. -/
+theorem Machine.Shaped.replace {m : Machine} {fr : Frame} {rest : List Frame} (h : m.Shaped prog)
+    (hframes : m.frames = fr :: rest) (fr' : Frame) (hfr' : FrameShaped prog fr') :
+    Machine.Shaped prog { m with frames := fr' :: rest } := by
+  refine ⟨by simp, ?_, ?_⟩
+  · intro f hf
+    rcases List.mem_cons.mp hf with rfl | hf
+    · exact hfr'
+    · exact h.frames f (hframes ▸ List.mem_cons_of_mem _ hf)
+  · intro f hf
+    exact h.callers f (by rw [hframes]; exact hf)
+
+/-- Pushing a shaped callee onto a caller that now waits on it. -/
+theorem Machine.Shaped.push {m : Machine} {fr : Frame} {rest : List Frame} (h : m.Shaped prog)
+    (hframes : m.frames = fr :: rest) (callee fr' : Frame) (hcallee : FrameShaped prog callee)
+    (hfr' : FrameShaped prog fr') (hpending : fr'.pending.isSome) :
+    Machine.Shaped prog { m with frames := callee :: fr' :: rest } := by
+  refine ⟨by simp, ?_, ?_⟩
+  · intro f hf
+    rcases List.mem_cons.mp hf with rfl | hf
+    · exact hcallee
+    rcases List.mem_cons.mp hf with rfl | hf
+    · exact hfr'
+    · exact h.frames f (hframes ▸ List.mem_cons_of_mem _ hf)
+  · intro f hf
+    simp only [List.tail_cons] at hf
+    rcases List.mem_cons.mp hf with rfl | hf
+    · exact hpending
+    · exact h.callers f (by rw [hframes]; exact hf)
+
+/-- Popping the innermost frame, its caller replaced by a shaped one. -/
+theorem Machine.Shaped.pop {m : Machine} {fr caller : Frame} {rest : List Frame} (h : m.Shaped prog)
+    (hframes : m.frames = fr :: caller :: rest) (caller' : Frame) (hcaller : FrameShaped prog caller') :
+    Machine.Shaped prog { m with frames := caller' :: rest } := by
+  refine ⟨by simp, ?_, ?_⟩
+  · intro f hf
+    rcases List.mem_cons.mp hf with rfl | hf
+    · exact hcaller
+    · exact h.frames f (hframes ▸ List.mem_cons_of_mem _ (List.mem_cons_of_mem _ hf))
+  · intro f hf
+    simp only [List.tail_cons] at hf
+    exact h.callers f (by rw [hframes]; exact List.mem_cons_of_mem _ hf)
+
 end
 
 end Fe.Sem
