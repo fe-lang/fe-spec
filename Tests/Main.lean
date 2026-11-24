@@ -233,9 +233,10 @@ def storeTypingTests : TestM Unit := do
     (!refHasType p #[5] 0 (.cell 0 []) && refHasType p #[5] 5 (.cell 0 []))
   let st : InterpState := { cells := #[some (.int 300)], tys := #[0] }
   check "a cell holding a value outside its type is a violation"
-    ((Machine.violation p st ⟨[]⟩).isSome)
+    ((cellViolation p st).isSome)
   let st' : InterpState := { cells := #[some (.int 3)], tys := #[0] }
-  check "a cell holding a value of its type is none" ((Machine.violation p st' ⟨[]⟩).isNone)
+  check "a cell holding a value of its type is no violation" ((cellViolation p st').isNone)
+  check "a machine with no frame is a violation" ((Machine.violation p st' ⟨[]⟩).isSome)
 
 /-- A callee with a parameter it does not bind (`_`) has no input for it; a call still passes an
     argument for it, of a type the IR does not give (review 4, 2.2). -/
