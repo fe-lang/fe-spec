@@ -47,10 +47,10 @@ structure MachineWf (prog : Program) (m : Machine) : Prop where
 theorem Frame.define_returns (fr : Frame) (v : ValueId) (x : Value) (h : v < fr.env.size)
     (st : InterpState) (r : ρ) (s : σ) :
     ∃ fr', Returns (fr.define v x : InterpM ρ σ Frame) st r s fr' st s ∧ fr'.env.size = fr.env.size ∧
-      fr'.flags = fr.flags ∧ fr'.body = fr.body ∧ fr'.block = fr.block := by
+      fr'.flags = fr.flags ∧ fr'.body = fr.body ∧ fr'.block = fr.block ∧ fr'.stmt = fr.stmt := by
   unfold Frame.define
   simp only [h, ↓reduceDIte]
-  exact ⟨_, Returns.pure _ st r s, by simp, rfl, rfl, rfl⟩
+  exact ⟨_, Returns.pure _ st r s, by simp, rfl, rfl, rfl, rfl⟩
 
 /-- The flag updates at a point, each of a flag in range (`checkDrops`). -/
 theorem applyFlags_foldl_returns (point : DropPoint) (st : InterpState) (r : ρ) (s : σ) :
@@ -104,7 +104,7 @@ theorem define_params_returns (st : InterpState) (r : ρ) (s : σ) :
   | [], fr, _ => ⟨fr, Returns.pure _ _ _ _, rfl, rfl, rfl⟩
   | (param, arg) :: pairs, fr, h => by
     simp only [List.foldlM_cons]
-    obtain ⟨fr₁, h₁, hs₁, hf₁, hb₁, -⟩ := fr.define_returns param arg (h _ (List.mem_cons_self ..)) st r s
+    obtain ⟨fr₁, h₁, hs₁, hf₁, hb₁, -, -⟩ := fr.define_returns param arg (h _ (List.mem_cons_self ..)) st r s
     obtain ⟨fr₂, h₂, hs₂, hf₂, hb₂⟩ := define_params_returns st r s pairs fr₁
       (fun p hp => hs₁ ▸ h p (List.mem_cons_of_mem _ hp))
     exact ⟨fr₂, Returns.bind h₁ h₂, hs₂.trans hs₁, hf₂.trans hf₁, hb₂.trans hb₁⟩
@@ -228,5 +228,66 @@ theorem execTerminator_return_noMal (value : Option Operand)
       | item => exact absurd hpk hk
 
 end
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-! ## Statements that define a value without a call or a place -/
+
+/-- `Frame.next` of a frame at a statement of its block, with its flag updates in range. -/
+theorem Frame.next_noMal (fr : Frame) (block : Block) (statement : Statement)
+    (hblock : fr.body.blocks[fr.block]? = some block) (hstmt : block.statements[fr.stmt]? = some statement)
+    (hflags : ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size)
+    (st : InterpState) (r : ρ) (s : σ) : NoMal (fr.next : InterpM ρ σ Frame) st r s := by
+  unfold Frame.next
+  have : (fr.body.blocks[fr.block]? >>= (·.statements[fr.stmt]?)) = some statement := by
+    simp [hblock, hstmt]
+  rw [this]
+  refine NoMal.bind_returns (Returns.expectSome _ _ st r s) ?_
+  obtain ⟨fr', h', -⟩ := fr.applyFlags_returns (.after statement.id) hflags st r s
+  exact NoMal.bind_returns h' (NoMal.pure _ _ _ _)
+
+/-- A `define` of an expression that `evalExpr` evaluates (no call, load, borrow or view, which
+    `statementWork` matches first): if the evaluation does not fail `malformed`, nor does the
+    statement.  `evalExpr` keeps the frame but for its environment and roots (it returns `fr`
+    itself), so the definition and `next` see the frame's body, block and flags. -/
+theorem statementWork_define_noMal (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
+    (rest : List Frame) (statement : Statement) (result : ValueId) (expr : Expr)
+    (hkind : statement.kind = .define result expr)
+    (hexpr : (∀ a b c d, expr ≠ .call a b c d) ∧ (∀ p md, expr ≠ .load p md) ∧
+      (∀ p k pr, expr ≠ .borrow p k pr) ∧ (∀ p a, expr ≠ .makeView p a))
+    (block : Block) (hblock : fr.body.blocks[fr.block]? = some block)
+    (hstmt : block.statements[fr.stmt]? = some statement)
+    (hresult : result < fr.env.size)
+    (hflags : ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size)
+    (st : InterpState) (r : ρ) (s : σ)
+    (heval : NoMal (evalExpr prog host fr expr) st r s)
+    (hframe : ∀ v fr' st' s', Returns (evalExpr prog host fr expr) st r s (v, fr') st' s' → fr' = fr) :
+    NoMal (statementWork prog host m fr rest statement) st r s := by
+  obtain ⟨hcall, hload, hborrow, hview⟩ := hexpr
+  have hgoal : NoMal (do
+      let (v, fr) ← evalExpr prog host fr expr
+      pure (α := Machine) { m with frames := (← (← fr.define result v).next) :: rest }) st r s := by
+    refine NoMal.bind heval fun ⟨v, fr'⟩ st₁ s₁ hret => ?_
+    have hfr : fr' = fr := hframe v fr' st₁ s₁ hret
+    simp only [hfr]
+    obtain ⟨fr₁, h₁, hs₁, hf₁, hb₁, hbl₁, hst₁⟩ := Frame.define_returns fr result v hresult st₁ r s₁
+    refine NoMal.bind_returns h₁ ?_
+    refine NoMal.bind (Frame.next_noMal fr₁ block statement (hb₁ ▸ hbl₁ ▸ hblock) (hst₁ ▸ hstmt) ?_
+      st₁ r s₁) fun _ _ _ _ => NoMal.pure _ _ _ _
+    · intro drops hd u hu; rw [hf₁]; exact hflags drops (hb₁ ▸ hd) u hu
+  unfold statementWork
+  rw [hkind]
+  cases expr <;> first
+    | exact absurd rfl (hcall _ _ _ _)
+    | exact absurd rfl (hload _ _)
+    | exact absurd rfl (hborrow _ _ _)
+    | exact absurd rfl (hview _ _)
+    | exact hgoal
 
 end Fe.Sem
