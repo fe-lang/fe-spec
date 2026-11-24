@@ -1,0 +1,191 @@
+import Fe.Sem.Theory.Progress
+
+/-!
+# Checked programs that reach `malformed`
+
+Concrete witnesses for the class (c) findings of `Fe/Sem/Theory/Progress.lean`: each program
+passes `Program.check`, each machine has no `Machine.violation`, and one `step` of it fails with
+`SpecError.malformed`.  The machines are the ones `enter` makes for the program's `init` body,
+stepped to the statement in question (stated directly, with the values the earlier statements
+define).
+-/
+
+namespace Fe.Sem.Counterexamples
+
+open Fe.IR Fe.Host
+
+/-- A type with no layout data. -/
+def ty (name : String) (kind : TyKind) : TypeInfo :=
+  { name, kind, memory := none, storage := none, pinned := none, dynString := false,
+    dropGlue := false, needsDrop := false, dropImpl := none }
+
+/-- `()`, `u8`, `enum E { A, B(u8) }`. -/
+def types : Array TypeInfo := #[
+  ty "()" (.tuple #[]),
+  ty "u8" (.int 8 false),
+  ty "E" (.enum #[⟨some "A", #[]⟩, ⟨some "B", #[1]⟩])]
+
+/-- A program whose only function is the `init` body `body`, of result `()`. -/
+def program (body : Body) : Program where
+  version := 0
+  target := ⟨"evm", 256⟩
+  types := types
+  funcs := #[{ name := "init", mayReturn := true, kind := .body .init false false 0 body }]
+  contract := {
+    name := some "C", fields := #[], codeSlotCount := 0,
+    init := { func := 0, payable := true, argsTy := 0, argFields := #[], decode := none, effects := #[] },
+    runtime := { rootProvider := none, arms := #[] } }
+
+def body (values : Array ValueInfo) (roots : Array RootInfo) (blocks : Array Block) : Body where
+  paramCount := 0
+  inputs := #[]
+  values := values
+  roots := roots
+  blocks := blocks
+  entry := 0
+  unsafeSplits := #[]
+  drops := none
+  entries := #[]
+  requirements := #[]
+
+def frame (b : Body) (stmt : Nat) (env : Array (Option Value)) (roots : Array (Option Ref)) : Frame :=
+  { func := 0, body := b, block := 0, stmt, env, roots, borrows := #[], pending := none,
+    sessions := #[] }
+
+/-! ## C2: a variant's field projected from a value of another variant
+
+```
+v0 : E  := EnumMake E 0 []
+v1 : u8 := ProjectValue v0 [VariantField 1 0]
+return
+```
+-/
+
+def c2Body : Body := body
+  #[⟨2, false, .statement 0 0, none⟩, ⟨1, false, .statement 0 1, none⟩] #[]
+  #[{ params := #[], terminator := .return none, statements := #[
+      ⟨0, .define 0 (.enumMake 2 0 #[])⟩,
+      ⟨1, .define 1 (.projectValue ⟨0, .copy⟩ #[.variantField 1 0])⟩] }]
+
+/-- A check that succeeds. -/
+theorem ok_of_matches {x : Except String Unit} (h : (x matches .ok ()) = true) : x = .ok () := by
+  cases x <;> simp_all
+
+/-- The parts of `Program.check` for a program of one `init` body, but `checkDefinedBeforeUse`:
+    that one is a `while` loop, which elaborates to `repeatM`, a `partial` (opaque) definition,
+    so neither the kernel nor a proof can unfold it (finding C1).  `#eval` gives `.ok ()` for each
+    body below. -/
+def CheckedButDefinedness (b : Body) : Prop :=
+  (program b).types.zipIdx.forM (fun (info, i) => checkTypeInfo (program b) i info) = .ok () ∧
+  checkTypeTable (program b) = .ok () ∧
+  checkBody (program b) "init" b = .ok () ∧
+  checkExecutable (program b) (program b).funcs[0]! b = .ok () ∧
+  (BodyCtx.mk (program b) "init" (program b).funcs[0]! b).typing = .ok () ∧
+  (BodyCtx.mk (program b) "init" (program b).funcs[0]! b).checkWellFormed = .ok ()
+
+theorem c2_checked : CheckedButDefinedness c2Body :=
+  ⟨ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel)⟩
+
+def c2Machine : Machine := ⟨[frame c2Body 1 #[some (.variant 0 #[]), none] #[]]⟩
+
+theorem c2_typed : (Machine.violation (program c2Body) #[] c2Machine).isNone = true := by
+  decide +kernel
+
+/-- The step fails: "a value of variant 0 projected as variant 1". -/
+theorem c2_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ what, runI (step (program c2Body) host c2Machine) {} r s =
+      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+
+/-! ## C3: a local slot read before it is initialized
+
+```
+r0 : u8 (local slot, mutable)
+v0 : u8 := Load r0
+return
+```
+The frame is as `enter` makes it (`r0` a fresh cell holding nothing); two steps: the `Load` makes
+its walk, the walk reads the cell.
+-/
+
+def c3Body : Body := body
+  #[⟨1, false, .statement 0 0, none⟩]
+  #[⟨.localSlot (some "x"), 1, .memory, true⟩]
+  #[{ params := #[], terminator := .return none, statements := #[
+      ⟨0, .define 0 (.load ⟨.root 0, #[], 1⟩ .copy)⟩] }]
+
+theorem c3_checked : CheckedButDefinedness c3Body :=
+  ⟨ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel)⟩
+
+def c3Machine : Machine := ⟨[frame c3Body 0 #[none] #[some (.cell 0 [])]]⟩
+
+def c3State : InterpState := ⟨#[none]⟩
+
+theorem c3_typed : (Machine.violation (program c3Body) c3State.cells c3Machine).isNone = true := by
+  decide +kernel
+
+/-- Two steps fail: "read of cell 0 before it is initialized". -/
+theorem c3_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ what, runI (runFuel (program c3Body) host 2 c3Machine) c3State r s =
+      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+
+/-! ## C17: a match that lists no case for the variant
+
+```
+block 0: v0 : E := EnumMake E 0 []; match v0 { 1 => block 1 }
+block 1: return
+```
+-/
+
+def c17Body : Body := body
+  #[⟨2, false, .statement 0 0, none⟩] #[]
+  #[{ params := #[], statements := #[⟨0, .define 0 (.enumMake 2 0 #[])⟩],
+      terminator := .matchEnum ⟨0, .copy⟩ 2 #[⟨1, ⟨1, #[]⟩⟩] none },
+    { params := #[], statements := #[], terminator := .return none }]
+
+theorem c17_checked : CheckedButDefinedness c17Body :=
+  ⟨ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel)⟩
+
+def c17Machine : Machine := ⟨[frame c17Body 1 #[some (.variant 0 #[])] #[]]⟩
+
+theorem c17_typed : (Machine.violation (program c17Body) #[] c17Machine).isNone = true := by
+  decide +kernel
+
+/-- The step fails: "no case for variant 0". -/
+theorem c17_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ what, runI (step (program c17Body) host c17Machine) {} r s =
+      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+
+/-! ## C18: an `Unreachable` terminator reached -/
+
+def c18Body : Body := body #[] #[] #[{ params := #[], statements := #[], terminator := .unreachable }]
+
+theorem c18_checked : CheckedButDefinedness c18Body :=
+  ⟨ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel),
+    ok_of_matches (by decide +kernel), ok_of_matches (by decide +kernel)⟩
+
+def c18Machine : Machine := ⟨[frame c18Body 0 #[] #[]]⟩
+
+theorem c18_typed : (Machine.violation (program c18Body) #[] c18Machine).isNone = true := by
+  decide +kernel
+
+theorem c18_malformed {ρ σ : Type} (host : Host ρ σ) (r : ρ) (s : σ) :
+    ∃ what, runI (step (program c18Body) host c18Machine) {} r s =
+      some (.ok (.error (.malformed what), s)) := ⟨_, rfl⟩
+
+/-! ## No frame: the theorem needs a structural invariant -/
+
+theorem empty_typed (prog : Program) (cells : Array (Option Value)) :
+    Machine.violation prog cells ⟨[]⟩ = none := rfl
+
+theorem empty_malformed {ρ σ : Type} (prog : Program) (host : Host ρ σ) (st : InterpState) (r : ρ)
+    (s : σ) : ∃ what, runI (step prog host ⟨[]⟩) st r s = some (.ok (.error (.malformed what), s)) :=
+  ⟨_, rfl⟩
+
+end Fe.Sem.Counterexamples
