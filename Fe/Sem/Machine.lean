@@ -1,4 +1,5 @@
 import Fe.Sem.Layout
+import Fe.Host.Sha256
 
 /-!
 # The abstract machine
@@ -76,9 +77,10 @@ structure CallInProgress where
   arg : EffectArg
   rest : List EffectArg
   /-- The effect arguments located so far, by provider, and the lane copies made for them, by
-      the place each copies. -/
+      the place each copies, with the reference passed for that place (into the copy, at the
+      part of a packed element the place reaches). -/
   effects : Array (Nat × Ref)
-  copies : Array (Place × LaneCopy)
+  copies : Array (Place × Ref × LaneCopy)
   deriving Repr, Inhabited
 
 /-- What a place is resolved for: the action of the statement that names it. -/
@@ -418,7 +420,7 @@ def packedLane? : Ref → Bool
 def workCopies (work : List Item) : Array LaneCopy :=
   work.foldl (init := #[]) fun acc item => acc ++ match item with
     | .walk _ _ _ (.effect call) | .located _ _ _ (.effect call) | .got _ (.effect call _) =>
-      call.copies.map (·.2)
+      call.copies.map (·.2.2)
     | .invoke _ _ _ _ copies => copies
     | .storeBacks copies => copies.toArray
     | .release copy => #[copy]
@@ -542,11 +544,11 @@ def hexBytes (hex : String) : InterpM ρ σ (List Nat) := do
     `lower_dyn_string_literal`). -/
 def dynStringLiteral (host : Host ρ σ) (bytes : List Nat) : InterpM ρ σ Value := do
   let size := 32 + (bytes.length + 31) / 32 * 32
-  let ptr ← liftHost (host.alloc size)
+  let ptr := (← liftHost (host.alloc size)) % wordMod
   liftHost (host.memWrite ptr (natBytes bytes.length 32))
   if !bytes.isEmpty then
     liftHost (host.memWrite (ptr + 32) ⟨(bytes.map (·.toUInt8)).toArray⟩)
-  pure (.agg #[.ptr ptr, .int bytes.length, .int size])
+  pure (.agg #[.ptr ptr, .int (bytes.length % wordMod), .int (size % wordMod)])
 
 /-- The value of a constant. -/
 def constValue (prog : Program) (host : Host ρ σ) : ConstValue → InterpM ρ σ Value
@@ -819,6 +821,17 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
       liftHost (host.memWrite ptr (← mem (← word 0) (← word 1)))
       res ptr
     | .PanicCode => liftHost (Fe.M.panic (← word 0))
+    -- One SHA-256 compression of the state by the sixteen message words (`std::native`).
+    | .Sha256Compress => do
+      let words := fun (v : Option Value) (n : Nat) => do
+        let some (.agg xs) := v | malformed "sha256_compress of no words"
+        let ws ← xs.mapM fun
+          | .int w => pure (UInt32.ofNat w.toNat)
+          | x => malformed s!"sha256_compress word {repr x}"
+        if ws.size == n then pure ws else malformed "sha256_compress words of another length"
+      let state ← words args[0]? 8
+      let block ← words args[1]? 16
+      pure (.agg ((Sha256.compress state block).map fun w => .int w.toNat))
     | name => unsupported s!"builtin {repr name} (type arguments {tyArgs})"
 
 /-- The value an expression other than a call defines, and the frame after it. -/
@@ -864,8 +877,18 @@ def evalExpr (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) :
     pure (.int (← enumTag prog host fr value), fr)
   | .isEnumVariant value variant => do
     pure (.bool ((← enumTag prog host fr value) == variant), fr)
-  | .structuralRepack .. => unsupported "structural repack"
-  | .codeRegionRef _ | .codeRegionOffset _ | .codeRegionLen _ => unsupported "code region"
+  -- MIR lowers a structural repack as a `Forward` of its source (`body.rs` 1169): the two types
+  -- are structurally the same, and so are their values.
+  | .structuralRepack src _ => pure (← fr.value src.value, fr)
+  -- A code region reference is zero-sized; its offset and length are the region's in the
+  -- running code (`RuntimeBuiltin::CodeRegionOffset`/`Len`), which the host knows.
+  | .codeRegionRef _ => pure (.item, fr)
+  | .codeRegionOffset (.resolved region) | .codeRegionLen (.resolved region) => do
+    let .manualContractRoot (some name) := region | malformed "a code region of an unnamed root"
+    let (offset, len) ← match ← liftHost (host.initCodeRegion name) with
+      | some region => pure region
+      | none => unsupported s!"the code region of `{name}` on this host"
+    pure (.int ((if expr matches .codeRegionOffset _ then offset else len) % wordMod), fr)
   | .call .. => malformed "a call evaluated as an expression"
 
 /-- Where contract field `field` lies: its slot, and its lane if that is partial, in storage or
@@ -1012,16 +1035,17 @@ def wholeElement : Ref → InterpM ρ σ (Ref × TypeId)
   | r => malformed s!"no packed element: {repr r}"
 
 /-- The items that locate the effect arguments of `call` from `call.arg` on, then make the call.
-    The place of a copy made for an earlier argument is that copy again, located no more (MIR's
+    The place of a copy made for an earlier argument is passed as it was for that argument (into
+    the copy, at the part the place reaches), located no more (MIR's
     `held`, by place); any other place is located anew. -/
 def locateEffects (prog : Program) (fr : Frame) (call : CallInProgress) :
     InterpM ρ σ (List Item × Frame) := do
   match call.copies.find? (·.1 == call.arg.place) with
-  | some (_, copy) =>
-    let effects := call.effects.push (call.arg.bindingIdx, Ref.cell copy.cell [])
+  | some (_, passed, _) =>
+    let effects := call.effects.push (call.arg.bindingIdx, passed)
     match _h : call.rest with
     | next :: rest => locateEffects prog fr { call with effects, arg := next, rest }
-    | [] => pure ([.invoke call.result call.callee call.args effects (call.copies.map (·.2))], fr)
+    | [] => pure ([.invoke call.result call.callee call.args effects (call.copies.map (·.2.2))], fr)
   | none => do
     let (r, ty, steps, fr) ← placeBase prog fr call.arg.place
     pure ([.walk r ty steps (.effect call)], fr)
@@ -1034,11 +1058,11 @@ def nextEffect (prog : Program) (fr : Frame) (call : CallInProgress) (r : Ref)
   let call := { call with
     effects := call.effects.push (call.arg.bindingIdx, r),
     copies := match copy with
-      | some copy => call.copies.push (call.arg.place, copy)
+      | some copy => call.copies.push (call.arg.place, r, copy)
       | none => call.copies }
   match call.rest with
   | next :: rest => locateEffects prog fr { call with arg := next, rest }
-  | [] => pure ([.invoke call.result call.callee call.args call.effects (call.copies.map (·.2))], fr)
+  | [] => pure ([.invoke call.result call.callee call.args call.effects (call.copies.map (·.2.2))], fr)
 
 /-- The items after the place of a call's effect argument `call.arg` is located at `r`: a
     packed lane or element is passed as a copy (a `mut` one stored back when the call returns;

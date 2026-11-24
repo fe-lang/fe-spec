@@ -1,4 +1,4 @@
-import Fe.IR.Program
+import Fe.IR.Verify
 
 /-!
 # A well-formedness checker
@@ -22,15 +22,14 @@ import Fe.IR.Program
 * every `Drop` that can run has drop elaboration, and a body that cannot return reaches no
   `Return` (`checkExecutable`).
 
-The typing of expressions, places and statements (`verify.rs`'s rules) is not checked here yet.
+* the typing rules of `verify.rs` (`BodyCtx.typing`, `Fe/IR/Verify.lean`), and what the
+  interpreter relies on beyond them (`checkTypeTable`, `BodyCtx.checkWellFormed`): integer
+  widths, no type containing itself, constants of their types, drop elaborations in range,
+  matches covering their enum, `Yield` only in projections, entry parameters as inputs, the
+  arities of entry locations and codecs, and the entry plan's fields and effects.
 -/
 
 namespace Fe.IR
-
-abbrev CheckM := Except String
-
-def checkThat (ok : Bool) (what : Unit → String) : CheckM Unit :=
-  if ok then pure () else throw (what ())
 
 section
 
@@ -55,13 +54,6 @@ def checkTypeInfo (index : Nat) (info : TypeInfo) : CheckM Unit := do
   if let some f := info.dropImpl then checkFunc prog w f
 
 end
-
-/-- The arguments a call of function `f` passes. -/
-def Program.arity (prog : Program) (f : FuncId) : Option Nat :=
-  match prog.funcs[f]? with
-  | some { kind := .body _ _ _ _ body, .. } => some body.paramCount
-  | some { kind := .intrinsic _ params _ _, .. } => some params.size
-  | none => none
 
 def checkBody (prog : Program) (name : String) (body : Body) : CheckM Unit := do
   let value := fun (v : ValueId) =>
@@ -176,8 +168,9 @@ def checkBody (prog : Program) (name : String) (body : Body) : CheckM Unit := do
       checkFunc prog name c.get; checkFunc prog name c.set
 
 /-- The values an operation of a block uses: its expression's or statement's operands, place
-    bases and path indices. -/
-def statementUses (s : Statement) : List ValueId :=
+    bases (a temporary's value and a capability representation's carrier among them,
+    `NormalizedBody::place_values`) and path indices. -/
+def statementUses (roots : Array RootInfo) (s : Statement) : List ValueId :=
   let index : Index → List ValueId
     | .const _ => []
     | .value v => [v]
@@ -187,7 +180,9 @@ def statementUses (s : Statement) : List ValueId :=
     | _ => []
   let place := fun (p : Place) =>
     (match p.base with
-      | .root _ => []
+      | .root r => match roots[r]?.map (·.kind) with
+        | some (RootKind.temporary v) | some (RootKind.capabilityRepresentation v) => [v]
+        | _ => []
       | .capabilityTarget c => [c]
       | .deref ptr => [ptr]) ++ p.path.toList.flatMap step
   match s.kind with
@@ -236,6 +231,10 @@ def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
     match body.values[v]? with
     | some { definition := .entryParam _, .. } => true
     | _ => false
+  -- `enter` binds no parameters of the entry block, so it takes none (`verify.rs` would allow
+  -- them; the normalizer makes none).
+  checkThat (body.blocks[body.entry]?.all (·.params.isEmpty)) fun _ =>
+    s!"{name}: the entry block takes parameters"
   -- `ins[b]`: the values defined on every path to `b`'s start (none for an unreached block).
   let mut ins : Array (Option (List ValueId)) := Array.replicate body.blocks.size none
   ins := ins.set! body.entry (some entryDefs)
@@ -263,7 +262,7 @@ def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
     let some start := ins[i]! | continue
     let mut defined := start ++ b.params.toList
     for s in b.statements do
-      for v in statementUses s do
+      for v in statementUses body.roots s do
         checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
       if let .define r _ := s.kind then defined := r :: defined
     for v in terminatorUses b.terminator do
@@ -320,6 +319,7 @@ def Program.isBody (prog : Program) (f : FuncId) (owner : Owner) : Bool :=
 def Program.check (prog : Program) : CheckM Unit := do
   for (info, i) in prog.types.zipIdx do
     checkTypeInfo prog i info
+  checkTypeTable prog
   for f in prog.funcs do
     match f.kind with
     | .intrinsic _ params result tyArgs => do
@@ -330,12 +330,30 @@ def Program.check (prog : Program) : CheckM Unit := do
       checkBody prog f.name body
       checkDefinedBeforeUse f.name body
       checkExecutable prog f body
+      (BodyCtx.mk prog f.name f body).typing
+      (BodyCtx.mk prog f.name f body).checkWellFormed
   let c := prog.contract
   c.fields.forM fun field => checkTy prog s!"field {field.name}" field.ty
   checkThat (prog.isBody c.init.func .init) fun _ => "the entry plan's init is no init body"
   checkTy prog "init" c.init.argsTy
+  -- The decoded arguments' fields an entry passes exist (`armEntry`, `initEntry`), as do the
+  -- contract fields of its effects, which come from contract fields or the root provider.
+  let fieldCount := fun (ty : TypeId) => (productFields prog ty).map (·.size)
+  let entryEffects := fun (w : String) (effects : Array EntryEffect) => effects.forM fun e => do
+    checkTy prog w e.ty
+    match e.source with
+    | .contractField f => checkThat (f < c.fields.size) fun _ => s!"{w}: no contract field {f}"
+    | .rootProvider => pure ()
+    | .usesParam _ => throw s!"{w}: an entry effect from a uses parameter"
+  checkThat (prog.arity c.init.func == some c.init.argFields.size) fun _ =>
+    s!"init takes other than {c.init.argFields.size} arguments"
+  checkThat (c.init.argFields.all fun f => (fieldCount c.init.argsTy).any (f < ·)) fun _ =>
+    "init: an argument field its arguments' type lacks"
+  entryEffects "init" c.init.effects
   if let some d := c.init.decode then
     checkFunc prog "init" d.decoderNew; checkFunc prog "init" d.decodePayload
+    checkTy prog "init" d.spanTy
+  if let some ty := c.runtime.rootProvider then checkTy prog "runtime" ty
   for arm in c.runtime.arms do
     checkThat (prog.isBody arm.func .recv) fun _ => s!"{arm.name} is no recv arm body"
     checkTy prog arm.name arm.argsTy
@@ -344,5 +362,9 @@ def Program.check (prog : Program) : CheckM Unit := do
     if let some n := prog.arity arm.func then
       checkThat (n == arm.argFields.size) fun _ =>
         s!"{arm.name} takes {n} arguments, its message gives {arm.argFields.size}"
+    checkThat (arm.argFields.all fun f => (fieldCount arm.argsTy).any (f < ·)) fun _ =>
+      s!"{arm.name}: an argument field its message lacks"
+    if let some ty := arm.retTy then checkTy prog arm.name ty
+    entryEffects arm.name arm.effects
 
 end Fe.IR
