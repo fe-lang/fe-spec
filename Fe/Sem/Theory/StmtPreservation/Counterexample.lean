@@ -1,23 +1,24 @@
+import Fe.Sem.Theory.StmtPreservation.Basic
 import Fe.Sem.Theory.StmtPreservation.Monad
 
 /-!
-# States the invariant does not survive a step from
+# The two states the old invariant did not survive a step from, under the store typing
 
-`Machine.violation` types a reference into a cell by what the cell holds now, and records no type
-for the cell.  So two references to one cell may claim different types, as long as the value the
-cell holds has both: here a local slot of type `u256` holds `3`, and the frame's value `v0 : mut
-u8` is a reference to it, of type `mut u8` since `3` fits `u8`.  A store of `300 : u256` into the
-slot (the work item a `Store` statement makes) is well-typed by the invariant, and the step leaves
-`v0` reaching `300`, no `u8`.
+Both were found against the invariant that typed a reference into a cell by what the cell held
+now (before `1540638`).  With the store typing (`InterpState.tys`, `refHasType` by `cellPathTy`),
+both are settled.
 
-The state is not one a checked program reaches (the checker gives no `mut u8` into a `u256`), but
-the invariant does not exclude it, so it is not inductive for stores into cells: preservation of a
-cell store needs a type for every cell, and a reference into a cell to be of the type the cell's
-type has at its path (a store typing), not of the type of what the cell holds.  The same holds of a
-cell that holds nothing yet, which any reference into it is typed to.
+1. *Two types for one cell.*  A local slot of type `u256` holds `3`, and the frame's value
+   `v0 : mut u8` is a reference to it.  A store of `300 : u256` into the slot (the work item a
+   `Store` statement makes) left `v0` reaching `300`, no `u8`.  Now the state before the step is
+   ill-typed whatever type the store typing gives the cell (`ceBefore_untyped`): the root needs
+   the cell to be a `u256`, the reference a `u8`.  The step itself is unchanged (`ceStep`).
 
-The frame's body is not the program's: the invariant does not tie a frame to its function's body,
-which is a second reason checker facts about the body do not follow from it.
+2. *A borrow the fuel did not survive.*  A reference typed at `typeFuel` became an access value
+   typed only at `typeFuel - 1`.  References are now typed without fuel, and the borrow's result
+   `v0` is typed by the very check the walk's place was (`fuelBefore_typed`,
+   `fuelAfter_typed`, `fuelStep`, on a table with an array type for the cell, so that a
+   reference into its elements has a type).
 -/
 
 namespace Fe.Sem
@@ -56,35 +57,38 @@ def ceFrame : Frame :=
 def ceBefore : Machine := { frames := [ceFrame] }
 def ceAfter : Machine := { frames := [{ ceFrame with work := [.finish] }] }
 
-theorem ceBefore_typed : Machine.violation ceProg #[some (.int 3)] ceBefore = none := by decide +kernel
-theorem ceAfter_untyped : Machine.violation ceProg #[some (.int 300)] ceAfter ≠ none := by decide +kernel
+/-- Whatever type the cell has, the state before the store is ill-typed. -/
+theorem ceBefore_untyped (ty : TypeId) :
+    Machine.violation ceProg { cells := #[some (.int 3)], tys := #[ty] } ceBefore ≠ none := by
+  intro h
+  obtain ⟨-, hfr⟩ := (violation_eq_none _ _ _).1 h
+  have hok := hfr ceFrame (by simp [ceBefore])
+  have hroot := hok.roots 0 (.cell 0 []) _ rfl rfl
+  have henv := hok.env 0 _ _ rfl rfl
+  simp [refHasType, cellPathTy, ceBody, ceFrame, ceProg, typeFuel, hasType, ceTy] at hroot henv
+  rw [hroot] at henv
+  exact absurd henv (by decide)
 
 theorem ceStep (host : Host ρ σ) (r : ρ) (s : σ) :
-    RunsTo (step ceProg host ceBefore) { cells := #[some (.int 3)] } r s (.inl ceAfter)
-      { cells := #[some (.int 300)] } s := by
+    RunsTo (step ceProg host ceBefore) { cells := #[some (.int 3)], tys := #[1] } r s
+      (.inl ceAfter) { cells := #[some (.int 300)], tys := #[1] } s := by
   rfl
 
-/-! ## A borrow the fuel does not survive
+/-! ## A borrow
 
-`typeFuel` is meant to be enough for any chain of references, but a reference typed at fuel
-`typeFuel` need not be at `typeFuel - 1`, and a borrow turns a reference the invariant types at
-`typeFuel` (a work item's place, `itemRefs`) into an access value, typed at `typeFuel` only if the
-reference is at `typeFuel - 1`.  Here the type table is `t0 = mut t0` (which `checkTypeTable`
-accepts: a capability contains no type) and `t1 = u8`; cell 0 holds `[&c0[1], &c0[2], &c0[3],
-&c1]` and cell 1 nothing yet, so `typeFuel = 3 * 3 = 9`, and `&c0[0]` is a `t0` at fuel 9 and
-not at 8.  A borrow of the place `c0[0]` (of type `t0`, defining `v0 : t0`) breaks the invariant.
-
-The chain goes through cell 0 four times, through references into its parts, which nothing
-excludes; `typeFuel`'s bound counts each cell once (and a capability costs two units of fuel).  A fuel-free typing (structural over the
-value, with references typed by a store typing) has neither problem.
+The cell is an array of four `t0 = mut t0` references into itself; the borrow of its element 0
+defines `v0 : t0`.  Before and after are well-typed.
 -/
 
 def fuelProg : Program :=
-  { ceProg with types := #[ceTy "mut t0" (.capability .«mut» 0), ceTy "u8" (.int 8 false)] }
+  { ceProg with types := #[ceTy "mut t0" (.capability .«mut» 0), ceTy "u8" (.int 8 false),
+      ceTy "[t0; 4]" (.array 0 4)] }
 
 def fuelCells : Array (Option Value) :=
   #[some (.agg #[.ref (.cell 0 [.index 1]), .ref (.cell 0 [.index 2]), .ref (.cell 0 [.index 3]),
-    .ref (.cell 1 [])]), none]
+    .ref (.cell 0 [.index 0])])]
+
+def fuelTys : Array TypeId := #[2]
 
 def fuelBody : Body :=
   { ceInitBody with
@@ -99,14 +103,16 @@ def fuelBefore : Machine := { frames := [fuelFrame] }
 def fuelAfter : Machine :=
   { frames := [{ fuelFrame with work := [.define 0 (.ref (.cell 0 [.index 0]))] }] }
 
-theorem fuelBefore_typed : Machine.violation fuelProg fuelCells fuelBefore = none := by
+theorem fuelBefore_typed :
+    Machine.violation fuelProg { cells := fuelCells, tys := fuelTys } fuelBefore = none := by
   decide +kernel
-theorem fuelAfter_untyped : Machine.violation fuelProg fuelCells fuelAfter ≠ none := by
+theorem fuelAfter_typed :
+    Machine.violation fuelProg { cells := fuelCells, tys := fuelTys } fuelAfter = none := by
   decide +kernel
 
 theorem fuelStep (host : Host ρ σ) (r : ρ) (s : σ) :
-    RunsTo (step fuelProg host fuelBefore) { cells := fuelCells } r s (.inl fuelAfter)
-      { cells := fuelCells } s := by
+    RunsTo (step fuelProg host fuelBefore) { cells := fuelCells, tys := fuelTys } r s
+      (.inl fuelAfter) { cells := fuelCells, tys := fuelTys } s := by
   rfl
 
 end Fe.Sem
