@@ -18,8 +18,11 @@ named by its key, under `ty` or `fn` of the library's or the program's namespace
   `lib.fn.«key».body : Body` and `lib.fn.«key».blk_j : Block` for each block `j`; and
   `lib.ty.«key».id` and `lib.fn.«key».id`, the entry's index in every program that has it
   (`callFunc p host lib.fn.«key».id args`), reducible;
-* `lib : Library`, the library's tables of these constants, and `lib.file`, the path of its file;
-* `p.ty.«key»`, `p.fn.«key»`, … for the contract's own entries, `p.contractPlan : Contract`, and
+* `lib : Library`, the library's tables of these constants, `lib.file`, the path of its file, and
+  `lib.provenance : Provenance`, what the file records of the compiler and the sources;
+* `p.ty.«key»`, `p.fn.«key»`, … for the contract's own entries, `p.contractPlan : Contract`,
+  `p.provenance : Provenance` (with the hashes of the bytecode the same compiler run produced;
+  `Program.link` has checked that the library's is the one the contract file records), and
   `p : Program`, whose tables list the library's constants followed by the contract's, so that
   no single term holds the whole program and two programs share the library's constants;
 * `p.extends : lib.Extends p`.
@@ -262,6 +265,28 @@ def addExtendsSimp (name : Name) (stmt : Lean.Expr) (proof lib : Name) (i : Nat)
   let some ext ← getSimpExtension? `fe_prog | throwError "fe_library: no simp set `fe_prog`"
   addSimpTheorem ext name (post := true) (inv := false) .global (prio := eval_prio default)
 
+/-- `prov` as a term. -/
+def provenanceExpr (prov : Provenance) : MetaM Lean.Expr := do
+  let bytes := fun (b : ByteArray) => mkApp (mkConst ``ByteArray.mk) (toExpr b.data)
+  let byteArray := mkConst ``ByteArray
+  let optBytes := fun
+    | some b => mkApp2 (mkConst ``Option.some [0]) byteArray (bytes b)
+    | none => mkApp (mkConst ``Option.none [0]) byteArray
+  let source := fun (s : SourceHash) =>
+    mkApp2 (mkConst ``SourceHash.mk) (toExpr s.path) (bytes s.keccak256)
+  let sourceTy := mkConst ``SourceHash
+  let sources ← mkListLit sourceTy (prov.sources.toList.map source)
+  pure <| mkAppN (mkConst ``Provenance.mk) #[toExpr prov.compilerVersion,
+    toExpr prov.compilerCommit, mkApp2 (mkConst ``List.toArray [0]) sourceTy sources,
+    toExpr prov.settings, optBytes prov.creation, optBytes prov.runtime]
+
+/-- Add `name : Provenance`, the provenance `json` records. -/
+def addProvenance (name : Name) (json : Json) (what : String) : MetaM Unit := do
+  if json.isNull then throwError "{what} records no provenance"
+  match Provenance.ofJson json with
+  | .ok prov => addDefn name (mkConst ``Provenance) (← provenanceExpr prov)
+  | .error e => throwError "{what}: no provenance: {e}"
+
 end Load
 
 open Load in
@@ -286,6 +311,7 @@ open Load in
     addDefn base (mkConst ``Library) (mkApp2 (mkConst ``Library.mk)
       (arrayOf (mkConst ``TypeInfo) tyNames) (arrayOf (mkConst ``Func) fnNames))
     addDefn (base ++ `file) (mkConst ``String) (toExpr full.toString)
+    addProvenance (base ++ `provenance) file.provenance s!"fe_library: {full}"
     addRflSimp (base ++ `types_size) (← `(($lId).types.size = $(quote lib.types.size)))
     addRflSimp (base ++ `funcs_size) (← `(($lId).funcs.size = $(quote lib.funcs.size)))
     -- The lookups in every program that extends the library.
@@ -339,6 +365,7 @@ open Load in
     let fnNames := (linked.funcKeys.extract 0 nFn).map (fnName libName) ++
       (linked.funcKeys.extract nFn linked.funcKeys.size).map (fnName base)
     addDefn (n "contractPlan") (mkConst ``Contract) (toExpr prog.contract)
+    addProvenance (n "provenance") linked.provenance s!"fe_program: {full}"
     let progE ← replaceArg (toExpr prog) `types (arrayOf (mkConst ``TypeInfo) tyNames)
     let progE ← replaceArg progE `funcs (arrayOf (mkConst ``Func) fnNames)
     addDefn base (mkConst ``Program) (← replaceArg progE `contract (mkConst (n "contractPlan")))

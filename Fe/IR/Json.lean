@@ -150,4 +150,58 @@ def Program.ofJson (library contract : String) : Except String Program :=
   (·.program) <$> Program.link library contract
 
 
+/-- A source file a serialized file is from: its path, and the keccak256 of its contents. -/
+structure SourceHash where
+  path : String
+  keccak256 : ByteArray
+
+/-- The `provenance` the compiler records in a serialized file (`fe build --emit spec-ir`): the
+    compiler, and the sources the file is from; for a contract file, also the settings that
+    determine its bytecode (`--emit metadata`'s `settings`, with the backend), as JSON, and the
+    keccak256 of the creation and runtime code the same run compiled.  It is not part of the
+    program: it says where the file came from, not what the program means. -/
+structure Provenance where
+  compilerVersion : String
+  compilerCommit : Option String
+  sources : Array SourceHash
+  settings : Option String
+  creation : Option ByteArray
+  runtime : Option ByteArray
+
+/-- The bytes of the hex string `text`, with or without a `0x` prefix. -/
+def hexBytes (text : String) : Except String ByteArray := do
+  let digits := (text.dropPrefix "0x").toString.toList
+  let nibble := fun (c : Char) =>
+    if '0' ≤ c ∧ c ≤ '9' then pure (c.toNat - '0'.toNat)
+    else if 'a' ≤ c ∧ c ≤ 'f' then pure (c.toNat - 'a'.toNat + 10)
+    else if 'A' ≤ c ∧ c ≤ 'F' then pure (c.toNat - 'A'.toNat + 10)
+    else throw s!"not a hex digit in {text}"
+  let rec go : List Char → ByteArray → Except String ByteArray
+    | hi :: lo :: rest, acc => do
+      let (hi, lo) ← (Prod.mk <$> nibble hi <*> nibble lo)
+      go rest (acc.push (hi * 16 + lo).toUInt8)
+    | [], acc => pure acc
+    | [_], _ => throw s!"odd number of hex digits in {text}"
+  go digits .empty
+
+/-- Read a file's `provenance`. -/
+def Provenance.ofJson (json : Json) : Except String Provenance := do
+  let compiler ← json.getObjVal? "compiler"
+  let sources ← (← json.getObjVal? "sources").getObj?
+  let sources ← sources.toArray.mapM fun (path, hash) => do
+    pure { path, keccak256 := ← hexBytes (← hash.getStr?) : SourceHash }
+  let bytecode := json.getObjValD "bytecode"
+  let hash := fun (field : String) => match bytecode.getObjValD field with
+    | .null => pure none
+    | value => do pure (some (← hexBytes (← value.getStr?)))
+  pure {
+    compilerVersion := ← compiler.getObjValAs? String "version"
+    compilerCommit := (compiler.getObjValAs? String "commit").toOption
+    sources
+    settings := match json.getObjValD "settings" with
+      | .null => none
+      | settings => some settings.compress
+    creation := ← hash "creation"
+    runtime := ← hash "runtime" }
+
 end Fe.IR

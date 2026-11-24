@@ -1,4 +1,5 @@
 import Tests.Support
+import Fe.Host.Keccak
 import FeSpecProofs.Programs.ScalarStore
 import FeSpecProofs.Programs.Ints
 import FeSpecProofs.Programs.Enums
@@ -29,6 +30,18 @@ def loadChecks : IO (List (String × Bool)) := do
   let library ← match Library.ofJson (← IO.FS.readFile "fixtures/library.json") with
     | .ok file => pure file.library
     | .error e => throw (IO.userError s!"fixtures/library.json: {e}")
-  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: programs)
+  -- Each loaded program's provenance names its source by the hash of `fixtures/<name>.fe`, and
+  -- the library's is the one the contract file records.
+  let sources ← [("scalar_store", Fe.Proofs.scalarStore.provenance),
+      ("erc20", Fe.Proofs.erc20.provenance), ("loops", Fe.Proofs.loops.provenance)].mapM
+    fun (name, prov) => do
+      let text ← IO.FS.readBinFile s!"fixtures/{name}.fe"
+      pure (s!"provenance of fixtures/{name}.json: the source's hash",
+        prov.sources.map (·.keccak256.data) == #[(Fe.Host.Keccak.keccak256 text).data])
+  let bytecode := (s!"provenance of fixtures/scalar_store.json: bytecode hashes",
+    Fe.Proofs.scalarStore.provenance.creation.isSome &&
+      Fe.Proofs.scalarStore.provenance.runtime.isSome)
+  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: bytecode ::
+    programs ++ sources)
 
 end Tests

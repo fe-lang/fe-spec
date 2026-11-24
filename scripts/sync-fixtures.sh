@@ -1,17 +1,48 @@
 #!/bin/sh
-# Regenerates fixtures/*.json from a Fe checkout: blesses the IR golden tests of
-# crates/lean-export there and copies each golden JSON file here, with the Fe source it was
-# serialized from (fixtures/<name>.fe), and records the checkout's commit in fixtures/fe.rev.
+# Regenerates fixtures/ from a Fe checkout through the compiler's command line, as a user's build
+# produces them: builds the checkout's `fe`, then for each fixture source of its
+# crates/lean-export/tests/fixtures runs `fe build --emit spec-ir --contract <C>` with
+# `--spec-ir-library fixtures/library.json`, so that every fixture's contract file is linked
+# against one library, and copies the contract file to fixtures/<name>.json and its source to
+# fixtures/<name>.fe.  Each file records its provenance (compiler commit, source hashes,
+# settings, bytecode hashes); the checkout must be clean, so that the commit it records is the
+# code that ran.
 #
 # Usage: scripts/sync-fixtures.sh <fe checkout>
 #   CARGO_TARGET_DIR is passed through to cargo.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 fe=$(cd "$1" && pwd -P)
-(cd "$fe" && LEAN_EXPORT_BLESS=1 cargo nextest r --release -p fe-lean-export --test ir)
-for json in "$fe"/crates/lean-export/tests/golden/ir/*.json; do
-  cp "$json" "$root/fixtures/"
-  src="$fe/crates/lean-export/tests/fixtures/$(basename "$json" .json).fe"
-  if [ -f "$src" ]; then cp "$src" "$root/fixtures/"; fi
-done
-git -C "$fe" rev-parse HEAD > "$root/fixtures/fe.rev"
+if [ -n "$(git -C "$fe" status --porcelain)" ]; then
+  echo "sync-fixtures: $fe has uncommitted changes" >&2
+  exit 1
+fi
+(cd "$fe" && cargo build --release -p fe)
+bin=${CARGO_TARGET_DIR:-$fe/target}/release/fe
+work=$(mktemp -d)
+library=$root/fixtures/library.json
+rm -f "$library"
+# <source under tests/fixtures> <contract>
+while read -r src contract; do
+  name=$(basename "$src")
+  mkdir -p "$work/$name"
+  cp "$fe/crates/lean-export/tests/fixtures/$src.fe" "$work/$name/$name.fe"
+  "$bin" build --emit spec-ir --contract "$contract" --spec-ir-library "$library" \
+    --out-dir "$work/$name/out" "$work/$name/$name.fe" >/dev/null
+  cp "$work/$name/out/$contract.spec-ir.json" "$root/fixtures/$name.json"
+  cp "$work/$name/$name.fe" "$root/fixtures/$name.fe"
+done <<EOF
+scalar_store FeScalarStore
+erc20 FeERC20
+ints Ints
+enums Enums
+loops Loops
+lane_holds Lanes
+trust Trust
+immutables Immutables
+ir/review Review
+ir/review2 Review2
+ir/review3 Review3
+ir/review4 Review4
+ir/init_pattern InitPattern
+EOF
