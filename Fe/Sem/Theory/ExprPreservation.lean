@@ -413,4 +413,52 @@ theorem evalExpr_aggregateMake (prog : Program) (host : Host ρ σ) (fr : Frame)
     have := htyped i (by simp; omega) (by omega)
     simpa using this
 
+/-- `EnumMake` gives a variant of its enum with its fields' types, typed one fuel level above the
+    frame's values. -/
+theorem evalExpr_enumMake (prog : Program) (host : Host ρ σ) (fr : Frame) (ety : TypeId)
+    (variant : Nat) (fields : Array Operand) (name : String) (func : Func) (result : ValueId)
+    (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.enumMake ety variant fields) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (hrun : runI (evalExpr prog host fr (.enumMake ety variant fields)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (f + 1) info.ty v = true := by
+  simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
+  obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
+  obtain ⟨ei, hei, rfl⟩ : ∃ ei, prog.types[ety]? = some ei ∧ ei.kind = k := by
+    unfold kindOf at hk
+    split at hk
+    · rename_i i heq; cases hk; exact ⟨i, heq, rfl⟩
+    · simp [throw, throwThe, MonadExceptOf.throw] at hk
+  obtain ⟨ename, ekind, _⟩ := ei
+  cases ekind <;> simp only [checkThat, Bool.false_eq_true, ↓reduceIte] at hrest
+  all_goals first
+    | (simp [throw, throwThe, MonadExceptOf.throw] at hrest; done)
+    | skip
+  rename_i variants
+  cases hv : variants[variant]? with
+  | none => simp [hv, throw, throwThe, MonadExceptOf.throw] at hrest
+  | some vinfo =>
+  simp only [hv] at hrest
+  obtain ⟨tys, htys, hok⟩ := except_bind_ok hrest
+  split at hok
+  case isFalse => simp [throw, throwThe, MonadExceptOf.throw] at hok
+  rename_i hok'
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok'
+  obtain ⟨rfl, hfields⟩ := hok'
+  simp only [evalExpr] at hrun
+  obtain ⟨xs, st₁, s₁, hxs, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hv', rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv'
+  obtain ⟨rfl, rfl, htsz, hxsz, htyped⟩ :=
+    aggregate_fields prog fr name func f fields tys htys st.cells henv _ _ _ _ _ xs hxs
+  subst hfields
+  simp only [hasType, hei, hv, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+  refine ⟨by omega, fun i hi => ?_⟩
+  simp only [Array.getElem_zip]
+  simp only [Array.size_zip] at hi
+  exact htyped i (by omega) (by omega)
+
 end Fe.Sem
