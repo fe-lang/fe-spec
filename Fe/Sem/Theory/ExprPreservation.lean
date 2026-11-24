@@ -1338,7 +1338,7 @@ theorem evalExpr_structuralRepack_at (prog : Program) (host : Host ρ σ) (fr : 
     (hty : (BodyCtx.mk prog name func fr.body).expr result (.structuralRepack src mapping) = .ok ())
     (hinfo : fr.body.values[result]? = some info)
     (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (f : Nat) (hf : 0 < f) (henv : EnvTypedAt prog st.cells f fr)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
     (hrun : runI (evalExpr prog host fr (.structuralRepack src mapping)) st r s =
       some (.ok (.ok ((v, fr'), st'), s'))) :
     hasType prog st'.cells f info.ty v = true := by
@@ -1480,7 +1480,7 @@ theorem evalExpr_typed (prog : Program) (host : Host ρ σ) (widths : IntWidths 
   | isEnumVariant src vr => exact ⟨_, evalExpr_isEnumVariant_at prog host fr src vr name func
       result info hty hinfo st r s v fr' st' s' _ hpos hrun⟩
   | structuralRepack src m => exact ⟨_, evalExpr_structuralRepack_at prog host fr src m name func
-      result info hty hinfo st r s v fr' st' s' _ hpos henv1 hrun⟩
+      result info hty hinfo st r s v fr' st' s' _ henv1 hrun⟩
   | codeRegionOffset t => exact ⟨_, evalExpr_codeRegion_at prog host fr _ t (.inl rfl) name func
       result info hty hinfo st r s v fr' st' s' _ hpos hrun⟩
   | codeRegionLen t => exact ⟨_, evalExpr_codeRegion_at prog host fr _ t (.inr rfl) name func
