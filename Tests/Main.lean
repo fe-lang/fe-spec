@@ -224,6 +224,19 @@ def codecProgram : Program := {
 def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
   exec m {} world
 
+/-- The store typing (review 4's invariant counterexamples): a reference into a cell is typed by
+    the cell's type, not by what the cell holds now, so a `u8` reference into a `u256` cell
+    holding 3 is ill-typed before any store makes the cell hold 300. -/
+def storeTypingTests : TestM Unit := do
+  let p := codecProgram
+  check "a reference into a cell of another type is ill-typed"
+    (!refHasType p #[5] 0 (.cell 0 []) && refHasType p #[5] 5 (.cell 0 []))
+  let st : InterpState := { cells := #[some (.int 300)], tys := #[0] }
+  check "a cell holding a value outside its type is a violation"
+    ((Machine.violation p st ⟨[]⟩).isSome)
+  let st' : InterpState := { cells := #[some (.int 3)], tys := #[0] }
+  check "a cell holding a value of its type is none" ((Machine.violation p st' ⟨[]⟩).isNone)
+
 /-- A callee with a parameter it does not bind (`_`) has no input for it; a call still passes an
     argument for it, of a type the IR does not give (review 4, 2.2). -/
 def unusedParamTests : TestM Unit := do
@@ -964,6 +977,7 @@ def main : IO UInt32 := do
     arithTests
     codecTests
     heldCopyTests
+    storeTypingTests
     unusedParamTests
     scalarStoreTests
     intsTests

@@ -261,7 +261,7 @@ def emptyValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
 def materialize (prog : Program) (ty : TypeId) (v : Value) : InterpM ρ σ Value := do
   match (← typeInfo prog ty).kind, v with
   | .capability .., .ref _ => pure v
-  | .capability .., v => pure (.ref (.cell (← newCell (some v)) []))
+  | .capability _ target, v => pure (.ref (.cell (← newCell target (some v)) []))
   | _, v => pure v
 
 /-- The part `step` reaches of the value `v`. -/
@@ -387,7 +387,7 @@ def placeBase (prog : Program) (fr : Frame) (place : Place) :
       let source ← match info.kind with
         | .temporary value | .capabilityRepresentation value => pure value
         | _ => malformed s!"root r{root} names no location"
-      let cell ← newCell (some (← fr.value source))
+      let cell ← newCell info.ty (some (← fr.value source))
       let r := Ref.cell cell []
       pure (r, info.ty, place.path.toList, ← fr.setRoot root r)
     | none => malformed s!"no root r{root}"
@@ -946,7 +946,7 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
   -- the contract fields an arm or `init` provides (`entryEffects`).
   let roots ← body.roots.mapM fun root => do
     match root.kind with
-    | .localSlot _ | .paramPlace _ => some <$> (Ref.cell · []) <$> newCell none
+    | .localSlot _ | .paramPlace _ => some <$> (Ref.cell · []) <$> newCell root.ty none
     | .provider binding =>
       match binding.source with
       | .usesParam _ | .contractField _ => some <$> effect binding.provider
@@ -955,7 +955,7 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
         match effects.find? (·.1 == binding.provider) with
         | some (_, r) => pure (some r)
         | none => some <$> (Ref.cell · []) <$>
-            newCell (some (← emptyValue prog (prog.types.size + 1) root.ty))
+            newCell root.ty (some (← emptyValue prog (prog.types.size + 1) root.ty))
     | .temporary _ | .capabilityRepresentation _ => pure none
   let fr : Frame := {
     func, body, block := body.entry, stmt := 0,
@@ -977,7 +977,7 @@ def enter (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Val
         | .ref r, true => do
           let .capability _ target := (← typeInfo prog ty).kind
             | malformed "session copy of no view"
-          pure (.ref (.cell (← newCell (some (← loadRef prog host r target))) []))
+          pure (.ref (.cell (← newCell target (some (← loadRef prog host r target))) []))
         | arg, _ => pure arg
       | .effect provider => loadRef prog host (← effect provider) ty
     match input.target with
@@ -1099,7 +1099,7 @@ def effectLocated (prog : Program) (host : Host ρ σ) (fr : Frame) (call : Call
     pure ([.call get #[.int word, .int offset], .got r (.effect call arg.place.ty)], fr)
   | r =>
     if arg.requiredMut && packedLane? r then do
-      let cell ← newCell (some (← loadRef prog host r arg.place.ty))
+      let cell ← newCell arg.place.ty (some (← loadRef prog host r arg.place.ty))
       nextEffect prog fr call (.cell cell []) (some ⟨cell, r, arg.place.ty⟩)
     else nextEffect prog fr call (wholeRef r) none
 
@@ -1136,7 +1136,7 @@ def afterPlace (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) :
       pure ([.call get #[.int word, .int offset], .got r (.hold result ty isMut)], fr)
     | r =>
       if isMut && packedLane? r then do
-        let cell ← newCell (some (← loadRef prog host r ty))
+        let cell ← newCell ty (some (← loadRef prog host r ty))
         pure ([.define result (.ref (.cell cell []))], ← holdBorrow fr result ⟨cell, r, ty⟩)
       else pure ([.define result (.ref (wholeRef r))], fr)
   | .effect call => effectLocated prog host fr call r
@@ -1165,13 +1165,13 @@ def deliver (prog : Program) (host : Host ρ σ) (fr : Frame) (v : Value) :
     | .load result => pure ([.define result (← expect (v.get path))], fr)
     -- A copy is of the whole element; the access reaches its part.
     | .hold result _ isMut => do
-      let cell ← newCell (some v)
       let (element, ty) ← wholeElement r
+      let cell ← newCell ty (some v)
       let fr ← if isMut then holdBorrow fr result ⟨cell, element, ty⟩ else pure fr
       pure ([.define result (.ref (.cell cell path))], fr)
     | .effect call _ => do
-      let cell ← newCell (some v)
       let (element, ty) ← wholeElement r
+      let cell ← newCell ty (some v)
       nextEffect prog fr call (.cell cell path)
         (if call.arg.requiredMut then some ⟨cell, element, ty⟩ else none)
     | .dropRead read => do pure (← afterDropRead prog read (.inr (← expect (v.get path))), fr)
