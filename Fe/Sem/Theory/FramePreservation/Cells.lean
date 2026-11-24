@@ -386,3 +386,19 @@ theorem newCell_extend (c : Option Value) (st : InterpState) (r : ρ) (s : σ) (
   rw [h]; exact CellsExtend.push _ _
 
 end
+
+/-- More fuel keeps a frame without a violation: the fuel bounds only how deep sessions nest. -/
+theorem frameViolation_fuel_succ (prog : Program) (cells : Array (Option Value)) :
+    ∀ (fuel : Nat) (fr : Frame), frameViolation prog cells fuel fr = none →
+      frameViolation prog cells (fuel + 1) fr = none
+  | 0, fr, h => absurd h (frameViolation_zero _ _ _)
+  | fuel + 1, fr, h => by
+    rw [frameViolation_succ_none_iff] at h ⊢
+    exact { h with sessions := fun e he => frameViolation_fuel_succ prog cells fuel e.2.1 (h.sessions e he) }
+
+theorem frameViolation_fuel_mono (prog : Program) (cells : Array (Option Value)) {fuel fuel' : Nat}
+    (hle : fuel ≤ fuel') (fr : Frame) (h : frameViolation prog cells fuel fr = none) :
+    frameViolation prog cells fuel' fr = none := by
+  induction hle with
+  | refl => exact h
+  | step _ ih => exact frameViolation_fuel_succ prog cells _ fr ih
