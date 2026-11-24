@@ -186,12 +186,11 @@ product casts as its field. `__bitcast` is the same rule.
 abbrev InterpM (ρ σ) := StateT InterpState (ExceptT SpecError (Fe.M ρ σ))
 ```
 
-`InterpState` holds the cells, the count of calls the statement in progress has made, and an
-optional step bound for tools (`fuel`; `none` for the semantics). `SpecError` is
-`unsupported (what)` (a construct not defined yet), `malformed (what)` (a program breaking the
-IR's invariants, including reaching an `Unreachable` terminator, a mismatched arity or part
-count, a missing layout or drop elaboration), `outOfFuel` (a tool's bound reached), or
-`pendingCall` (internal to the machine; never a run's outcome). It is a layer outside `Fe.M`,
+`InterpState` holds the cells. `SpecError` is `unsupported (what)` (a construct not defined
+yet) or `malformed (what)` (a program breaking the IR's invariants, including reaching an
+`Unreachable` terminator, a mismatched arity or part count, a missing layout or drop
+elaboration). The interpreter's helpers are polymorphic in the monad (`MonadHost`), run at
+`InterpM`. `SpecError` is a layer outside `Fe.M`,
 so it can never be mistaken for a Fe `Exit`; `Exit.stop` carries only the host world.
 
 ### Machine
