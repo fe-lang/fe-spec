@@ -368,7 +368,7 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 
 Corpus (`scripts/probe-corpus.sh` over Fe's `crates/fe/tests/fixtures/fe_test` and the proofs
 repo's contracts): 260 of 260 contracts serialize. The probe (each `init` and arm with
-zero-filled arguments, 1,065 runs) gives 930 returned, 77 reverted, 17 panicked, 13 trapped,
+zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked, 13 trapped,
 0 malformed, and 4 unsupported, all creations: the reference host knows no creation code
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
