@@ -150,6 +150,87 @@ theorem storeState_loadState_int (prog : Program) (host : Host ρ σ) (laws : St
       simp only [Nat.mod_eq_of_lt hlt, IntTy.ofPattern_pattern _ hb n hn]
       rfl
 
+/-- A `bool` stored at an unpacked storage slot is read back. -/
+theorem storeState_loadState_bool (prog : Program) (host : Host ρ σ) (laws : StorageLaws host)
+    (fuel slot : Nat) (ty : TypeId) (info : TypeInfo) (b : Bool)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .bool)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (storeState prog host (fuel + 1) .storage slot none ty (.bool b)) st r s =
+      some (.ok (.ok ((), st'), s'))) :
+    runI (loadState prog host (fuel + 1) .storage slot none ty) st' r s' =
+      some (.ok (.ok ((.bool b), st'), s')) := by
+  unfold storeState at h
+  simp only [typeInfo, expectSome, hty, pure_bind, hk, stateWrite] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.sstore slot (if b then 1 else 0)) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      unfold loadState
+      simp only [typeInfo, expectSome, hty, pure_bind, hk, stateRead]
+      rw [runI_bind_ok _ _ _ _ _ (if b then 1 else 0) st s₁
+        (by rw [runI_liftHost, laws.sload_sstore _ _ _ _ _ hw]; rfl)]
+      cases b <;> rfl
+
+/-- A pointer stored at an unpacked storage slot is read back. -/
+theorem storeState_loadState_ptr (prog : Program) (host : Host ρ σ) (laws : StorageLaws host)
+    (fuel slot : Nat) (ty : TypeId) (info : TypeInfo) (pointee : TypeId) (space : AddressSpace) (a : Nat)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .ptr pointee space)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (storeState prog host (fuel + 1) .storage slot none ty (.ptr a)) st r s =
+      some (.ok (.ok ((), st'), s'))) :
+    runI (loadState prog host (fuel + 1) .storage slot none ty) st' r s' =
+      some (.ok (.ok ((.ptr a), st'), s')) := by
+  unfold storeState at h
+  simp only [typeInfo, expectSome, hty, pure_bind, hk, stateWrite] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.sstore slot a) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      unfold loadState
+      simp only [typeInfo, expectSome, hty, pure_bind, hk, stateRead]
+      rw [runI_bind_ok _ _ _ _ _ a st s₁
+        (by rw [runI_liftHost, laws.sload_sstore _ _ _ _ _ hw]; rfl)]
+      rfl
+
+/-- A fixed string's word stored at an unpacked storage slot is read back. -/
+theorem storeState_loadState_string (prog : Program) (host : Host ρ σ) (laws : StorageLaws host)
+    (fuel slot : Nat) (ty : TypeId) (info : TypeInfo) (capacity : Option Nat) (w : Nat)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .string capacity)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (storeState prog host (fuel + 1) .storage slot none ty (.word w)) st r s =
+      some (.ok (.ok ((), st'), s'))) :
+    runI (loadState prog host (fuel + 1) .storage slot none ty) st' r s' =
+      some (.ok (.ok ((.word w), st'), s')) := by
+  unfold storeState at h
+  simp only [typeInfo, expectSome, hty, pure_bind, hk, stateWrite] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.sstore slot w) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      unfold loadState
+      simp only [typeInfo, expectSome, hty, pure_bind, hk, stateRead]
+      rw [runI_bind_ok _ _ _ _ _ w st s₁
+        (by rw [runI_liftHost, laws.sload_sstore _ _ _ _ _ hw]; rfl)]
+      rfl
+
 /-- An integer stored in a lane of a storage slot is read back: through the whole slot word
     for an unshared lane, through the slot's word as it was for a shared one. -/
 theorem storeState_loadState_lane (prog : Program) (host : Host ρ σ) (laws : StorageLaws host)
@@ -242,5 +323,99 @@ theorem storeBytes_loadBytes_int (prog : Program) (host : Host ρ σ) (laws : Me
       rw [runI_bind_ok _ _ _ _ _ _ st s₁ hscalar]
       simp only [ofPattern_bytes _ hb _ hsize n hn]
       rfl
+
+/-- A `bool` stored in memory is read back. -/
+theorem storeBytes_loadBytes_bool (prog : Program) (host : Host ρ σ) (laws : MemoryLaws host)
+    (fuel addr : Nat) (ty : TypeId) (info : TypeInfo) (layout : MemLayout) (hsize : 0 < layout.size) (b : Bool)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .bool) (hmem : info.memory = some layout)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (storeBytes prog host (fuel + 1) addr ty (.bool b)) st r s =
+      some (.ok (.ok ((), st'), s'))) :
+    runI (loadBytes prog host (fuel + 1) .memory addr ty) st' r s' =
+      some (.ok (.ok ((.bool b), st'), s')) := by
+  unfold storeBytes at h
+  simp only [typeInfo, memLayout, expectSome, hty, hmem, pure_bind, hk] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.memWrite addr (natBytes (if b then 1 else 0) layout.size)) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      unfold loadBytes
+      simp only [typeInfo, memLayout, expectSome, hty, hmem, pure_bind, hk, bytesRead]
+      have hread := laws.memRead_memWrite _ _ _ _ _ hw
+      rw [natBytes_size] at hread
+      have hscalar : runI (do pure (bytesNat (← liftHost (host.memRead addr layout.size))) :
+          InterpM ρ σ Nat) st r s₁ = some (.ok (.ok (bytesNat (natBytes (if b then 1 else 0) layout.size), st), s₁)) := by
+        rw [runI_bind_ok _ _ _ _ _ _ st s₁ (by rw [runI_liftHost, hread]; rfl)]; rfl
+      rw [runI_bind_ok _ _ _ _ _ _ st s₁ hscalar, bytesNat_natBytes]
+      have : 1 < 256 ^ layout.size := Nat.one_lt_pow (by omega) (by decide)
+      cases b <;> simp [Nat.mod_eq_of_lt this] <;> rfl
+
+/-- A pointer that fits its bytes stored in memory is read back. -/
+theorem storeBytes_loadBytes_ptr (prog : Program) (host : Host ρ σ) (laws : MemoryLaws host)
+    (fuel addr : Nat) (ty : TypeId) (info : TypeInfo) (layout : MemLayout) (pointee : TypeId) (space : AddressSpace) (a : Nat) (ha : a < 256 ^ layout.size)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .ptr pointee space) (hmem : info.memory = some layout)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (storeBytes prog host (fuel + 1) addr ty (.ptr a)) st r s =
+      some (.ok (.ok ((), st'), s'))) :
+    runI (loadBytes prog host (fuel + 1) .memory addr ty) st' r s' =
+      some (.ok (.ok ((.ptr a), st'), s')) := by
+  unfold storeBytes at h
+  simp only [typeInfo, memLayout, expectSome, hty, hmem, pure_bind, hk] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.memWrite addr (natBytes a layout.size)) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      unfold loadBytes
+      simp only [typeInfo, memLayout, expectSome, hty, hmem, pure_bind, hk, bytesRead]
+      have hread := laws.memRead_memWrite _ _ _ _ _ hw
+      rw [natBytes_size] at hread
+      have hscalar : runI (do pure (bytesNat (← liftHost (host.memRead addr layout.size))) :
+          InterpM ρ σ Nat) st r s₁ = some (.ok (.ok (bytesNat (natBytes a layout.size), st), s₁)) := by
+        rw [runI_bind_ok _ _ _ _ _ _ st s₁ (by rw [runI_liftHost, hread]; rfl)]; rfl
+      rw [runI_bind_ok _ _ _ _ _ _ st s₁ hscalar, bytesNat_natBytes]
+      rw [Nat.mod_eq_of_lt ha]; rfl
+
+/-- A fixed string's word that fits its bytes stored in memory is read back. -/
+theorem storeBytes_loadBytes_string (prog : Program) (host : Host ρ σ) (laws : MemoryLaws host)
+    (fuel addr : Nat) (ty : TypeId) (info : TypeInfo) (layout : MemLayout) (capacity : Option Nat) (w : Nat) (hw' : w < 256 ^ layout.size)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .string capacity) (hmem : info.memory = some layout)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (storeBytes prog host (fuel + 1) addr ty (.word w)) st r s =
+      some (.ok (.ok ((), st'), s'))) :
+    runI (loadBytes prog host (fuel + 1) .memory addr ty) st' r s' =
+      some (.ok (.ok ((.word w), st'), s')) := by
+  unfold storeBytes at h
+  simp only [typeInfo, memLayout, expectSome, hty, hmem, pure_bind, hk] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.memWrite addr (natBytes w layout.size)) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      unfold loadBytes
+      simp only [typeInfo, memLayout, expectSome, hty, hmem, pure_bind, hk, bytesRead]
+      have hread := laws.memRead_memWrite _ _ _ _ _ hw
+      rw [natBytes_size] at hread
+      have hscalar : runI (do pure (bytesNat (← liftHost (host.memRead addr layout.size))) :
+          InterpM ρ σ Nat) st r s₁ = some (.ok (.ok (bytesNat (natBytes w layout.size), st), s₁)) := by
+        rw [runI_bind_ok _ _ _ _ _ _ st s₁ (by rw [runI_liftHost, hread]; rfl)]; rfl
+      rw [runI_bind_ok _ _ _ _ _ _ st s₁ hscalar, bytesNat_natBytes]
+      rw [Nat.mod_eq_of_lt hw']; rfl
 
 end Fe.Sem
