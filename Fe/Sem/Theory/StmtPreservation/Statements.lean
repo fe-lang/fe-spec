@@ -117,7 +117,7 @@ theorem statementWork_end_borrow (prog : Program) (host : Host ρ σ) (m : Machi
 def ExprSound (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) (result : ValueId) :
     Prop :=
   ∀ st r s v fr' st' s', RunsTo (evalExpr prog host fr expr) st r s (v, fr') st' s' →
-    EnvTyped prog st.tys fr →
+    CellsOk prog st → EnvTyped prog st.tys fr →
     fr' = fr ∧ st' = st ∧ ∀ info, fr.body.values[result]? = some info →
       hasType prog st.tys (typeFuel prog) info.ty v = true
 
@@ -135,6 +135,7 @@ theorem statementWork_define_expr (prog : Program) (host : Host ρ σ) (m : Mach
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
   have hfr : FrameOk prog st fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
+  have hc : CellsOk prog st := ((violation_cons _ _ _ _ _ hm).1 hviol).2.1
   have hrun' : RunsTo (do
       let (v, fr) ← evalExpr prog host fr expr
       pure (α := Machine) { m with frames := (← (← fr.define result v).next) :: rest })
@@ -142,7 +143,7 @@ theorem statementWork_define_expr (prog : Program) (host : Host ρ σ) (m : Mach
     simp only [statementWork, hkind] at hrun
     cases expr <;> first | exact hrun | exact False.elim hplain
   obtain ⟨⟨v, fr₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun'
-  obtain ⟨rfl, rfl, hty⟩ := hexpr _ _ _ _ _ _ _ h₁ hfr.env
+  obtain ⟨rfl, rfl, hty⟩ := hexpr _ _ _ _ _ _ _ h₁ hc hfr.env
   obtain ⟨fr₂, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨rfl, rfl, hv, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₂
   obtain ⟨fr₃, st₃, s₃, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
