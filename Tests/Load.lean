@@ -41,7 +41,16 @@ def loadChecks : IO (List (String × Bool)) := do
   let bytecode := (s!"provenance of fixtures/scalar_store.json: bytecode hashes",
     Fe.Proofs.scalarStore.provenance.creation.isSome &&
       Fe.Proofs.scalarStore.provenance.runtime.isSome)
-  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: bytecode ::
+  -- A contract file does not link against a library with other provenance.
+  let libText ← IO.FS.readFile "fixtures/library.json"
+  let other := match Lean.Json.parse libText with
+    | .ok json => (json.setObjVal! "provenance"
+        ((json.getObjValD "provenance").setObjVal! "sources" (Lean.Json.mkObj []))).compress
+    | .error _ => ""
+  let contract ← IO.FS.readFile "fixtures/scalar_store.json"
+  let refused := (s!"link refuses another library's provenance",
+    (Program.link libText contract).toBool && !(Program.link other contract).toBool)
+  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: bytecode :: refused ::
     programs ++ sources)
 
 end Tests
