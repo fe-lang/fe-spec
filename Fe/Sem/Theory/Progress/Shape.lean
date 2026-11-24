@@ -664,3 +664,75 @@ theorem execTerminator_yield_shaped {prog : Program} {host : Host ρ σ} {m : Ma
   · rw [runI_malformed] at hret; cases hret
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+section
+variable {prog : Program} {host : Host ρ σ} {m : Machine} {fr : Frame} {rest : List Frame}
+  {st : InterpState} {r : ρ} {s : σ} {m' : Machine} {st' : InterpState} {s' : σ}
+
+/-- `readForDrop` returns a shaped frame: the frame itself, or `placeBase`'s. -/
+theorem FrameShaped.readForDrop (h : FrameShaped prog fr) (src : DropSrc) (path : List Step)
+    (ty : TypeId) (read : DropRead) {work : List Item} {fr' : Frame}
+    (hret : Returns (Fe.Sem.readForDrop prog fr src path ty read : InterpM ρ σ _) st r s (work, fr') st' s') :
+    FrameShaped prog fr' := by
+  unfold Fe.Sem.readForDrop at hret
+  cases src with
+  | value v =>
+    obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    cases heq; exact h
+  | place place =>
+    obtain ⟨⟨rr, rty, steps, fr₁⟩, _, _, hb, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    cases heq; exact h.placeBase place hb
+
+theorem stepWork_storeBacks_cons_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (copy : LaneCopy) (copies : List LaneCopy) (items : List Item)
+    (hret : Returns (stepWork prog host m fr rest (.storeBacks (copy :: copies)) items) st r s m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  simp only [stepWork] at hret
+  obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+  subst heq
+  exact h.replace hframes _ (hfr.with_work _)
+
+theorem stepWork_dropParts_cons_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (src : DropSrc) (ty : TypeId) (part : DropPart) (parts : List DropPart) (fw : Bool)
+    (items : List Item)
+    (hret : Returns (stepWork prog host m fr rest (.dropParts src ty (part :: parts) fw) items) st r s
+      m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  simp only [stepWork] at hret
+  obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨_, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+  subst heq
+  exact h.replace hframes _ (hfr.with_work _)
+
+theorem stepWork_dropPart_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (part : DropPartWork) (items : List Item)
+    (hret : Returns (stepWork prog host m fr rest (.dropPart part) items) st r s m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  simp only [stepWork] at hret
+  split at hret
+  · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    subst heq
+    exact h.replace hframes _ (hfr.with_work _)
+  · obtain ⟨⟨work, fr₁⟩, _, _, hrd, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    subst heq
+    exact h.replace hframes _ ((hfr.readForDrop _ _ _ _ hrd).with_work _)
+
+end
+
+end Fe.Sem
