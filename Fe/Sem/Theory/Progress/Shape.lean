@@ -401,3 +401,82 @@ theorem statementWork_define_shaped (h : m.Shaped prog) (hframes : m.frames = fr
 end
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+section
+variable {prog : Program} {host : Host ρ σ} {m : Machine} {fr : Frame} {rest : List Frame}
+  {st : InterpState} {r : ρ} {s : σ} {m' : Machine} {st' : InterpState} {s' : σ}
+
+/-- `End` keeps the shape: of a session, the suspended frame (shaped as a frame of the caller's
+    sessions) runs on top of the caller, which waits for its slide; of a lane borrow, the
+    store-back is queued; otherwise the statement finishes. -/
+theorem statementWork_end_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (statement : Statement) (access : ValueId) (hkind : statement.kind = .end access)
+    (hflags : FlagsFit fr)
+    (hret : Returns (statementWork prog host m fr rest statement) st r s m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  unfold statementWork at hret
+  rw [hkind] at hret
+  simp only at hret
+  split at hret
+  · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    subst heq
+    have hsus := hfr.sessions _ (Array.mem_toList_iff.mpr (Array.mem_of_find?_eq_some ‹_›))
+    exact h.push hframes _ _ hsus ((hfr.filter_sessions _).with_pending _) rfl
+  · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    subst heq
+    exact h.replace hframes _ (hfr.with_borrows _ |>.with_work _)
+  · obtain ⟨fr', _, _, hn, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+    subst heq
+    exact h.replace hframes fr' (hfr.next hflags hn)
+
+theorem stepWork_finish_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (items : List Item) (hflags : FlagsFit fr)
+    (hret : Returns (stepWork prog host m fr rest .finish items) st r s m' st' s') : m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  simp only [stepWork] at hret
+  obtain ⟨fr', _, _, hn, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+  subst heq
+  exact h.replace hframes fr' (hfr.next hflags hn)
+
+theorem stepWork_define_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (items : List Item) (result : ValueId) (v : Value) (hflags : FlagsFit fr)
+    (hret : Returns (stepWork prog host m fr rest (.define result v) items) st r s m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  simp only [stepWork] at hret
+  obtain ⟨fr₁, _, _, hd, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨fr₂, _, _, hn, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+  subst heq
+  have hf₁ : fr₁.flags = fr.flags ∧ fr₁.body = fr.body := by
+    unfold Frame.define at hd
+    split at hd
+    · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hd; subst heq; exact ⟨rfl, rfl⟩
+    · rw [runI_malformed] at hd; cases hd
+  exact h.replace hframes fr₂ ((hfr.define hd).next (fun drops hd' u hu => by
+    rw [hf₁.1]; exact hflags drops (hf₁.2 ▸ hd') u hu) hn)
+
+/-- The work items that only drop themselves from the work keep the shape. -/
+theorem stepWork_pop_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (item : Item) (items : List Item)
+    (hitem : item = .storeBacks [] ∨ (∃ c, item = .release c) ∨ (∃ src ty fw, item = .dropParts src ty [] fw))
+    (hret : Returns (stepWork prog host m fr rest item items) st r s m' st' s') : m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; simp)
+  rcases hitem with rfl | ⟨c, rfl⟩ | ⟨src, ty, fw, rfl⟩ <;>
+  · simp only [stepWork] at hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hret
+    subst heq
+    exact h.replace hframes _ (hfr.with_work _)
+
+end
+
+end Fe.Sem
