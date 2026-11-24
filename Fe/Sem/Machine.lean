@@ -547,7 +547,10 @@ def dynStringLiteral (host : Host ρ σ) (bytes : List Nat) : InterpM ρ σ Valu
     liftHost (host.memWrite (ptr + 32) ⟨(bytes.map (·.toUInt8)).toArray⟩)
   pure (.agg #[.ptr ptr, .int (bytes.length % wordMod), .int (size % wordMod)])
 
-/-- The value of a constant. -/
+mutual
+
+/-- The value of a constant.  Structural over the constant (with `constValues` over a list of
+    them), so that the kernel evaluates it. -/
 def constValue (prog : Program) (host : Host ρ σ) : ConstValue → InterpM ρ σ Value
   | .unit => pure unitValue
   | .bool _ b => pure (.bool b)
@@ -575,10 +578,19 @@ def constValue (prog : Program) (host : Host ρ σ) : ConstValue → InterpM ρ 
     | _ =>
       if info.dynString then dynStringLiteral host bytes
       else unsupported s!"byte constant of type {info.name}"
-  | .tuple _ elems | .struct _ elems | .array _ elems => do
-    pure (.agg (← elems.attach.mapM fun ⟨e, _⟩ => constValue prog host e))
-  | .enum _ variant fields => do
-    pure (.variant variant (← fields.attach.mapM fun ⟨e, _⟩ => constValue prog host e))
+  | .tuple _ ⟨elems⟩ | .struct _ ⟨elems⟩ | .array _ ⟨elems⟩ => do
+    pure (.agg (← constValues prog host elems).toArray)
+  | .enum _ variant ⟨fields⟩ => do
+    pure (.variant variant (← constValues prog host fields).toArray)
+
+/-- The values of constants, in order. -/
+def constValues (prog : Program) (host : Host ρ σ) : List ConstValue → InterpM ρ σ (List Value)
+  | [] => pure []
+  | e :: es => do
+    let v ← constValue prog host e
+    pure (v :: (← constValues prog host es))
+
+end
 
 /-- The variant of an enum value, or of the one a view or borrow reaches, which is read without
     its payload (`EnumGetTag`). -/
