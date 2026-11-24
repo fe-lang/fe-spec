@@ -239,6 +239,112 @@ variable {ρ σ : Type}
 
 /-! ## Statements that define a value without a call or a place -/
 
+/-- A run that returns `(v, fr')` from `x >>= fun a => pure (g a, fr)` ends in `fr`. -/
+theorem returns_bind_pure_frame {α : Type} {x : InterpM ρ σ α} {g : α → Value} {fr fr' : Frame}
+    {st : InterpState} {r : ρ} {s : σ} {v : Value} {st' : InterpState} {s' : σ}
+    (h : Returns (x >>= fun a => pure (g a, fr)) st r s (v, fr') st' s') : fr' = fr := by
+  obtain ⟨a, st₁, s₁, -, hp⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨hp, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+  exact (Prod.mk.inj hp).2
+
+theorem returns_pure_frame {fr fr' : Frame} {u v : Value}
+    {st : InterpState} {r : ρ} {s : σ} {st' : InterpState} {s' : σ}
+    (h : Returns (pure (u, fr) : InterpM ρ σ (Value × Frame)) st r s (v, fr') st' s') : fr' = fr := by
+  obtain ⟨hp, -, -⟩ := runI_pure _ _ _ _ _ _ _ h
+  exact (Prod.mk.inj hp).2
+
+theorem returns_throw {α : Type} {e : SpecError} {st : InterpState} {r : ρ} {s : σ} {a : α}
+    {st' : InterpState} {s' : σ}
+    (h : Returns (throwThe SpecError e : InterpM ρ σ α) st r s a st' s') : False := by
+  have : runI (throwThe SpecError e : InterpM ρ σ α) st r s = some (.ok (.error e, s)) := rfl
+  rw [Returns, this] at h
+  cases h
+
+theorem evalExpr_frame (prog : Program) (host : Host ρ σ) (fr : Frame) (e : Expr) (st : InterpState)
+    (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (h : Returns (evalExpr prog host fr e) st r s (v, fr') st' s') : fr' = fr := by
+  unfold Returns at h
+  cases e with
+  | forward src => exact returns_bind_pure_frame h
+  | projectValue value path =>
+    simp only [evalExpr] at h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    exact returns_bind_pure_frame h
+  | load _ _ => exact (returns_throw h).elim
+  | borrow _ _ _ => exact (returns_throw h).elim
+  | makeView _ _ => exact (returns_throw h).elim
+  | call _ _ _ _ => exact (returns_throw h).elim
+  | structuralRepack _ _ => exact returns_bind_pure_frame h
+  | codeRegionRef _ => exact returns_pure_frame h
+  | unary _ _ =>
+    simp only [evalExpr] at h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    exact returns_bind_pure_frame h
+  | binary _ _ _ =>
+    simp only [evalExpr] at h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    exact returns_bind_pure_frame h
+  | scalarCast _ _ =>
+    simp only [evalExpr] at h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    exact returns_bind_pure_frame h
+  | aggregateMake _ _ => exact returns_bind_pure_frame h
+  | enumMake _ _ _ => exact returns_bind_pure_frame h
+  | getEnumTag _ => exact returns_bind_pure_frame h
+  | isEnumVariant _ _ => exact returns_bind_pure_frame h
+  | arrayRepeat ty value =>
+    simp only [evalExpr] at h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    split at h
+    · exact returns_bind_pure_frame h
+    · exact (returns_throw h).elim
+  | pointerCast value to =>
+    simp only [evalExpr] at h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    split at h
+    · exact returns_pure_frame h
+    · exact returns_pure_frame h
+    · exact returns_pure_frame h
+    · exact (returns_throw h).elim
+  | «const» c =>
+    simp only [evalExpr] at h
+    split at h
+    · exact returns_bind_pure_frame h
+    · exact returns_bind_pure_frame h
+    · exact returns_bind_pure_frame h
+    · exact returns_bind_pure_frame h
+    · exact (returns_throw h).elim
+    · exact (returns_throw h).elim
+  | codeRegionOffset t =>
+    cases t with
+    | resolved region =>
+      simp only [evalExpr] at h
+      split at h
+      · obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+        split at h
+        · exact returns_bind_pure_frame h
+        · obtain ⟨_, _, _, h, -⟩ := runI_bind _ _ _ _ _ _ _ _ h
+          exact (returns_throw h).elim
+      · exact (returns_throw h).elim
+  | codeRegionLen t =>
+    cases t with
+    | resolved region =>
+      simp only [evalExpr] at h
+      split at h
+      · obtain ⟨_, _, _, -, h⟩ := runI_bind _ _ _ _ _ _ _ _ h
+        split at h
+        · exact returns_bind_pure_frame h
+        · obtain ⟨_, _, _, h, -⟩ := runI_bind _ _ _ _ _ _ _ _ h
+          exact (returns_throw h).elim
+      · exact (returns_throw h).elim
+
+
+
 /-- `Frame.next` of a frame at a statement of its block, with its flag updates in range. -/
 theorem Frame.next_noMal (fr : Frame) (block : Block) (statement : Statement)
     (hblock : fr.body.blocks[fr.block]? = some block) (hstmt : block.statements[fr.stmt]? = some statement)
@@ -254,8 +360,8 @@ theorem Frame.next_noMal (fr : Frame) (block : Block) (statement : Statement)
 
 /-- A `define` of an expression that `evalExpr` evaluates (no call, load, borrow or view, which
     `statementWork` matches first): if the evaluation does not fail `malformed`, nor does the
-    statement.  `evalExpr` keeps the frame but for its environment and roots (it returns `fr`
-    itself), so the definition and `next` see the frame's body, block and flags. -/
+    statement.  `evalExpr` returns the frame it is given (`evalExpr_frame`), so the definition
+    and `next` see the frame's body, block and flags. -/
 theorem statementWork_define_noMal (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (statement : Statement) (result : ValueId) (expr : Expr)
     (hkind : statement.kind = .define result expr)
@@ -266,15 +372,14 @@ theorem statementWork_define_noMal (prog : Program) (host : Host ρ σ) (m : Mac
     (hresult : result < fr.env.size)
     (hflags : ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size)
     (st : InterpState) (r : ρ) (s : σ)
-    (heval : NoMal (evalExpr prog host fr expr) st r s)
-    (hframe : ∀ v fr' st' s', Returns (evalExpr prog host fr expr) st r s (v, fr') st' s' → fr' = fr) :
+    (heval : NoMal (evalExpr prog host fr expr) st r s) :
     NoMal (statementWork prog host m fr rest statement) st r s := by
   obtain ⟨hcall, hload, hborrow, hview⟩ := hexpr
   have hgoal : NoMal (do
       let (v, fr) ← evalExpr prog host fr expr
       pure (α := Machine) { m with frames := (← (← fr.define result v).next) :: rest }) st r s := by
     refine NoMal.bind heval fun ⟨v, fr'⟩ st₁ s₁ hret => ?_
-    have hfr : fr' = fr := hframe v fr' st₁ s₁ hret
+    have hfr : fr' = fr := evalExpr_frame prog host fr expr st r s v fr' st₁ s₁ hret
     simp only [hfr]
     obtain ⟨fr₁, h₁, hs₁, hf₁, hb₁, hbl₁, hst₁⟩ := Frame.define_returns fr result v hresult st₁ r s₁
     refine NoMal.bind_returns h₁ ?_

@@ -281,7 +281,8 @@ typing facts and the structural invariant.
 * Frames and terminators (`Terminator.lean`): `Frame.define_returns`, `Frame.applyFlags_returns`,
   `Frame.next_noMal`, `jump_noMal`, `Goto`, `Branch`, `Fail`, `Return` (no access open, the caller
   waiting on a statement's call), `MatchEnum` of an enum value with a case for its variant;
-  `statementWork_define_noMal` (a `define` of an evaluated expression).
+  `evalExpr_frame` (`evalExpr` returns the frame it is given), `statementWork_define_noMal` (a
+  `define` of an evaluated expression).
 * Places and statements (`Place.lean`): `placeBase` of a root, a capability target and a deref;
   `Load`, `Borrow`, `MakeView`, `Store`, `End`.
 * Work items (`Work.lean`): `define`, `finish`, `storeBacks []`, `release`, `dropParts _ _ []`,
@@ -300,9 +301,7 @@ host forms of `refStep`/`walkPlain`, `afterPlace`, `deliver`, `enter`, calls (`s
 innermost frame's work is no item that waits for a call; each `.call` item is followed by its
 waiting item; a frame with `pending = .item` has its waiting item at the head of its work; the
 `r` of `.got r _` is an `.entryLane`; work nonempty ⇒ the frame is at a statement) and the
-definedness invariant; the preservation of `FrameWf`/`MachineWf` by `step`; and `evalExpr_frame`
-(`evalExpr` returns the frame it is given, which `statementWork_define_noMal` takes as a
-hypothesis: true by inspection of every case, a mechanical proof that timed out as one `repeat`).
+definedness invariant; the preservation of `FrameWf`/`MachineWf` by `step`;.
 
 ## The theorem as stated
 
