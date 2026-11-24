@@ -55,9 +55,9 @@ theorem statementWork_checkIndex (prog : Program) (host : Host ρ σ) (m : Machi
   split at h₃
   · split at h₃
     · obtain ⟨fr₁, st₃, s₃, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
-      obtain ⟨rfl, rfl, flags, rfl⟩ := next_run _ _ _ _ _ _ _ h₃
+      obtain ⟨rfl, rfl, flags, hflags, rfl⟩ := next_run _ _ _ _ _ _ _ h₃
       obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
-      exact violation_top hviol hm _ fun h => frameOk_next h _ _
+      exact violation_top hviol hm _ (fun h => frameOk_next h _ _) fun h => frameShape_next h _ _ hflags
     · exact absurd h₃ (runI_liftHost_fail _ _ _ _ _ _ _)
   · exact absurd h₃ (runI_malformed _ _ _ _ _ _ _)
 
@@ -73,9 +73,9 @@ theorem statementWork_end_none (prog : Program) (host : Host ρ σ) (m : Machine
     Machine.violation prog st' m' = none := by
   simp only [statementWork, hkind, hsess, hborrow] at hrun
   obtain ⟨fr₁, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
-  obtain ⟨rfl, rfl, flags, rfl⟩ := next_run _ _ _ _ _ _ _ h₁
+  obtain ⟨rfl, rfl, flags, hflags, rfl⟩ := next_run _ _ _ _ _ _ _ h₁
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
-  exact violation_top hviol hm _ fun h => frameOk_next h _ _
+  exact violation_top hviol hm _ (fun h => frameOk_next h _ _) fun h => frameShape_next h _ _ hflags
 
 /-- `End` of a `mut` borrow of a packed lane: its copy moves from the frame's borrows to the
     store-back the statement's work does. -/
@@ -91,8 +91,9 @@ theorem statementWork_end_borrow (prog : Program) (host : Host ρ σ) (m : Machi
   simp only [statementWork, hkind, hsess, hborrow] at hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrun
   have hmem : (access', copy) ∈ fr.borrows := Array.mem_of_find?_eq_some hborrow
-  refine violation_top hviol hm _ fun h => ⟨h.env, h.roots, fun c hc => h.copies c ?_, ?_,
-    h.sessions⟩
+  refine violation_top hviol hm _ (fun h => ⟨h.env, h.roots, fun c hc => h.copies c ?_, ?_,
+    h.sessions⟩) fun h => ⟨h.env, h.roots, h.flags, h.block, h.located, by simp [GotOk, gotOk],
+      fun _ => by simp [Item.waits]⟩
   · rw [mem_frameLaneCopies] at hc ⊢
     simp only [workCopies_cons, workCopies_nil, itemCopies, Array.mem_append] at hc
     rcases hc with (hc | hc | hc) | hc
@@ -116,9 +117,9 @@ theorem statementWork_end_borrow (prog : Program) (host : Host ρ σ) (m : Machi
 def ExprSound (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) (result : ValueId) :
     Prop :=
   ∀ st r s v fr' st' s', RunsTo (evalExpr prog host fr expr) st r s (v, fr') st' s' →
-    EnvTyped prog st fr →
-    fr' = fr ∧ st'.cells = st.cells ∧ ∀ info, fr.body.values[result]? = some info →
-      hasType prog st (typeFuel prog st) info.ty v = true
+    EnvTyped prog st.tys fr →
+    fr' = fr ∧ st' = st ∧ ∀ info, fr.body.values[result]? = some info →
+      hasType prog st.tys (typeFuel prog) info.ty v = true
 
 /-- An expression `statementWork` evaluates with `evalExpr`. -/
 def PlainExpr : Expr → Prop
@@ -133,8 +134,7 @@ theorem statementWork_define_expr (prog : Program) (host : Host ρ σ) (m : Mach
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  have hfr : FrameOk prog st 1023 fr :=
-    (violation_eq_none _ _ _).1 hviol fr (by rw [hm]; exact List.mem_cons_self)
+  have hfr : FrameOk prog st 1023 fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
   have hrun' : RunsTo (do
       let (v, fr) ← evalExpr prog host fr expr
       pure (α := Machine) { m with frames := (← (← fr.define result v).next) :: rest })
@@ -142,13 +142,13 @@ theorem statementWork_define_expr (prog : Program) (host : Host ρ σ) (m : Mach
     simp only [statementWork, hkind] at hrun
     cases expr <;> first | exact hrun | exact False.elim hplain
   obtain ⟨⟨v, fr₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun'
-  obtain ⟨rfl, hcells, hty⟩ := hexpr _ _ _ _ _ _ _ h₁ hfr.env
+  obtain ⟨rfl, rfl, hty⟩ := hexpr _ _ _ _ _ _ _ h₁ hfr.env
   obtain ⟨fr₂, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨rfl, rfl, hv, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₂
   obtain ⟨fr₃, st₃, s₃, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
-  obtain ⟨rfl, rfl, flags, rfl⟩ := next_run _ _ _ _ _ _ _ h₃
+  obtain ⟨rfl, rfl, flags, hflags, rfl⟩ := next_run _ _ _ _ _ _ _ h₃
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
-  rw [hcells]
-  exact violation_top hviol hm _ fun h => frameOk_next (frameOk_define h _ _ hv hty) _ _
+  exact violation_top hviol hm _ (fun h => frameOk_next (frameOk_define h _ _ hv hty) _ _)
+    fun h => frameShape_next (frameShape_define h _ _ hv) _ _ hflags
 
 end Fe.Sem
