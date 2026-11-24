@@ -64,6 +64,25 @@ inductive Value where
   | item
   deriving Repr, BEq, Inhabited
 
+/-- What the frontend guarantees of a program beyond what `Program.check` checks (the analyses
+    that discharge each are in `docs/design.md`, "Frontend obligations"): a run that breaks one
+    stops with `SpecError.obligation`. -/
+inductive Obligation where
+  /-- A read of a local slot before any store to it, or a store into a part of one. -/
+  | uninitializedRead
+  /-- A field read through a variant the value is not. -/
+  | wrongVariant
+  /-- An index out of range with no dominating `CheckIndex`. -/
+  | indexOutOfRange
+  /-- A borrow or session opened while one for the same value is open, or a `Return` with one
+      open. -/
+  | accessDiscipline
+  /-- A `MatchEnum` without a default and without a case for the value's variant. -/
+  | inexhaustiveMatch
+  /-- An `Unreachable` terminator reached. -/
+  | unreachable
+  deriving Repr, BEq, Inhabited
+
 namespace Value
 
 def unit : Value := .agg #[]
@@ -82,6 +101,18 @@ def get : Value → List CellStep → Except String Value
       | none => throw s!"no field {i} of variant {v}"
     else throw s!"a value of variant {idx} read as variant {v}"
   | v, step :: _ => throw s!"step {repr step} of {repr v}"
+
+/-- Why a path does not reach a part of `v`, when the reason is a frontend obligation: an
+    index out of range, or a step into a variant the value is not. -/
+def pathFault : Value → List CellStep → Option Obligation
+  | _, [] => none
+  | .agg fields, .field i :: rest => (fields[i]?).bind (pathFault · rest)
+  | .agg elems, .index i :: rest => match elems[i]? with
+    | some e => pathFault e rest
+    | none => some .indexOutOfRange
+  | .variant idx fields, .variant v i :: rest =>
+    if idx == v then (fields[i]?).bind (pathFault · rest) else some .wrongVariant
+  | _, _ :: _ => none
 
 /-- `v` with its part at `path` replaced by `x`. -/
 def set : Value → List CellStep → Value → Except String Value
