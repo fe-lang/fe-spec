@@ -420,7 +420,8 @@ passes `Program.check`, and the checked runner finds no ill-typed machine in any
   gives no type for it); a `MatchEnum` without a default need not list every variant
   (`execTerminator` fails on a variant it lists no case for); no `Const` of a type with a
   capability but a `DynString` literal (`is_literal_allocation`); `GetEnumTag`'s result is
-  `enum_tag_ty`; a call result is a capability exactly when the callee's is; `CodeRegionOffset`
+  `enum_tag_ty`; a call result is of the callee's result type exactly (no coercion at `Return`;
+  `verify.rs`'s structural compatibility is not followed); `CodeRegionOffset`
   and `CodeRegionLen` are `u256` and indices `usize` by kind, not by name; description and
   evidence constants are checked; byte constants are lowercase hex (as `hexBytes` reads them);
   a temporary's value and a capability representation's carrier are uses of a place rooted
