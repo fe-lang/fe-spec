@@ -168,8 +168,9 @@ def checkBody (prog : Program) (name : String) (body : Body) : CheckM Unit := do
       checkFunc prog name c.get; checkFunc prog name c.set
 
 /-- The values an operation of a block uses: its expression's or statement's operands, place
-    bases and path indices. -/
-def statementUses (s : Statement) : List ValueId :=
+    bases (a temporary's value and a capability representation's carrier among them,
+    `NormalizedBody::place_values`) and path indices. -/
+def statementUses (roots : Array RootInfo) (s : Statement) : List ValueId :=
   let index : Index → List ValueId
     | .const _ => []
     | .value v => [v]
@@ -179,7 +180,9 @@ def statementUses (s : Statement) : List ValueId :=
     | _ => []
   let place := fun (p : Place) =>
     (match p.base with
-      | .root _ => []
+      | .root r => match roots[r]?.map (·.kind) with
+        | some (RootKind.temporary v) | some (RootKind.capabilityRepresentation v) => [v]
+        | _ => []
       | .capabilityTarget c => [c]
       | .deref ptr => [ptr]) ++ p.path.toList.flatMap step
   match s.kind with
@@ -228,6 +231,10 @@ def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
     match body.values[v]? with
     | some { definition := .entryParam _, .. } => true
     | _ => false
+  -- `enter` binds no parameters of the entry block, so it takes none (`verify.rs` would allow
+  -- them; the normalizer makes none).
+  checkThat (body.blocks[body.entry]?.all (·.params.isEmpty)) fun _ =>
+    s!"{name}: the entry block takes parameters"
   -- `ins[b]`: the values defined on every path to `b`'s start (none for an unreached block).
   let mut ins : Array (Option (List ValueId)) := Array.replicate body.blocks.size none
   ins := ins.set! body.entry (some entryDefs)
@@ -255,7 +262,7 @@ def checkDefinedBeforeUse (name : String) (body : Body) : CheckM Unit := do
     let some start := ins[i]! | continue
     let mut defined := start ++ b.params.toList
     for s in b.statements do
-      for v in statementUses s do
+      for v in statementUses body.roots s do
         checkThat (defined.contains v) fun _ => s!"{name}: v{v} used in block {i} before it is defined"
       if let .define r _ := s.kind then defined := r :: defined
     for v in terminatorUses b.terminator do

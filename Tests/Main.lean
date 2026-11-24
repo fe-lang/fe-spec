@@ -223,6 +223,16 @@ def codecProgram : Program := {
 def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
   exec m {} world
 
+/-- A callee with a parameter it does not bind (`_`) has no input for it; a call still passes an
+    argument for it, of a type the IR does not give (review 4, 2.2). -/
+def unusedParamTests : TestM Unit := do
+  let body : Body := { (default : Body) with
+    paramCount := 2
+    inputs := #[⟨.param 1 .memory false, .value 0⟩]
+    values := #[{ (default : ValueInfo) with ty := 7 }] }
+  let f : Func := { (default : Func) with kind := .body default false false 7 body }
+  check "unbound parameter has no type" (BodyCtx.paramTys f == #[none, some 7]) (repr (BodyCtx.paramTys f) |>.pretty)
+
 /-- A second effect argument at the place of a copy made for an earlier one is passed as the
     earlier one was: into the copy, at the part of the packed element the place reaches (MIR's
     `held` keeps the whole place). -/
@@ -911,6 +921,7 @@ def main : IO UInt32 := do
     arithTests
     codecTests
     heldCopyTests
+    unusedParamTests
     scalarStoreTests
     intsTests
     enumsTests

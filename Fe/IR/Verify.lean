@@ -112,7 +112,8 @@ def stepTy (ty : TypeId) : Step → CheckM TypeId
     | .const i => checkThat (i < len) fun _ => s!"{c.name}: index {i} of {tyName c.prog ty}"
     | .value v => do
       let ity ← c.valueTy v
-      checkThat (tyName c.prog ity == "usize") fun _ => s!"{c.name}: index v{v} is no usize"
+      checkThat (kind? c.prog ity == some (.int c.prog.target.usizeBits false)) fun _ =>
+        s!"{c.name}: index v{v} is no usize"
     pure elem
   | .entry key => do
     let some entry := c.body.entries.find? (·.collection == ty)
@@ -191,6 +192,11 @@ def successor (s : Successor) : CheckM Unit := do
     checkThat ((← c.valueTy param) == (← c.operandTy arg)) fun _ =>
       s!"{c.name}: an argument of block {s.block} of another type than its parameter"
 
+/-- `common::layout::enum_tag_bits` (`Fe.Sem.enumTagBits`). -/
+def tagBits (count : Nat) : Nat :=
+  let max := count - 1
+  if max < 2 ^ 8 then 8 else if max < 2 ^ 16 then 16 else if max < 2 ^ 32 then 32 else 64
+
 /-- The type of a constant (`sem_const_ty`). -/
 def constTy : ConstValue → Option TypeId
   | .unit => none
@@ -225,17 +231,18 @@ def callArgCompatible (actual expected : TypeId) : Bool :=
   | _, _ => actual == expected
 
 /-- The parameter types of a callee: an intrinsic's, or the types of a body's parameter inputs
-    in order (`input_bindings`). -/
-def paramTys (callee : Func) : Option (Array TypeId) :=
+    in order (`input_bindings`); `none` for a parameter the body does not bind (`_`), which has no
+    input and whose type the IR does not give. -/
+def paramTys (callee : Func) : Array (Option TypeId) :=
   match callee.kind with
-  | .intrinsic _ params _ _ => some params
+  | .intrinsic _ params _ _ => params.map some
   | .body _ _ _ _ body =>
     let params := body.inputs.filterMap fun input => match input.input with
       | .param i _ _ => some (i, match input.target with
         | .value v => (body.values[v]?.map (·.ty)).getD 0
         | .root r => (body.roots[r]?.map (·.ty)).getD 0)
       | .effect _ => none
-    (List.range body.paramCount).toArray.mapM fun i => (params.find? (·.1 == i)).map (·.2)
+    (List.range body.paramCount).toArray.map fun i => (params.find? (·.1 == i)).map (·.2)
 
 def funcResult (callee : Func) : TypeId :=
   match callee.kind with
@@ -297,25 +304,35 @@ def expr (result : ValueId) (e : Expr) : CheckM Unit := do
       | .invalid => none
     let isMut := fun (ty : TypeId) => (kind? c.prog ty matches some (.capability .mut _))
     typed (!isMut resultTy && valueTy.all (!isMut ·))
+    -- No constant of a type with a capability, but a `DynString` literal's allocation
+    -- (`verify.rs` 239-246, `is_literal_allocation`).
+    let literalAllocation := match k with
+      | .value (.bytes ty _) => ty == resultTy && ((c.prog.types[ty]?.map (·.dynString)).getD false)
+      | _ => false
+    typed (!hasCapability c.prog c.fuel resultTy || literalAllocation)
+    -- `evalExpr` evaluates these constants and no others.
+    typed (k matches .value _ | .description _ | .evidence _ | .ref _ _ (some _))
     if let some ty := valueTy then
       typed (c.boundaryCompatible c.fuel (capTarget c.prog ty) (capTarget c.prog resultTy) ||
         -- `unit` and its tuple: `sem_const_ty` of `()` is the unit type.
         isUnit c.prog ty && isUnit c.prog resultTy)
   | .getEnumTag v => do
-    let .enum _ ← kindOf c.prog c.name (capTarget c.prog (← c.operandTy v)) | typed false
-    typed ((kind? c.prog resultTy matches some (.int _ false)))
+    let .enum variants ← kindOf c.prog c.name (capTarget c.prog (← c.operandTy v)) | typed false
+    -- `enum_tag_ty`: the unsigned integer of `enum_tag_bits` of the variant count.
+    typed (kind? c.prog resultTy == some (.int (tagBits variants.size) false))
   | .isEnumVariant v variant => do
     let .enum variants ← kindOf c.prog c.name (capTarget c.prog (← c.operandTy v)) | typed false
     typed (isBool c.prog resultTy && variant < variants.size)
-  | .codeRegionOffset _ | .codeRegionLen _ => typed (tyName c.prog resultTy == "u256")
+  | .codeRegionOffset _ | .codeRegionLen _ => typed (kind? c.prog resultTy == some (.int 256 false))
   | .codeRegionRef _ => typed (!hasCapability c.prog c.fuel resultTy)
   | .call _ calleeId args effectArgs => do
     let some callee := c.prog.funcs[calleeId]? | c.fail s!"no function f{calleeId}"
-    let some params := paramTys callee | c.fail s!"{callee.name}: parameters out of order"
+    let params := paramTys callee
     checkThat (params.size == args.size) fun _ =>
       s!"{c.name}: {callee.name} takes {params.size} arguments, given {args.size}"
-    for (arg, param) in args.zip params do
+    for (arg, param?) in args.zip params do
       let argTy ← c.operandTy arg
+      let some param := param? | continue
       checkThat (c.callArgCompatible argTy param) fun _ =>
         s!"{c.name}: argument v{arg.value} of {callee.name} of type {tyName c.prog argTy} for {tyName c.prog param}"
     -- Effect arguments, in the callee's binding order, one for each effect it requires
@@ -335,8 +352,11 @@ def expr (result : ValueId) (e : Expr) : CheckM Unit := do
     checkThat (effectArgs.size == required.size) fun _ =>
       s!"{c.name}: {callee.name} requires {required.size} effects, given {effectArgs.size}"
     let expected := funcResult callee
+    -- `structural_types_are_boundary_compatible` strips no capability at the top: both are
+    -- capabilities or neither is.
+    let isCap := fun (ty : TypeId) => kind? c.prog ty matches some (.capability ..)
     typed (kind? c.prog expected == some .never ||
-      c.boundaryCompatible c.fuel resultTy expected)
+      isCap resultTy == isCap expected && c.boundaryCompatible c.fuel resultTy expected)
   | .structuralRepack .. => pure ()
   | .arrayRepeat ty v => do
     let .array elem _ ← kindOf c.prog c.name ty | typed false
@@ -468,7 +488,8 @@ def checkConst (name : String) : ConstValue → CheckM Unit
     | _ => throw s!"{name}: an integer constant of {tyName prog ty}"
   | .bytes ty hex => do
     let digits := hex.toList
-    checkThat (digits.length % 2 == 0 && digits.all Char.isHexDigit) fun _ =>
+    -- `hexBytes` reads lowercase digits, as the serializer writes them.
+    checkThat (digits.length % 2 == 0 && digits.all fun d => d.isDigit || 'a' ≤ d && d ≤ 'f') fun _ =>
       s!"{name}: byte constant {hex} is no hex"
     let len := digits.length / 2
     match kind? prog ty with
@@ -520,13 +541,12 @@ def checkWellFormed : CheckM Unit := do
   for block in c.body.blocks do
     for s in block.statements do
       if let .define _ (.const (.value v)) := s.kind then checkConst c.prog c.name v
+      if let .define _ (.const (.description v)) := s.kind then checkConst c.prog c.name v
+      if let .define _ (.const (.evidence v)) := s.kind then checkConst c.prog c.name v
       if let .define _ (.const (.ref _ _ (some v))) := s.kind then checkConst c.prog c.name v
+    -- A match without a default need not list every variant (`verify.rs` 566-594: earlier
+    -- control flow may rule some out); `execTerminator` fails on a variant it lists no case for.
     match block.terminator with
-    -- A match covers every variant (`execTerminator`'s "no case for variant").
-    | .matchEnum _ enumTy cases none => do
-      let some (.enum variants) := kind? c.prog enumTy | pure ()
-      checkThat ((List.range variants.size).all fun v => cases.any (·.variant == v)) fun _ =>
-        s!"{c.name}: a match of {tyName c.prog enumTy} with no case for a variant"
     | .yield .. => checkThat projection fun _ => s!"{c.name}: a yield in no projection"
     | _ => pure ()
   -- Entry parameters are inputs, and inputs are where `enter` puts them.
