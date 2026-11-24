@@ -191,4 +191,83 @@ theorem evalExpr_binary (prog : Program) (host : Host ρ σ) (widths : IntWidths
            rw [← heq']; exact hasType_bool_fuel _ _ _ hbool _)
         | simp at hop
 
+/-- `CodeRegionOffset` and `CodeRegionLen` give a `u256`: the host's offset or length modulo
+    `2 ^ 256`. -/
+theorem evalExpr_codeRegion (prog : Program) (host : Host ρ σ) (fr : Frame) (e : Expr)
+    (target : CodeRegionTarget) (he : e = .codeRegionOffset target ∨ e = .codeRegionLen target)
+    (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result e = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (hrun : runI (evalExpr prog host fr e) st r s = some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  have hk : kind? prog info.ty = some (.int 256 false) := by
+    rcases he with rfl | rfl <;>
+    · simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
+      simpa using checkThat_ok hty
+  obtain ⟨ti, hti, htk⟩ := kind?_some hk
+  obtain ⟨n, rfl⟩ : ∃ n, v = .int (n % wordMod) := by
+    obtain ⟨region⟩ := target
+    obtain ⟨name?⟩ := region
+    rcases he with rfl | rfl <;> simp only [evalExpr] at hrun <;> cases name? <;>
+      simp only [malformed, unsupported] at hrun
+    all_goals first
+      | exact absurd hrun (runI_throw_ne _ _ _ _ _ _ _)
+      | (obtain ⟨o, st₁, s₁, -, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+         split at hrest
+         · obtain ⟨p, st₂, s₂, -, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrest
+           obtain ⟨hv, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+           cases hv
+           exact ⟨_, rfl⟩
+         · exact absurd hrest (runI_throw_bind_ne _ _ _ _ _ _ _ _))
+  refine hasType_int_fuel _ _ _ ti 256 false hti htk _ ?_
+  have h0 := Int.emod_nonneg n (show (wordMod : Int) ≠ 0 by decide)
+  have h1 := Int.emod_lt_of_pos n (show (0 : Int) < wordMod by decide)
+  rw [IntTy.fits_iff]
+  simp only [IntTy.min, IntTy.max, Bool.false_eq_true, ↓reduceIte]
+  unfold wordMod at h0 h1 ⊢
+  omega
+
+/-- `PointerCast` gives a value of its target type: a pointer kept, a pointer's address wrapped
+    into an integer type, an integer's bit pattern as an address. -/
+theorem evalExpr_pointerCast (prog : Program) (host : Host ρ σ) (widths : IntWidths prog)
+    (fr : Frame) (src : Operand) (to : TypeId) (name : String) (func : Func) (result : ValueId)
+    (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.pointerCast src to) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (henv : EnvTyped prog st.cells fr)
+    (hrun : runI (evalExpr prog host fr (.pointerCast src to)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  have hok := checkThat_ok hty
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok
+  obtain ⟨-, rfl⟩ := hok
+  simp only [evalExpr] at hrun
+  obtain ⟨a, st₁, s₁, ha, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hat, rfl, rfl⟩ := value_typed henv ha hsrc
+  obtain ⟨ti, st₂, s₂, hrunTi, hrest₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrest
+  obtain ⟨hti, rfl, rfl⟩ := typeInfo_run hrunTi
+  obtain ⟨tname, tkind, _⟩ := ti
+  cases a <;> cases tkind <;> simp only [malformed] at hrest₂
+  all_goals first
+    | exact absurd hrest₂ (runI_throw_ne _ _ _ _ _ _ _)
+    | skip
+  · obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest₂
+    cases hv
+    exact hasType_ptr _ _ _ _ hti _ _ (by rfl) _ (toNat_emod_lt _)
+  · obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest₂
+    cases hv
+    exact hasType_int_fuel _ _ _ _ _ _ hti (by rfl) _
+      (IntTy.wrap_fits _ (by have := (widths _ _ _ _ hti (by rfl)).1; simp; omega) _)
+  · obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest₂
+    cases hv
+    exact hasType_ptr _ _ _ _ hti _ _ (by rfl) _ (hasType_ptr_lt hat)
+
 end Fe.Sem

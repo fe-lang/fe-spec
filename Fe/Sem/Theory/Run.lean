@@ -138,6 +138,42 @@ theorem isInt_some {prog : Program} {ty : TypeId} (h : isInt prog ty = true) :
     obtain ⟨info, hty, hk'⟩ := kind?_some hk
     exact ⟨info, _, _, hty, hk'⟩
 
+/-- A pointer of any type is a word. -/
+theorem hasType_ptr_lt {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+    {p : Nat} (h : hasType prog cells fuel ty (.ptr p) = true) : p < 2 ^ 256 := by
+  cases fuel with
+  | zero => simp [hasType] at h
+  | succ fuel =>
+    unfold hasType at h
+    split at h <;> simp_all
+
+theorem hasType_ptr (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (info : TypeInfo)
+    (hty : prog.types[ty]? = some info) (pointee : TypeId) (space : AddressSpace)
+    (hk : info.kind = .ptr pointee space) (p : Nat) (hp : p < 2 ^ 256) :
+    hasType prog cells (typeFuel prog cells) ty (.ptr p) = true := by
+  obtain ⟨k, hk'⟩ := typeFuel_succ prog cells
+  rw [hk']
+  obtain ⟨_, kind, _⟩ := info
+  simp only at hk
+  subst hk
+  simp [hasType, hty, hp]
+
+theorem typeInfo_run {prog : Program} {ty : TypeId} {st st' : InterpState} {r : ρ} {s s' : σ}
+    {i : TypeInfo} (h : runI (typeInfo prog ty : InterpM ρ σ TypeInfo) st r s =
+      some (.ok (.ok (i, st'), s'))) :
+    prog.types[ty]? = some i ∧ st' = st ∧ s' = s := by
+  unfold typeInfo expectSome at h
+  split at h
+  · rename_i heq
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact ⟨heq, rfl, rfl⟩
+  · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+
+theorem toNat_emod_lt (n : Int) : (n % (wordMod : Int)).toNat < 2 ^ 256 := by
+  have h0 := Int.emod_nonneg n (show (wordMod : Int) ≠ 0 by decide)
+  have h1 := Int.emod_lt_of_pos n (show (0 : Int) < wordMod by decide)
+  unfold wordMod at h0 h1 ⊢; omega
+
 /-- A defined value the frame reads is of its type. -/
 theorem value_typed {prog : Program} {cells : Array (Option Value)} {fr : Frame}
     (henv : EnvTyped prog cells fr) {i : ValueId} {st st' : InterpState} {r : ρ} {s s' : σ}
