@@ -13,6 +13,8 @@ storage reference the entry code passes.
 * `balanceOf_spec`: `store.balances[owner]` is an `sload` of the slot
   `keccak256(owner ‖ 0)` (`Shallow.mappingSlot`), the host's `keccak256` of the 64 bytes
   `std::evm::layout::mapping_slot` writes to fresh memory.
+* `allowance_spec`: `store.allowances[owner][spender]` is an `sload` of
+  `keccak256(spender ‖ keccak256(owner ‖ 1))`, Solidity's nested mapping slot.
 -/
 
 namespace Fe.Proofs.ERC20
@@ -81,6 +83,50 @@ theorem balanceOf_spec (host : Host ρ σ) (s : InterpState) (owner : Int) :
   apply bind_congr; intro u2
   apply bind_congr; intro d
   apply bind_congr; intro h
+  fe_run [readForDrop, afterDropRead, erc20.fn_31, List.range_succ, List.range_zero,
+    List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
+    List.filter_nil, bne_self_eq_false, loadState_int erc20 host 66 .storage _ 3 erc20.ty_3 256 false
+    (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
+  rw [map_bind, map_eq_pure_bind]
+  apply bind_congr; intro w
+  fe_run [Nat.mod_mod]
+  simp only [map_pure, Except.map]
+
+set_option maxHeartbeats 16000000 in
+set_option maxRecDepth 100000 in
+/-- `Allowance { owner, spender } -> u256 uses (store) { store.allowances[owner][spender] }`
+    (function 13): the golden model's `StorageMap_locate_Address_StorageMap_Address_u256` at
+    slot 1 and `owner`, then `StorageMap_locate_Address_u256` at that slot and `spender`, and a
+    `load`, on any host. -/
+theorem allowance_spec (host : Host ρ σ) (s : InterpState) (owner spender : Int) :
+    (callFunc erc20 host 13 #[.agg #[.int owner], .agg #[.int spender]] #[(0, storeRef)]).result s =
+      (fun w => .ok (Value.int ((w % 2 ^ 256 : Nat) : Int))) <$> (do
+        let inner ← Shallow.mappingSlot host (owner % 2 ^ 256).toNat 1
+        let slot ← Shallow.mappingSlot host (spender % 2 ^ 256).toNat inner
+        host.sload slot) := by
+  fe_simp [InterpM.result, callFunc, storeRef, Shallow.mappingSlot]
+  fe_run
+  simp only [map_bind]
+  apply bind_congr; intro p
+  fe_run
+  simp only [map_bind]
+  apply bind_congr; intro u1
+  apply bind_congr; intro u2
+  apply bind_congr; intro d
+  apply bind_congr; intro h
+  fe_run [readForDrop, afterDropRead, erc20.fn_31, List.range_succ, List.range_zero,
+    List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
+    List.filter_nil, bne_self_eq_false]
+  try simp only [map_bind]
+  apply bind_congr; intro p2
+  fe_run [readForDrop, afterDropRead, erc20.fn_31, List.range_succ, List.range_zero,
+    List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
+    List.filter_nil, bne_self_eq_false]
+  try simp only [map_bind]
+  apply bind_congr; intro u3
+  apply bind_congr; intro u4
+  apply bind_congr; intro d2
+  apply bind_congr; intro h2
   fe_run [readForDrop, afterDropRead, erc20.fn_31, List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
     List.filter_nil, bne_self_eq_false, loadState_int erc20 host 66 .storage _ 3 erc20.ty_3 256 false
