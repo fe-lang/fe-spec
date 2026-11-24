@@ -403,8 +403,8 @@ passes `Program.check`, and the checked runner finds no ill-typed machine in any
 
 * Weaker than `verify.rs`: a `StructuralRepack` is checked for types of one shape (`sameShape`),
   not against its mapping (`verify_repack`); a call's effect argument is not checked against its
-  `provider_target_ty` (the IR does not give `provider_semantics`); a call result and a constant
-  are compared with `boundaryCompatible` (equal, or capabilities of one kind of compatible
+  `provider_target_ty` (the IR does not give `provider_semantics`); a constant is compared with
+  `boundaryCompatible` (equal, or capabilities of one kind of compatible
   targets, a capability's target where a value is expected), not
   `structural_types_are_boundary_compatible`, which also relates distinct type ids of one
   structure; `ArrayRepeat` is not checked for a `Copy` element (the IR gives no `ty_is_copy`);
