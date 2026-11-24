@@ -71,13 +71,26 @@ def fieldTys (info : TypeInfo) : Option (Array TypeId) :=
   | .struct fields => some (fields.map (·.ty))
   | _ => none
 
+/-- The one field of a one-field product.  (Lists, not array literals, are matched here and
+    below: Lean generates no equations for a `match` on an array literal.) -/
+def oneField (info : TypeInfo) : Option TypeId :=
+  match (fieldTys info).map (·.toList) with
+  | some [field] => some field
+  | _ => none
+
+/-- The one part of an aggregate of one part. -/
+def Value.single? : Value → Option Value
+  | .agg xs => match xs.toList with
+    | [x] => some x
+    | _ => none
+  | _ => none
+
 /-- A newtype that lies in its field's lane in storage: its lane bytes, and its field. -/
 def newtype? (info : TypeInfo) : Option (Nat × TypeId) := do
   let layout ← info.storage
   let width ← layout.laneBytes
-  match fieldTys info with
-  | some #[field] => some (width, field)
-  | _ => none
+  let field ← oneField info
+  some (width, field)
 
 /-- Where a value of `ty` lies when its container lies in state space `space`: in the space it
     is pinned to, at the same slot number. -/
@@ -144,11 +157,10 @@ def packedScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (
     match info.kind, v with
     | .int bits signed, .int n => pure (⟨bits, signed⟩, n)
     | .bool, .bool b => pure (⟨8, false⟩, if b then 1 else 0)
-    | _, .agg #[field] =>
-      match newtype? info with
-      | some (_, fieldTy) => packedScalar prog fuel fieldTy field
-      | none => unsupported s!"packed field of {info.name}"
-    | _, _ => unsupported s!"packed field of {info.name}"
+    | _, v =>
+      match v.single?, newtype? info with
+      | some field, some (_, fieldTy) => packedScalar prog fuel fieldTy field
+      | _, _ => unsupported s!"packed field of {info.name}"
 
 /-- The slots a value of `ty` spans in storage. -/
 def slotSpan (prog : Program) (what : String) (ty : TypeId) : InterpM ρ σ Nat := do

@@ -448,9 +448,9 @@ def peelScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (Ty
   | 0, _, _ => malformed "type nesting"
   | fuel + 1, ty, v => do
     let info ← typeInfo prog ty
-    match fieldTys info, v with
-    | some #[field], .agg #[x] => peelScalar prog fuel field x
-    | _, v => pure (ty, v)
+    match oneField info, v.single? with
+    | some field, some x => peelScalar prog fuel field x
+    | _, _ => pure (ty, v)
 
 /-- A scalar of type `ty` as a host word: its bit pattern at 256 bits (a signed integer
     sign-extended); a one-field product as its field. -/
@@ -473,9 +473,9 @@ def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
     | .ptr .. => pure (.ptr (w % wordMod))
     | .string _ => pure (.word (w % wordMod))
     | _ =>
-      match fieldTys info with
-      | some #[field] => do pure (.agg #[← ofWord prog fuel field w])
-      | _ => malformed s!"word as {info.name}"
+      match oneField info with
+      | some field => do pure (.agg #[← ofWord prog fuel field w])
+      | none => malformed s!"word as {info.name}"
 
 /-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
     or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
@@ -493,14 +493,11 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .string _, .int bits signed, .word w => pure (.int ((⟨bits, signed⟩ : IntTy).wrap w))
     | .int .., .string _, .int n => pure (.word (n % (wordMod : Int)).toNat)
     | .string _, .string _, v => pure v
-    | _, _, .agg #[x] =>
-      match fieldTys fromInfo with
-      | some #[field] => castValue prog fuel field to x
-      | _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
     | _, _, v =>
-      match fieldTys toInfo with
-      | some #[field] => do pure (.agg #[← castValue prog fuel from_ field v])
-      | _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+      match v.single?, oneField fromInfo, oneField toInfo with
+      | some x, some field, _ => castValue prog fuel field to x
+      | none, _, some field => do pure (.agg #[← castValue prog fuel from_ field v])
+      | _, _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
 
 /-- The zero of a type: the value a cleared place holds (`Clearable`). -/
 def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
@@ -654,10 +651,10 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
   match kind with
   | .bitcast => castValue prog (prog.types.size + 1) param0 result (← expectSome "argument" args[0]?)
   | .numeric op =>
-    match op, args with
-    | .binary op, #[a, b] => binaryValue prog param0 op a b
-    | .unary op, #[a] => unaryValue prog param0 op a
-    | .saturating op, #[.int a, .int b] => pure (.int ((← intTyOf prog param0).saturating op a b))
+    match op, args.toList with
+    | .binary op, [a, b] => binaryValue prog param0 op a b
+    | .unary op, [a] => unaryValue prog param0 op a
+    | .saturating op, [.int a, .int b] => pure (.int ((← intTyOf prog param0).saturating op a b))
     | op, _ => unsupported s!"numeric intrinsic {repr op}"
   | .contractMetadata kind (some contract) => do
     let (offset, len) ← match ← liftHost (host.initCodeRegion contract) with
@@ -1129,7 +1126,8 @@ def afterPlace (prog : Program) (host : Host ρ σ) (fr : Frame) (r : Ref) :
 def deliver (prog : Program) (host : Host ρ σ) (fr : Frame) (v : Value) :
     Item → InterpM ρ σ (List Item × Frame)
   | .located entry space steps then_ => do
-    let .agg #[.int at_, .int offset] := v | malformed "a location of no slot and offset"
+    let .agg loc := v | malformed "a location of no slot and offset"
+    let [.int at_, .int offset] := loc.toList | malformed "a location of no slot and offset"
     let space := entry.space.getD space
     let r := match entry.codec with
       | some codec => Ref.entryLane space at_.toNat offset.toNat codec.get codec.set entry.entryTy []
