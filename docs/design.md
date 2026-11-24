@@ -191,10 +191,11 @@ product casts as its field. `__bitcast` is the same rule.
 abbrev InterpM (ρ σ) := StateT InterpState (ExceptT SpecError (Fe.M ρ σ))
 ```
 
-`InterpState` holds the cells. `SpecError` is `unsupported (what)` (a construct not defined
-yet) or `malformed (what)` (a program breaking the IR's invariants, including reaching an
-`Unreachable` terminator, a mismatched arity or part count, a missing layout or drop
-elaboration). The interpreter's helpers are polymorphic in the monad (`MonadHost`), run at
+`InterpState` holds the cells, and the type each was made for (a ghost store typing no
+behaviour reads). `SpecError` is `unsupported (what)` (a construct not defined yet),
+`malformed (what)` (a program breaking the IR's invariants: a mismatched arity or part count, a
+missing layout or drop elaboration), or `obligation (o) (what)` (a frontend obligation broken;
+see "Frontend obligations"). The interpreter's helpers are polymorphic in the monad (`MonadHost`), run at
 `InterpM`. `SpecError` is a layer outside `Fe.M`,
 so it can never be mistaken for a Fe `Exit`; `Exit.stop` carries only the host world.
 
@@ -445,6 +446,25 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 0 malformed, and 4 unsupported, all creations: the reference host knows no creation code
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
+
+## Frontend obligations
+
+Some programs pass `Program.check` (and `verify.rs`) and still break facts that other compiler
+analyses guarantee of every program the frontend emits. The interpreter stops such a run with
+`SpecError.obligation o what` (`Obligation`, `Fe/Sem/Value.lean`), apart from `malformed`: this is
+the explicit contract between the frontend and the spec. No-`malformed` is stated for everything
+else; each obligation can later be discharged by extending `Program.check` or by importing the
+analysis' facts. The corpus never reaches one (the probe reports `obligation(…)` as its own
+class).
+
+| Obligation | Where | What discharges it in the compiler |
+| --- | --- | --- |
+| `uninitializedRead` | `readCell` of a cell holding nothing (a local slot before any store); `writeCell` into a part of one | definite initialization (the semantic body's assignment analysis; `verify_mutation`'s `allow_local_initialization` admits only whole stores) |
+| `wrongVariant` | `projectValue` of a variant field through another variant; `readCell`/`writeCell` along a path through another variant (`Value.pathFault`) | match lowering: a variant field is read only under a test of that variant (`normalize.rs`'s pattern lowering), and the access checker keeps a reference into a variant from outliving a reassignment |
+| `indexOutOfRange` | `projectValue` of an element past the end; a cell path's index past the end | a dominating `CheckIndex` the normalizer inserts for every dynamic index |
+| `accessDiscipline` | a `mut` borrow or a session opened while one for the same value is open; `Return` with a borrow or session open | the access checker (`hir/src/analysis/semantic/access/check.rs`): an `End` after the last use on every path |
+| `inexhaustiveMatch` | `MatchEnum` without a default and without a case for the variant | match exhaustiveness (earlier control flow rules the missing variants out; `verify.rs` 566–594 allows it) |
+| `unreachable` | an `Unreachable` terminator reached | the lowering marks unreachable only blocks no path reaches |
 
 ## Metatheory
 

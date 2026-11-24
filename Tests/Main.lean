@@ -656,6 +656,26 @@ example : (match exec (callFunc kernelProg Reference.host 0 #[]
   | .ok (.agg xs) _ => xs.size == 2
   | _ => false) = true := by decide +kernel
 
+/-- A cast between deep newtype chains (the progress prover's counterexample): peeling the
+    source's chain and wrapping the target's each take the table's depth, not the two together. -/
+def deepCastTests : TestM Unit := do
+  let u8 : TypeInfo := { u256Info with name := "u8", kind := .int 8 false }
+  let nt := fun (n : Nat) (inner : TypeId) =>
+    ({ u256Info with name := s!"N{n}", kind := .struct #[⟨none, inner⟩] } : TypeInfo)
+  let p : Program := { mini #[] 0 with types := #[u8, nt 1 0, nt 2 1, nt 3 2, nt 4 3] }
+  let wrap := fun (v : Value) => Value.agg #[v]
+  let v := wrap (wrap (wrap (wrap (.int 5))))
+  check "a cast between deep newtype chains"
+    (match exec (castValue p (p.types.size + 1) 4 4 v : InterpM Reference.Env Reference.World Value)
+        {} {} with
+      | .ok w _ => w == v
+      | _ => false)
+
+def isObligation (o : Outcome α) (ob : Obligation) : Bool :=
+  match o with
+  | .spec (.obligation o' _) => o' == ob
+  | _ => false
+
 def malformedTests : TestM Unit := do
   let ret : Terminator := .return none
   let constant := fun (result : Nat) (c : ConstValue) =>
@@ -674,8 +694,8 @@ def malformedTests : TestM Unit := do
     #[.int 1]))
   check "an effect with no effect argument" (isMalformed (runMini
     (mini #[⟨#[], #[], ret⟩] 0 (roots := #[fieldProvider])) #[]))
-  check "a block end marked unreachable" (isMalformed (runMini
-    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
+  check "a block end marked unreachable is a frontend obligation" (isObligation (runMini
+    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]) .unreachable)
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
   -- Definitions before uses (`checkDefinedBeforeUse`): v0 is a statement's result, v1 the
@@ -995,6 +1015,7 @@ def main : IO UInt32 := do
     callTests
     erc20Tests
     malformedTests
+    deepCastTests
     haltTests
     layoutTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"

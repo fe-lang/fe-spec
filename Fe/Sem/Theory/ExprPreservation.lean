@@ -583,8 +583,11 @@ theorem readCell_inv (id : Nat) (path : List CellStep) (st st' : InterpState) (r
   rw [runI_bind_ok _ _ _ _ _ _ _ _ (runI_get st r s)] at h
   split at h
   · rename_i w hw
-    obtain ⟨hg, -, -⟩ := runI_expect _ _ _ _ _ _ _ h
-    exact ⟨w, hw, hg⟩
+    split at h
+    · rename_i y' hg
+      obtain ⟨rfl, -, -⟩ := runI_pure _ _ _ _ _ _ _ h
+      exact ⟨w, hw, hg⟩
+    · split at h <;> exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
   · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
   · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
 
@@ -927,7 +930,7 @@ theorem projectValue_step (prog : Program) (fr : Frame) (name : String) (func : 
         obtain ⟨hfi', rfl⟩ := Array.getElem?_eq_some_iff.mp hfi
         have := hall i (by simp only [Array.size_zip]; omega)
         simpa [Array.getElem_zip] using this
-      · simp only [malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+      · simp only [obligation] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
     · simp
   | index index =>
     simp only [BodyCtx.stepTy, kindOf, hty, pure_bind] at hstep
@@ -970,10 +973,13 @@ theorem projectValue_step (prog : Program) (fr : Frame) (name : String) (func : 
         · obtain ⟨-, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest; exact ⟨rfl, rfl⟩
         · exact absurd hrest (runI_throw_ne _ _ _ _ _ _ _)
     obtain ⟨rfl, rfl⟩ := hj'
-    obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h'
-    refine ⟨?_, rfl, rfl⟩
-    simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv
-    exact hv.2 _ (Array.mem_of_getElem? hx)
+    split at h'
+    · rename_i e hx
+      obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h'
+      refine ⟨?_, rfl, rfl⟩
+      simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv
+      exact hv.2 _ (Array.mem_of_getElem? hx)
+    · simp only [obligation] at h'; exact absurd h' (runI_throw_ne _ _ _ _ _ _ _)
   | entry key =>
     simp only [projectValue] at h
     cases v <;> simp only [unsupported] at h <;> exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
