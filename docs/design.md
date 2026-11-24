@@ -32,7 +32,7 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Host/Reference.lean` | The reference host. |
 | `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
 | `Fe/Sem/Typing.lean` | `hasType` and `Machine.violation`: the runtime typing invariant. |
-| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write, on equal and on disjoint paths), `Codec` (scalar round-trips at the word: patterns, lanes, bytes), `Preservation` (`evalExpr` on `Forward`). |
+| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write, on equal and on disjoint paths), `Codec` (scalar round-trips at the word: patterns, lanes, bytes), `HostCodec` (`StorageLaws`/`MemoryLaws`; integers through `storeState`/`loadState` at unpacked slots and lanes, and through `storeBytes`/`loadBytes`; the reference host satisfies `StorageLaws`), `Preservation` (`evalExpr` on `Forward`). |
 | `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
