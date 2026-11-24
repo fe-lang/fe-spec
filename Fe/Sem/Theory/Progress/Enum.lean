@@ -90,9 +90,9 @@ theorem enumTag_noMal (prog : Program) (host : Host ρ σ) (fr : Frame) (operand
   · simp only [hk]
     exact loadEnumTag_noMal prog host ref target tgt variants htgt hk' st (hread k target ref hk rfl) r s
 
-/-- `MatchEnum` on an enum value (not through an access): its variant is below the variant
-    count (`hasType`), and the match must have a case for it or a default (finding C17: the
-    checker does not require it). -/
+/-- `MatchEnum` on an enum value (not through an access): the jump to the case's target (or the
+    default) is fine; a variant with neither is an obligation (`inexhaustiveMatch`, C17), not
+    `malformed`. -/
 theorem execTerminator_matchEnum_noMal (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (value : Operand) (enumTy : TypeId) (cases : Array MatchCase)
     (default : Option Successor) (i : Nat) (xs : Array Value)
@@ -100,7 +100,7 @@ theorem execTerminator_matchEnum_noMal (prog : Program) (host : Host ρ σ) (m :
     (hinfo : fr.body.values[value.value]? = some info) (tinfo : TypeInfo)
     (htinfo : prog.types[info.ty]? = some tinfo) (variants : Array VariantInfo)
     (hk : tinfo.kind = .enum variants)
-    (hcase : ∃ target, ((cases.find? (·.variant == i)).map (·.target) <|> default) = some target ∧
+    (hcase : ∀ target, ((cases.find? (·.variant == i)).map (·.target) <|> default) = some target →
       JumpsFit fr target)
     (st : InterpState) (r : ρ) (s : σ) :
     NoMal (execTerminator prog host m fr rest (.matchEnum value enumTy cases default)) st r s := by
@@ -113,9 +113,11 @@ theorem execTerminator_matchEnum_noMal (prog : Program) (host : Host ρ σ) (m :
     simp only [hk]
     exact Value.tag_returns i xs st r s
   refine NoMal.bind_returns htag ?_
-  obtain ⟨target, ht, block, hb, hs, hd, hp, hf⟩ := hcase
-  rw [ht]
-  exact NoMal.bind (jump_noMal fr target block hb hs hd hp hf st r s) fun _ _ _ _ => NoMal.pure _ _ _ _
+  split
+  · rename_i target ht
+    obtain ⟨block, hb, hs, hd, hp, hf⟩ := hcase target ht
+    exact NoMal.bind (jump_noMal fr target block hb hs hd hp hf st r s) fun _ _ _ _ => NoMal.pure _ _ _ _
+  · exact NoMal.obligation _ _ _ _ _
 
 theorem evalExpr_getEnumTag_noMal (prog : Program) (host : Host ρ σ) (fr : Frame) (value : Operand)
     (st : InterpState) (r : ρ) (s : σ) (h : NoMal (enumTag prog host fr value : InterpM ρ σ Nat) st r s) :
