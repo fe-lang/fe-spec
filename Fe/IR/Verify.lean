@@ -180,7 +180,12 @@ def mutation (p : Place) (allowInit : Bool) : CheckM Unit := do
       let viewAuthority := (c.body.values[carrier]?.map (·.mutable)).getD false &&
         c.mutableViewOrigin (c.body.values.size + 1) carrier
       pure (mutCap || viewAuthority)
-    | .deref _ => pure true
+    -- `verify.rs` admits every `Deref`; calldata and code are read-only (the interpreter's
+    -- `storeRef` has no store into them), so a pointer into either is not mutated.
+    | .deref ptr => do
+      match kind? c.prog (← c.valueTy ptr) with
+      | some (.ptr _ space) => pure (space != .calldata && space != .code)
+      | _ => pure true
   checkThat ok fun _ => s!"{c.name}: a mutation of an immutable place {repr p.base}"
 
 /-- `verify_successor`: as many arguments as the block has parameters, each of its type. -/
