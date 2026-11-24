@@ -118,4 +118,116 @@ theorem arg_typed (prog : Program) (name : String) (func : Func) (body : Body)
           exact absurd h4 (hn2 _ _)
         · simp only [beq_iff_eq] at hc; subst hc; exact hx
 
+/-- The arguments of a call statement the checker accepts: each argument with a parameter type is
+    `callArgCompatible` with it (`BodyCtx.expr`, `.call`: `checkThat (c.callArgCompatible argTy
+    param)` for each `(arg, some param)` of `args.zip (paramTys callee)`). -/
+def CallArgsChecked (prog : Program) (name : String) (func : Func) (body : Body) (f : Func)
+    (args : Array Operand) : Prop :=
+  ∀ (i : Nat) (a : Operand) (param : TypeId), args[i]? = some a →
+    (BodyCtx.paramTys f)[i]? = some (some param) → ∃ info : ValueInfo, body.values[a.value]? = some info ∧
+      (BodyCtx.mk prog name func body).callArgCompatible info.ty param = true
+
+theorem argTypes_typed (prog : Program) (cells : Array (Option Value)) (fr : Frame) (name : String)
+    (func : Func) (callee : FuncId) (f : Func) (hf : prog.funcs[callee]? = some f)
+    (args : Array Operand) (argValues : Array Value) (hlen : argValues.size = args.size)
+    (hvals : ∀ (i : Nat) (a : Operand) (x : Value), args[i]? = some a → argValues[i]? = some x →
+      fr.env[a.value]? = some (some x))
+    (henv : EnvTyped prog cells fr) (hcompat : CallArgsChecked prog name func fr.body f args) :
+    ∀ p ∈ argTypes prog callee argValues, hasType prog cells (typeFuel prog cells) p.1 p.2 = true := by
+  intro p hp
+  unfold argTypes at hp
+  rw [hf] at hp
+  simp only [List.mem_filterMap, Array.mem_toList_iff] at hp
+  obtain ⟨⟨ty?, x⟩, hmem, hmap⟩ := hp
+  rw [Array.mem_iff_getElem?] at hmem
+  obtain ⟨i, hi⟩ := hmem
+  rw [Array.getElem?_zip_eq_some] at hi
+  obtain ⟨hty, hx⟩ := hi
+  cases ty? with
+  | none => simp at hmap
+  | some ty =>
+    simp only [Option.map_some, Option.some.injEq] at hmap
+    have hia : i < args.size := by
+      rw [← hlen]
+      rcases Nat.lt_or_ge i argValues.size with h | h
+      · exact h
+      · rw [Array.getElem?_eq_none h] at hx; cases hx
+    obtain ⟨info, hinfo, hc⟩ := hcompat i args[i] ty (Array.getElem?_eq_getElem hia) hty
+    have hxt := henv _ x info (hvals i _ x (Array.getElem?_eq_getElem hia) hx) hinfo
+    obtain ⟨k, hk⟩ := typeFuel_succ prog cells
+    rw [hk] at hxt ⊢
+    have := arg_typed prog name func fr.body cells k info.ty ty x hxt hc
+    rw [← hmap]
+    revert this
+    generalize Option.map (fun x => x.kind) prog.types[ty]? = o
+    cases x <;> cases o <;> (try (rename_i kk; cases kk)) <;> exact id
+
+theorem spec_list_mapM_value (fr : Frame) :
+    ∀ l : List Operand, Spec (l.mapM (fun a => fr.value a.value) : InterpM ρ σ (List Value))
+      fun xs => xs.length = l.length ∧
+        ∀ (i : Nat) (a : Operand) (x : Value), l[i]? = some a → xs[i]? = some x →
+          fr.env[a.value]? = some (some x)
+  | [] => by
+    rw [List.mapM_nil]
+    exact spec_pure _ ⟨rfl, fun _ _ _ h => by simp at h⟩
+  | a :: l => by
+    rw [List.mapM_cons]
+    intro st r s xs st' s' h
+    obtain ⟨x, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨hx, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h₁
+    obtain ⟨ys, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨rfl, rfl, hlen, hys⟩ := spec_list_mapM_value fr l _ _ _ _ _ _ h₂
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
+    refine ⟨rfl, rfl, by simp [hlen], fun i b y hb hy => ?_⟩
+    cases i with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hb hy
+      subst hb hy
+      exact hx
+    | succ i => exact hys i b y (by simpa using hb) (by simpa using hy)
+
+/-- `Define` of a call of a body with no effect arguments: the statement's work is the `invoke`
+    of the call, whose arguments are of their parameters' types. -/
+theorem statementWork_define_call_body (prog : Program) (host : Host ρ σ) (m : Machine)
+    (fr : Frame) (rest : List Frame) (statement : Statement) (result : ValueId) (callSite : String)
+    (callee : FuncId) (args : Array Operand) (effectArgs : Array EffectArg) (f : Func)
+    (owner : Owner) (projection dropImpl : Bool) (resultTy : TypeId) (body : Body) (name : String)
+    (func : Func)
+    (hkind : statement.kind = .define result (.call callSite callee args effectArgs))
+    (hf : prog.funcs[callee]? = some f) (hfk : f.kind = .body owner projection dropImpl resultTy body)
+    (heffects : effectArgs.toList = []) (hargs : CallArgsChecked prog name func fr.body f args)
+    (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
+    Machine.violation prog st'.cells m' = none := by
+  have hfr : FrameOk prog st.cells 1023 fr :=
+    (violation_eq_none _ _ _).1 hviol fr (by rw [hm]; exact List.mem_cons_self)
+  simp only [statementWork, hkind] at hrun
+  obtain ⟨f', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hf', rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
+  rw [hf] at hf'
+  cases hf'
+  obtain ⟨argValues, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  rw [Array.mapM_eq_mapM_toList, map_eq_pure_bind] at h₂
+  obtain ⟨vs, st₃, s₃, h₂, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨rfl, rfl, hlen, hvals⟩ := spec_list_mapM_value fr args.toList _ _ _ _ _ _ h₂
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
+  rw [hfk] at h₃
+  simp only [heffects] at h₃
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
+  refine violation_top hviol hm _ fun h => frameOk_set_work h _ ?_ ?_
+  · intro i hi
+    simp only [List.mem_singleton] at hi
+    subst hi
+    refine ⟨fun p hp => ?_, by simp [itemRefs]⟩
+    simp only [itemValues] at hp
+    refine argTypes_typed prog st'.cells fr name func callee f hf args _ ?_ ?_ h.env hargs p hp
+    · simpa using hlen
+    · intro i a x ha hx
+      exact hvals i a x (by simpa using ha) (by simpa using hx)
+  · intro i hi
+    simp only [List.mem_singleton] at hi
+    subst hi
+    rfl
+
 end Fe.Sem
