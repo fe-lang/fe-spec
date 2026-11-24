@@ -273,3 +273,77 @@ theorem stepWork_dropParts_cons (prog : Program) (host : Host ρ σ) (m : Machin
   exact violation_replace hviol hm hwork (hcov _)
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- The frame with its work replaced by items whose values and references are typed, and which
+    hold no lane copy. -/
+theorem frameOk_set_work {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {fr : Frame}
+    (h : FrameOk prog cells fuel fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog cells fr i)
+    (hcopies : ∀ i ∈ new, itemCopies i = #[]) : FrameOk prog cells fuel { fr with work := new } := by
+  refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
+  · rw [mem_frameLaneCopies] at hcopy ⊢
+    rcases hcopy with hcopy | hcopy
+    · exact .inl hcopy
+    · obtain ⟨i, hi, hc⟩ := (mem_workCopies copy new).1 hcopy
+      rw [hcopies i hi] at hc
+      simp at hc
+  · obtain ⟨h1, h2⟩ := hok i hi
+    exact ⟨by rw [itemValues_with_work]; exact h1, h2⟩
+
+theorem valueTy_run (fr : Frame) (v : ValueId) (st : InterpState) (r : ρ) (s : σ) (ty : TypeId)
+    (st' : InterpState) (s' : σ) (h : RunsTo (fr.valueTy v : InterpM ρ σ TypeId) st r s ty st' s') :
+    ∃ info, fr.body.values[v]? = some info ∧ info.ty = ty ∧ st' = st ∧ s' = s := by
+  unfold Frame.valueTy at h
+  rw [map_eq_pure_bind] at h
+  obtain ⟨info, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨hinfo, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+  exact ⟨info, hinfo, rfl, rfl, rfl⟩
+
+/-- `Drop` of a value or a place: the work of destroying its parts, then `finish`. -/
+theorem statementWork_drop (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
+    (rest : List Frame) (statement : Statement) (target : DropTarget)
+    (hkind : statement.kind = .drop target) (st : InterpState) (r : ρ) (s : σ)
+    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st.cells m = none)
+    (hm : m.frames = fr :: rest)
+    (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
+    Machine.violation prog st'.cells m' = none := by
+  simp only [statementWork, hkind] at hrun
+  obtain ⟨drops, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨-, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
+  obtain ⟨parts, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨rfl, rfl, -⟩ := spec_map (P := fun _ => True) (spec_expectSome _ _) _ _ _ _ _ _ h₂
+  split at h₃
+  · rename_i v
+    obtain ⟨ty, st₃, s₃, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
+    obtain ⟨info, hinfo, rfl, rfl, rfl⟩ := valueTy_run _ _ _ _ _ _ _ _ h₃
+    obtain ⟨x, st₄, s₄, h₄, h₅⟩ := runI_bind _ _ _ _ _ _ _ _ h₄
+    obtain ⟨hx, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h₄
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₅
+    refine violation_top hviol hm _ fun h => frameOk_set_work h _ ?_ ?_
+    · intro i hi
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
+      rcases hi with rfl | rfl
+      · refine ⟨fun p hp => ?_, by simp [itemRefs]⟩
+        simp only [itemValues, List.mem_singleton] at hp
+        subst hp
+        exact h.env _ _ _ hx hinfo
+      · exact ⟨by simp [itemValues], by simp [itemRefs]⟩
+    · intro i hi
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
+      rcases hi with rfl | rfl <;> rfl
+  · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
+    refine violation_top hviol hm _ fun h => frameOk_set_work h _ ?_ ?_
+    · intro i hi
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
+      rcases hi with rfl | rfl <;> exact ⟨by simp [itemValues], by simp [itemRefs]⟩
+    · intro i hi
+      simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
+      rcases hi with rfl | rfl <;> rfl
+
+end Fe.Sem
