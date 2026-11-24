@@ -7,9 +7,10 @@ import Fe.Sem.Machine
 `peelScalar`, `ofWord` and `castValue` recurse on a fuel through a one-field product.  Their own
 equations, at a numeral fuel, make `simp` unroll that recursion level by level in the branch not
 taken; these are their equations for the scalar types the recursion stops at, with side
-conditions `simp` decides from the program's type table.  `castValue` gets no equation lemma
-from Lean at all (generating it exceeds the heartbeat limit, whatever `maxHeartbeats` says), so
-`castValue_int'` unfolds it through `Nat.brecOn`.
+conditions `simp` decides from the program's type table.  `castValue` is `peelScalar` then
+`castWrap`; Lean gets no equation lemma for `castWrap` (generating it exceeds the heartbeat
+limit, which `maxHeartbeats` does not raise), so `castValue_int'` unfolds it through
+`Nat.brecOn`.
 -/
 
 namespace Fe.Sem
@@ -71,73 +72,23 @@ theorem intTy?_isSome {prog : Program} {ty : TypeId} (h : (intTy? prog ty).isSom
       pure (.int (((intTy? prog to).getD ⟨0, false⟩).wrap k)) := by
   obtain ⟨fi, b1, s1, h1, k1, -⟩ := intTy?_isSome hf
   obtain ⟨ti, b2, s2, h2, k2, i2⟩ := intTy?_isSome ht
-  rw [i2]
+  rw [i2, castValue, peelScalar_scalar _ _ _ _ (by simp [scalarTy?, h1, k1]), pure_bind]
   cases n <;>
-  · delta castValue
+  · delta castWrap
     dsimp only [Nat.brecOn, Nat.brecOn.go]
-    show castValue._f prog _ _ from_ to (Value.int k) = _
-    delta castValue._f
+    show castWrap._f prog _ _ from_ to (Value.int k) = _
+    delta castWrap._f
     dsimp only
     simp only [typeInfo, h1, h2, expectSome_some, pure_bind, k1, k2, Option.getD_some]
 
-/-- The lane copies of a frame without sessions.  (`frameCopies`'s own equation, applied under
-    the binder of its fold over sessions, would make `simp` unroll the fuel, `frames.length +
-    1024`, level by level.) -/
-theorem frameCopies_flat (n : Nat) (fr : Frame) (hs : fr.sessions = #[]) :
-    (frameCopies (n + 1) fr : InterpM ρ σ (Array LaneCopy)) =
-      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ #[] ++
-        fr.borrows.map (·.2)) := by
-  rw [frameCopies, hs]
-  simp only [Array.foldlM_empty, pure_bind]
+-- `frameCopies` is structural on the frame and its sessions: `simp` unfolds it.
+attribute [fe_sem] frameCopies sessionsCopies
 
-/-- The lane copies of a frame whose sessions' frames have no sessions of their own. -/
-theorem frameCopies_one (n : Nat) (fr : Frame)
-    (hs : fr.sessions.all (fun x => x.2.1.sessions.isEmpty) = true) :
-    (frameCopies (n + 2) fr : InterpM ρ σ (Array LaneCopy)) =
-      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++
-        fr.sessions.foldl (fun acc x => acc ++ (workCopies x.2.1.work ++
-          ((x.2.1.pending.map (·.copies)).getD #[]) ++ #[] ++ x.2.1.borrows.map (·.2)) ++ x.2.2)
-          #[] ++
-        fr.borrows.map (·.2)) := by
-  rw [frameCopies]
-  rcases fr with ⟨func, body, block, stmt, env, roots, borrows, pending, ⟨sessions⟩, work, flags⟩
-  simp only [List.all_toArray] at hs
-  simp only [List.foldlM_toArray', List.foldl_toArray']
-  suffices h : ∀ (acc : Array LaneCopy), (sessions.foldlM (m := InterpM ρ σ) (init := acc)
-      fun acc (x : ValueId × Frame × Array LaneCopy) => do
-        pure (acc ++ (← frameCopies (n + 1) x.2.1) ++ x.2.2)) =
-      pure (sessions.foldl (fun acc x => acc ++ (workCopies x.2.1.work ++
-        ((x.2.1.pending.map (·.copies)).getD #[]) ++ #[] ++ x.2.1.borrows.map (·.2)) ++ x.2.2) acc) by
-    rw [h]
-    simp only [bind_pure_comp, map_pure]
-  induction sessions with
-  | nil => intro acc; rfl
-  | cons x xs ih =>
-    intro acc
-    simp only [List.all_cons, Bool.and_eq_true] at hs
-    simp only [List.foldlM_cons, List.foldl_cons]
-    rw [frameCopies_flat n x.2.1 (by simpa using hs.1)]
-    simp only [pure_bind]
-    exact ih hs.2 _
-
-/-- `frameCopies_flat` at a fuel `simp` sees as a numeral. -/
-@[fe_sem] theorem frameCopies_flat' (k : Nat) (fr : Frame) (hk : 0 < k) (hs : fr.sessions = #[]) :
-    (frameCopies k fr : InterpM ρ σ (Array LaneCopy)) =
-      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ #[] ++
-        fr.borrows.map (·.2)) := by
-  obtain ⟨n, rfl⟩ : ∃ n, k = n + 1 := ⟨k - 1, by omega⟩
-  exact frameCopies_flat n fr hs
-
-/-- `frameCopies_one` at a fuel `simp` sees as a numeral. -/
-@[fe_sem] theorem frameCopies_one' (k : Nat) (fr : Frame) (hk : 1 < k)
-    (hs : fr.sessions.all (fun x => x.2.1.sessions.isEmpty) = true) :
-    (frameCopies k fr : InterpM ρ σ (Array LaneCopy)) =
-      pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++
-        fr.sessions.foldl (fun acc x => acc ++ (workCopies x.2.1.work ++
-          ((x.2.1.pending.map (·.copies)).getD #[]) ++ #[] ++ x.2.1.borrows.map (·.2)) ++ x.2.2)
-          #[] ++
-        fr.borrows.map (·.2)) := by
-  obtain ⟨n, rfl⟩ : ∃ n, k = n + 2 := ⟨k - 2, by omega⟩
-  exact frameCopies_one n fr hs
+/-- A frame that holds no lane copies has nothing to store back.  (`simp` does not rewrite
+    inside `Array.qsort`'s array, so `heldCopies` is not unfolded.) -/
+@[fe_sem] theorem heldCopies_empty (fr : Frame) (h : frameCopies fr = #[]) :
+    (heldCopies fr : InterpM ρ σ (List LaneCopy)) = pure [] := by
+  rw [heldCopies, h]
+  rfl
 
 end Fe.Sem

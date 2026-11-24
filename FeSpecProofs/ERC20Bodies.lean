@@ -39,7 +39,7 @@ theorem totalSupply_spec (host : Host ρ σ) (s : InterpState) :
     (callFunc erc20 host 15 #[] #[(0, storeRef)]).result s =
       (fun w => .ok (Value.int ((w % 2 ^ 256 : Nat) : Int))) <$> host.sload 2 := by
   fe_simp [InterpM.result, callFunc, storeRef]
-  fe_run [placementLane, loadState_int erc20 host 66 .storage 2 3 erc20.ty_3 256 false
+  fe_run [placementLane, loadState_int erc20 host _ .storage 2 3 erc20.ty_3 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
   rw [map_bind, map_eq_pure_bind]
   apply bind_congr; intro w
@@ -85,7 +85,7 @@ theorem balanceOf_spec (host : Host ρ σ) (s : InterpState) (owner : Int) :
   apply bind_congr; intro h
   fe_run [readForDrop, afterDropRead, erc20.fn_31, List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
-    List.filter_nil, bne_self_eq_false, loadState_int erc20 host 66 .storage _ 3 erc20.ty_3 256 false
+    List.filter_nil, bne_self_eq_false, loadState_int erc20 host _ .storage _ 3 erc20.ty_3 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
   rw [map_bind, map_eq_pure_bind]
   apply bind_congr; intro w
@@ -129,7 +129,7 @@ theorem allowance_spec (host : Host ρ σ) (s : InterpState) (owner spender : In
   apply bind_congr; intro h2
   fe_run [readForDrop, afterDropRead, erc20.fn_31, List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
-    List.filter_nil, bne_self_eq_false, loadState_int erc20 host 66 .storage _ 3 erc20.ty_3 256 false
+    List.filter_nil, bne_self_eq_false, loadState_int erc20 host _ .storage _ 3 erc20.ty_3 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
   rw [map_bind, map_eq_pure_bind]
   apply bind_congr; intro w

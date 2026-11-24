@@ -68,14 +68,14 @@ theorem totalSupply_entry_spec (host : Host ρ σ) (s : InterpState) :
     apply bind_congr; intro size
     fe_run
     fe_simp [entryEffects, fieldRef, callFunc]
-    fe_run [placementLane, loadState_int erc20 host 66 .storage 2 3 erc20.ty_3 256 false
+    fe_run [placementLane, loadState_int erc20 host _ .storage 2 3 erc20.ty_3 256 false
       (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
     apply bind_congr; intro w
     fe_run [Nat.mod_mod]
     apply bind_congr; intro p
     fe_run [Nat.mod_mod]
     apply bind_congr; intro u
-    fe_run [Nat.mod_mod, storeBytes_int erc20 host 66 3 erc20.ty_3 256 false ⟨32, none⟩
+    fe_run [Nat.mod_mod, storeBytes_int erc20 host _ 3 erc20.ty_3 256 false ⟨32, none⟩
       erc20.types_get_3 rfl rfl]
     have e1 : ∀ p : Nat, (p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 + 0) % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
       intro p; omega

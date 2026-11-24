@@ -11,3 +11,7 @@ import FeSpecProofs.ScalarStore
 import FeSpecProofs.Loops
 import FeSpecProofs.ScalarStoreInit
 import FeSpecProofs.Kernel
+import FeSpecProofs.EntryLemmas
+import FeSpecProofs.ERC20Bodies
+import FeSpecProofs.ERC20Entries
+import FeSpecProofs.ERC20Dispatch

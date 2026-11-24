@@ -107,7 +107,7 @@ macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, 
   -- the machine
   execStatement, statementWork, stepWork, enter, projectValue, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
   Frame.define, Frame.next, Frame.applyFlags, typeInfo, intTyOf, intTy?, constValue,
-  binaryValue, unaryValue, liftOp, materialize, enumTag, Value.tag, loadEnumTag, scalarArgs, toWord, wordMod, heldCopies, workCopies, List.any_cons, List.any_nil,
+  binaryValue, unaryValue, liftOp, materialize, enumTag, Value.tag, loadEnumTag, scalarArgs, toWord, wordMod, workCopies, List.any_cons, List.any_nil,
   List.foldl_cons, List.foldl_nil, List.foldl_toArray', Array.append_empty, Array.empty_append, Bool.or_false,
   Bool.false_or, List.all_toArray, List.all_cons, List.all_nil, Array.isEmpty_empty, List.isEmpty_toArray, List.isEmpty_nil,
   Array.map_empty,
