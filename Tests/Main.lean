@@ -371,6 +371,153 @@ def laneTests : TestM Unit := do
   check "one copy for every effect a field provides"
     (storageAfter o == some (slot0 8 4 0x010c)) s!"{describe o} {storageAfter o}"
 
+/-! ## ERC20 (`tests/fixtures/erc20.fe`)
+
+Expected values by hand from the source and the Solidity ABI and storage layout: `balances`
+at slot 0, `allowances` at slot 1, `total_supply` at slot 2, an entry of a map at
+`keccak256(key ++ root)` (`Fe/EVM/World.lean`'s `mapSlot`); the events' first topic is the
+hash of their signature, the indexed fields follow, the data is the value word.  They agree with
+the exported model (`golden/erc20.lean`), which reaches entries through std's `locate`. -/
+
+def mapSlot (key root : Nat) : Nat := Reference.bigEndian (Keccak.keccak256 (word key ++ word root))
+
+def eventTopic (signature : String) : Nat := Reference.bigEndian (Keccak.keccak256 signature.toUTF8)
+
+def erc20Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/erc20.json"
+  let (a, b, c, spender) := (0xaaaa, 0xbbbb, 0xcccc, 0x5555)
+  let transferTopic := eventTopic "Transfer(address,address,uint256)"
+  let approvalTopic := eventTopic "Approval(address,address,uint256)"
+  let balance := fun (w : Reference.World) (owner : Nat) => Reference.lookup w.storage (mapSlot owner 0)
+  let allowance := fun (w : Reference.World) (owner who : Nat) =>
+    Reference.lookup w.storage (mapSlot who (mapSlot owner 1))
+  let callFrom := fun (sender : Nat) (name : String) (args : List Nat) (w : Reference.World) =>
+    call p (calldata (selectorOf p name) args) w { caller := sender }
+  match deploy p [1000] { caller := a } with
+  | .ok _ w =>
+    check "erc20 init" (balance w a == 1000 && Reference.lookup w.storage 2 == 1000)
+    check "erc20 init log" (w.logs == #[(#[transferTopic, 0, a], word 1000)]) s!"{w.logs.size}"
+    let w := { w with logs := #[] }
+    let o := callFrom a "recv_Transfer" [b, 300] w
+    check "transfer returns true" (stopsWith o (word 1)) (describe o)
+    match stopWorld o with
+    | some w1 =>
+      check "transfer moves the value" (balance w1 a == 700 && balance w1 b == 300)
+      check "transfer log" (w1.logs == #[(#[transferTopic, a, b], word 300)])
+      let w1 := { w1 with logs := #[] }
+      check "balanceOf" (stopsWith (callFrom c "recv_BalanceOf" [a] w1) (word 700))
+      check "totalSupply" (stopsWith (callFrom c "recv_TotalSupply" [] w1) (word 1000))
+      check "transfer more than the balance"
+        (reverts (callFrom a "recv_Transfer" [b, 2000] w1)
+          (assertData "ERC20: insufficient balance"))
+      match stopWorld (callFrom a "recv_Approve" [spender, 50] w1) with
+      | some w2 =>
+        check "approve" (allowance w2 a spender == 50 &&
+          w2.logs == #[(#[approvalTopic, a, spender], word 50)])
+        let w2 := { w2 with logs := #[] }
+        check "allowance" (stopsWith (callFrom c "recv_Allowance" [a, spender] w2) (word 50))
+        let o := callFrom spender "recv_TransferFrom" [a, c, 30] w2
+        match stopWorld o with
+        | some w3 =>
+          check "transferFrom" (stopsWith o (word 1) && allowance w3 a spender == 20 &&
+            balance w3 a == 670 && balance w3 c == 30 &&
+            w3.logs == #[(#[transferTopic, a, c], word 30)])
+        | none => check "transferFrom" false (describe o)
+        check "transferFrom more than the allowance"
+          (reverts (callFrom spender "recv_TransferFrom" [a, c, 100] w2)
+            (assertData "ERC20: insufficient allowance"))
+      | none => check "approve" false
+    | none => check "transfer" false (describe o)
+    -- An address argument with bits above the low 160 is rejected by the decoder.
+    check "dirty address reverts"
+      (reverts (callFrom a "recv_Transfer" [2 ^ 160 + b, 1] w) ByteArray.empty)
+    -- `balances[to] + value` overflows u256: Panic(0x11).
+    let full := { w with storage := (mapSlot b 0, 2 ^ 256 - 1) :: w.storage }
+    check "transfer overflows the receiver's balance"
+      (panics (callFrom a "recv_Transfer" [b, 1] full) 0x11)
+    -- A transfer in a static call fails at its first store.
+    check "transfer in a static call" (match call p (calldata (selectorOf p "recv_Transfer") [b, 1]) w
+        { caller := a, static := true } with
+      | .exit .static => true
+      | _ => false)
+  | o => check "erc20 init" false (describe o)
+
+/-! ## Ill-formed programs
+
+A broken invariant is `malformed`, never absorbed.  Hand-built fragments. -/
+
+def u256Info : TypeInfo where
+  name := "u256"
+  kind := .int 256 false
+  memory := some ⟨32, none⟩
+  storage := some ⟨1, none, none, #[]⟩
+  pinned := none
+  dynString := false
+  dropGlue := false
+  dropImpl := none
+
+def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string }
+
+def miniValue : ValueInfo where
+  ty := 0
+  «mutable» := false
+  definition := .entryParam 0
+  name := none
+
+def miniBody (blocks : Array Block) (values : Nat) (inputs : Array Input)
+    (roots : Array RootInfo) : Body where
+  inputs := inputs
+  values := Array.replicate values miniValue
+  roots := roots
+  blocks := blocks
+  entry := 0
+  unsafeSplits := #[]
+  drops := some ⟨#[], #[], #[]⟩
+  entries := #[]
+
+/-- A program of one function whose body is `blocks` over the values `values` (all `u256`). -/
+def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
+    (roots : Array RootInfo := #[]) : Program where
+  version := 1
+  target := ⟨"evm", 256⟩
+  types := #[u256Info, stringInfo]
+  funcs := #[⟨"f", .body .func false false 0 (miniBody blocks values inputs roots)⟩]
+  contract := default
+
+def fieldProvider : RootInfo where
+  kind := .provider ⟨0, 0, true, .contractField 0, .place, .storage, none⟩
+  ty := 0
+  space := .storage
+  «mutable» := true
+
+def isMalformed (o : Outcome α) : Bool :=
+  match o with
+  | .spec (.malformed _) => true
+  | _ => false
+
+def malformedTests : TestM Unit := do
+  let ret : Terminator := .return none
+  let constant := fun (result : Nat) (c : ConstValue) =>
+    ({ id := 0, kind := .define result (.const (.value c)) } : Statement)
+  let runMini := fun (p : Program) (args : Array Value) =>
+    exec (callFunc p Reference.host 0 args) {} {}
+  check "definition of a value the body does not have" (isMalformed (runMini
+    (mini #[⟨#[], #[constant 5 (.int 0 ⟨1⟩)], ret⟩] 1) #[]))
+  check "a jump with too few arguments" (isMalformed (runMini
+    (mini #[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[0], #[], ret⟩] 1) #[]))
+  check "a byte constant of odd length" (isMalformed (runMini
+    (mini #[⟨#[], #[constant 0 (.bytes 1 "abc")], ret⟩] 1) #[]))
+  check "a byte constant that is no hex" (isMalformed (runMini
+    (mini #[⟨#[], #[constant 0 (.bytes 1 "zz")], ret⟩] 1) #[]))
+  check "a call with too many arguments" (isMalformed (runMini (mini #[⟨#[], #[], ret⟩] 0)
+    #[.int 1]))
+  check "an effect with no effect argument" (isMalformed (runMini
+    (mini #[⟨#[], #[], ret⟩] 0 (roots := #[fieldProvider])) #[]))
+  check "a block end marked unreachable" (isMalformed (runMini
+    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
+  check "a constant out of its type's range" (isMalformed (runMini
+    (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -380,6 +527,8 @@ def main : IO UInt32 := do
     intsTests
     enumsTests
     loopsTests
-    laneTests : TestM Unit).run {}
+    laneTests
+    erc20Tests
+    malformedTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)

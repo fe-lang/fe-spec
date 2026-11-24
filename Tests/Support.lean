@@ -31,13 +31,17 @@ def Outcome.describe {α : Type} (show_ : α → String) : Outcome α → String
   | .spec e => s!"spec error {repr e}"
   | .diverged => "diverged"
 
-def exec {α : Type} (m : InterpM Reference.Env Reference.World α) (env : Reference.Env) (world : Reference.World) :
-    Outcome α :=
-  match Fe.M.exec ((m.run {}).run) env world with
+def execWith {α : Type} (state : InterpState) (m : InterpM Reference.Env Reference.World α)
+    (env : Reference.Env) (world : Reference.World) : Outcome α :=
+  match Fe.M.exec ((m.run state).run) env world with
   | none => .diverged
   | some (.error e) => .exit e
   | some (.ok (.error e, _)) => .spec e
   | some (.ok (.ok (a, _), w)) => .ok a w
+
+def exec {α : Type} (m : InterpM Reference.Env Reference.World α) (env : Reference.Env)
+    (world : Reference.World) : Outcome α :=
+  execWith {} m env world
 
 def loadProgram (path : System.FilePath) : IO Program := do
   match Program.ofJson (← IO.FS.readFile path) with

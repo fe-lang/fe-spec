@@ -37,10 +37,16 @@ inductive CellStep where
     * `cell`: a part of a frame-local cell (a local slot, an owned parameter, a temporary, the
       copy of a packed lane), which the language keeps abstract;
     * `host`: a location of the host: a slot of storage or transient storage (with the lane of
-      the slot for a packed value), or a byte address of memory, calldata or code. -/
+      the slot for a packed value), or a byte address of memory, calldata or code;
+    * `entryLane`: an element of a collection that packs its elements into lanes. -/
 inductive Ref where
   | cell (id : Nat) (path : List CellStep)
   | host (space : AddressSpace) (addr : Nat) (lane : Option Lane)
+  /-- An element a collection packs into a lane: the word at `slot` of `space`, read with the
+      collection's `LaneCodec::get` and written with its `set` at bit `offset`; the element is
+      of type `ty`. -/
+  | entryLane (space : AddressSpace) (slot : Nat) (offset : Nat) (get : FuncId) (set : FuncId)
+      (ty : TypeId)
   deriving Repr, BEq, Inhabited
 
 inductive Value where

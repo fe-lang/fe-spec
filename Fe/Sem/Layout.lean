@@ -379,6 +379,7 @@ def loadRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) : Inter
     match space with
     | .storage | .transient => loadState prog host (prog.types.size + 1) space addr lane ty
     | _ => loadBytes prog host (prog.types.size + 1) space addr ty
+  | .entryLane .. => unsupported "a read of a packed element outside a statement"
 
 /-- Store `v` of type `ty` where `r` reaches. -/
 def storeRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) (v : Value) :
@@ -390,5 +391,6 @@ def storeRef (prog : Program) (host : Host ρ σ) (r : Ref) (ty : TypeId) (v : V
     | .storage | .transient => storeState prog host (prog.types.size + 1) space addr lane ty v
     | .memory => storeBytes prog host (prog.types.size + 1) addr ty v
     | _ => malformed s!"store into {repr space}"
+  | .entryLane .. => unsupported "a write of a packed element outside a statement"
 
 end Fe.Sem

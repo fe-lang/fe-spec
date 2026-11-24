@@ -12,3 +12,10 @@ name = "Tests"
 [[lean_exe]]
 name = "FeSpecTests"
 root = "Tests.Main"
+
+[[lean_lib]]
+name = "Tools"
+
+[[lean_exe]]
+name = "fe-spec-probe"
+root = "Tools.Probe"
