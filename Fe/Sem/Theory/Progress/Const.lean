@@ -102,14 +102,20 @@ theorem array_forM_ok {ε α : Type} (f : α → Except ε Unit) (xs : Array α)
   rw [← Array.foldlM_toList] at h
   exact list_foldlM_unit_ok f xs.toList h
 
-/-- The parts of a compound constant pass `checkConst` if it does. -/
-theorem checkConst_parts (prog : Program) (name : String) (elems : List ConstValue)
-    (h : (Array.mk elems).attach.forM (fun ⟨e, _⟩ => checkConst prog name e) = .ok ()) :
-    ∀ e ∈ elems, checkConst prog name e = .ok () := by
-  intro e he
-  have hmem : (⟨e, by simp [he]⟩ : {x // x ∈ Array.mk elems}) ∈ (Array.mk elems).attach.toList := by
-    simp [he]
-  exact array_forM_ok _ _ h _ hmem
+/-- The parts `checkConsts` checks, as many as their types, are checked. -/
+theorem checkConsts_parts (prog : Program) (name : String) :
+    ∀ (ts : List TypeId) (es : List ConstValue), checkConsts prog name ts es = .ok () →
+      ts.length = es.length → ∀ e ∈ es, checkConst prog name e = .ok ()
+  | _, [], _, _ => by simp
+  | [], _ :: _, _, hl => by simp at hl
+  | t :: ts, e :: es, h, hl => by
+    simp only [checkConsts] at h
+    obtain ⟨-, h⟩ := Fe.IR.Except.bind_ok_unit h
+    obtain ⟨he, h⟩ := Fe.IR.Except.bind_ok_unit h
+    intro x hx
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact he
+    · exact checkConsts_parts prog name ts es h (by simpa using hl) x hx
 
 theorem dynStringLiteral_noMal (host : Host ρ σ) (bytes : List Nat) (st : InterpState) (r : ρ)
     (s : σ) : NoMal (dynStringLiteral host bytes : InterpM ρ σ Value) st r s := by
@@ -213,18 +219,55 @@ theorem constValue_noMal (prog : Program) (host : Host ρ σ) (name : String) (r
         split
         · exact dynStringLiteral_noMal host bytes _ r _
         · exact NoMal.unsupported _ _ _ _
-  | .tuple _ ⟨elems⟩, h, st, s | .struct _ ⟨elems⟩, h, st, s | .array _ ⟨elems⟩, h, st, s => by
+  | .tuple _ ⟨elems⟩, h, st, s => by
     simp only [checkConst] at h
     simp only [constValue]
-    exact NoMal.bind (constValues_noMal prog host name r elems (checkConst_parts prog name elems h) st s)
-      fun _ _ _ _ => NoMal.pure _ _ _ _
+    split at h
+    · rename_i fields _
+      obtain ⟨hlen, h⟩ := Fe.IR.Except.bind_ok_unit h
+      have hlen := checkThat_ok' hlen
+      simp only [beq_iff_eq] at hlen
+      exact NoMal.bind (constValues_noMal prog host name r elems
+        (checkConsts_parts prog name _ elems h (by simpa using hlen)) st s)
+        fun _ _ _ _ => NoMal.pure _ _ _ _
+    · cases h
+  | .struct _ ⟨elems⟩, h, st, s => by
+    simp only [checkConst] at h
+    simp only [constValue]
+    split at h
+    · rename_i fields _
+      obtain ⟨hlen, h⟩ := Fe.IR.Except.bind_ok_unit h
+      have hlen := checkThat_ok' hlen
+      simp only [beq_iff_eq] at hlen
+      exact NoMal.bind (constValues_noMal prog host name r elems
+        (checkConsts_parts prog name _ elems h (by simpa using hlen)) st s)
+        fun _ _ _ _ => NoMal.pure _ _ _ _
+    · cases h
+  | .array _ ⟨elems⟩, h, st, s => by
+    simp only [checkConst] at h
+    simp only [constValue]
+    split at h
+    · rename_i elem len _
+      obtain ⟨hlen, h⟩ := Fe.IR.Except.bind_ok_unit h
+      have hlen := checkThat_ok' hlen
+      simp only [beq_iff_eq] at hlen
+      exact NoMal.bind (constValues_noMal prog host name r elems
+        (checkConsts_parts prog name _ elems h (by simpa using hlen)) st s)
+        fun _ _ _ _ => NoMal.pure _ _ _ _
+    · cases h
   | .enum ty variant ⟨fields⟩, h, st, s => by
     simp only [checkConst] at h
+    simp only [constValue]
     split at h
-    · obtain ⟨_, -, h⟩ := Fe.IR.Except.bind_ok h
-      simp only [constValue]
-      exact NoMal.bind (constValues_noMal prog host name r fields (checkConst_parts prog name fields h) st s)
-        fun _ _ _ _ => NoMal.pure _ _ _ _
+    · split at h
+      · rename_i info _
+        obtain ⟨hlen, h⟩ := Fe.IR.Except.bind_ok_unit h
+        have hlen := checkThat_ok' hlen
+        simp only [beq_iff_eq] at hlen
+        exact NoMal.bind (constValues_noMal prog host name r fields
+          (checkConsts_parts prog name _ fields h (by simpa using hlen)) st s)
+          fun _ _ _ _ => NoMal.pure _ _ _ _
+      · cases h
     · cases h
 
 /-- Constants `checkConst` accepts evaluate without `malformed`, in order. -/
