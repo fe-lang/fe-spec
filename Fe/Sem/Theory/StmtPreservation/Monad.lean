@@ -33,6 +33,11 @@ theorem runI_malformed {α : Type} (w : String) (st : InterpState) (r : ρ) (s :
     (st' : InterpState) (s' : σ) : ¬ RunsTo (malformed w : InterpM ρ σ α) st r s a st' s' :=
   runI_throw _ _ _ _ _ _ _
 
+theorem runI_obligation {α : Type} (o : Obligation) (w : String) (st : InterpState) (r : ρ)
+    (s : σ) (a : α) (st' : InterpState) (s' : σ) :
+    ¬ RunsTo (obligation o w : InterpM ρ σ α) st r s a st' s' :=
+  runI_throw _ _ _ _ _ _ _
+
 theorem runI_unsupported {α : Type} (w : String) (st : InterpState) (r : ρ) (s : σ) (a : α)
     (st' : InterpState) (s' : σ) : ¬ RunsTo (unsupported w : InterpM ρ σ α) st r s a st' s' :=
   runI_throw _ _ _ _ _ _ _

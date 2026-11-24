@@ -39,6 +39,9 @@ theorem spec_throw {α : Type} {P : α → Prop} (e : SpecError) :
 theorem spec_malformed {α : Type} {P : α → Prop} (w : String) : Spec (malformed w : InterpM ρ σ α) P :=
   spec_throw _
 
+theorem spec_obligation {α : Type} {P : α → Prop} (o : Obligation) (w : String) :
+    Spec (obligation o w : InterpM ρ σ α) P := spec_throw _
+
 theorem spec_unsupported {α : Type} {P : α → Prop} (w : String) :
     Spec (unsupported w : InterpM ρ σ α) P := spec_throw _
 
@@ -63,10 +66,12 @@ macro_rules
   | `(tactic| spec_step) => `(tactic| first
     | with_reducible exact spec_malformed _
     | with_reducible exact spec_unsupported _
+    | with_reducible exact spec_obligation _ _
     | with_reducible exact spec_throw _
     | with_reducible exact spec_expectSome _ _
     | with_reducible exact spec_bind (Q := fun _ => False) (spec_malformed _) fun _ h => h.elim
     | with_reducible exact spec_bind (Q := fun _ => False) (spec_unsupported _) fun _ h => h.elim
+    | with_reducible exact spec_bind (Q := fun _ => False) (spec_obligation _ _) fun _ h => h.elim
     | (with_reducible apply spec_pure)
     | (with_reducible apply spec_map)
     | (with_reducible refine spec_bind (Q := fun _ => True) ?_ fun _ _ => ?_)
