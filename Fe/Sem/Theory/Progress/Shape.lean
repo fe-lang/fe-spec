@@ -621,3 +621,46 @@ theorem statementWork_place_shaped (h : m.Shaped prog) (hframes : m.frames = fr 
 end
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- `Yield` keeps the shape: the projection's frame, jumped to its resume block, is suspended in
+    its caller's sessions, and the caller defines the call's value and goes on. -/
+theorem execTerminator_yield_shaped {prog : Program} {host : Host ρ σ} {m : Machine} {fr₀ fr : Frame}
+    {st : InterpState} {r : ρ} {s : σ} {m' : Machine} {st' : InterpState} {s' : σ}
+    (h : m.Shaped prog) (caller : Frame) (rest' : List Frame)
+    (hframes : m.frames = fr₀ :: caller :: rest') (hfr : FrameShaped prog fr)
+    (value : Operand) (resume : Successor) (hresume : resume.block < fr.body.blocks.size)
+    (hflags : FlagsFit fr) (hcflags : FlagsFit caller)
+    (hret : Returns (execTerminator prog host m fr (caller :: rest') (.yield value resume)) st r s
+      (.inl m') st' s') :
+    m'.Shaped prog := by
+  have hc := h.frames caller (by rw [hframes]; simp)
+  simp only [execTerminator] at hret
+  obtain ⟨v, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  split at hret
+  · rename_i result copies hp
+    split at hret
+    · obtain ⟨_, _, _, hm, -⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+      rw [runI_malformed] at hm; cases hm
+    · obtain ⟨suspended, _, _, hj, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+      obtain ⟨fr₁, _, _, hd, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+      obtain ⟨fr₂, _, _, hn, hp'⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp'
+      cases heq
+      have hsus := hfr.jump hresume hflags hj
+      have hc' := (hc.with_pending none).push_session (result, suspended, copies) hsus
+      have hf₁ : fr₁.flags = caller.flags ∧ fr₁.body = caller.body := by
+        unfold Frame.define at hd
+        split at hd
+        · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hd; subst heq; exact ⟨rfl, rfl⟩
+        · rw [runI_malformed] at hd; cases hd
+      exact h.pop hframes fr₂ ((hc'.define hd).next (fun drops hd' u hu => by
+        rw [hf₁.1]; exact hcflags drops (hf₁.2 ▸ hd') u hu) hn)
+  · rw [runI_malformed] at hret; cases hret
+
+end Fe.Sem
