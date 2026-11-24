@@ -59,7 +59,7 @@ theorem statementWork_checkIndex (prog : Program) (host : Host ρ σ) (m : Machi
       obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₄
       exact violation_top hviol hm _ (fun h => frameOk_next h _ _) fun h => frameShape_next h _ _ hflags
     · exact absurd h₃ (runI_liftHost_fail _ _ _ _ _ _ _)
-  · exact absurd h₃ (runI_malformed _ _ _ _ _ _ _)
+  · exact absurd h₃ (runsTo_malformed _ _ _ _ _ _ _)
 
 /-- `End` of a value that is neither a session nor a borrow of a packed lane: the statement is
     done. -/

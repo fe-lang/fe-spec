@@ -39,8 +39,8 @@ theorem writeCell_run (id : Nat) (path : List CellStep) (x : Value) (st : Interp
         obtain ⟨⟨-, rfl⟩, rfl⟩ := h₂
         exact ⟨rfl, hid, .inl ⟨w, w', hw, hset, rfl⟩⟩
       · split at h₂
-        · exact absurd h₂ (runI_obligation _ _ _ _ _ _ _ _)
-        · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
+        · exact absurd h₂ (runsTo_obligation _ _ _ _ _ _ _ _)
+        · exact absurd h₂ (runsTo_malformed _ _ _ _ _ _ _)
     · rename_i hw
       split at h₂
       · rename_i hp
@@ -48,8 +48,8 @@ theorem writeCell_run (id : Nat) (path : List CellStep) (x : Value) (st : Interp
         simp only [Option.some.injEq, Except.ok.injEq, Prod.mk.injEq] at h₂
         obtain ⟨⟨-, rfl⟩, rfl⟩ := h₂
         exact ⟨rfl, hid, .inr ⟨hw, List.isEmpty_iff.mp hp, rfl⟩⟩
-      · exact absurd h₂ (runI_obligation _ _ _ _ _ _ _ _)
-  · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
+      · exact absurd h₂ (runsTo_obligation _ _ _ _ _ _ _ _)
+  · exact absurd h₂ (runsTo_malformed _ _ _ _ _ _ _)
 
 /-- A write of a value of the type a cell's type has at `path` keeps the cells typed, and the
     store an extension. -/

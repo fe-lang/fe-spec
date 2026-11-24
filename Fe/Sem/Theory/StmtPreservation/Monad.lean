@@ -29,16 +29,16 @@ theorem runI_throw {α : Type} (e : SpecError) (st : InterpState) (r : ρ) (s : 
     StateT.lift, ExceptT.mk, bind, StateT.bind, ExceptT.bind, ExceptT.bindCont, pure,
     ReaderT.pure, ReaderT.bind, Option.bind, ExceptT.pure, StateT.pure]
 
-theorem runI_malformed {α : Type} (w : String) (st : InterpState) (r : ρ) (s : σ) (a : α)
+theorem runsTo_malformed {α : Type} (w : String) (st : InterpState) (r : ρ) (s : σ) (a : α)
     (st' : InterpState) (s' : σ) : ¬ RunsTo (malformed w : InterpM ρ σ α) st r s a st' s' :=
   runI_throw _ _ _ _ _ _ _
 
-theorem runI_obligation {α : Type} (o : Obligation) (w : String) (st : InterpState) (r : ρ)
+theorem runsTo_obligation {α : Type} (o : Obligation) (w : String) (st : InterpState) (r : ρ)
     (s : σ) (a : α) (st' : InterpState) (s' : σ) :
     ¬ RunsTo (obligation o w : InterpM ρ σ α) st r s a st' s' :=
   runI_throw _ _ _ _ _ _ _
 
-theorem runI_unsupported {α : Type} (w : String) (st : InterpState) (r : ρ) (s : σ) (a : α)
+theorem runsTo_unsupported {α : Type} (w : String) (st : InterpState) (r : ρ) (s : σ) (a : α)
     (st' : InterpState) (s' : σ) : ¬ RunsTo (unsupported w : InterpM ρ σ α) st r s a st' s' :=
   runI_throw _ _ _ _ _ _ _
 
@@ -47,7 +47,7 @@ theorem runI_expectSome {α : Type} (w : String) (o : Option α) (st : InterpSta
     (h : RunsTo (expectSome w o : InterpM ρ σ α) st r s a st' s') :
     o = some a ∧ st' = st ∧ s' = s := by
   cases o with
-  | none => exact absurd h (runI_malformed _ _ _ _ _ _ _)
+  | none => exact absurd h (runsTo_malformed _ _ _ _ _ _ _)
   | some b =>
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     exact ⟨rfl, rfl, rfl⟩
@@ -57,7 +57,7 @@ theorem runI_expect_ok {α : Type} (e : Except String α) (st : InterpState) (r 
     (h : RunsTo (expect e : InterpM ρ σ α) st r s a st' s') :
     e = .ok a ∧ st' = st ∧ s' = s := by
   cases e with
-  | error w => exact absurd h (runI_malformed _ _ _ _ _ _ _)
+  | error w => exact absurd h (runsTo_malformed _ _ _ _ _ _ _)
   | ok b =>
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     exact ⟨rfl, rfl, rfl⟩

@@ -84,7 +84,7 @@ theorem applyFlags_run (fr : Frame) (point : DropPoint) (st : InterpState) (r : 
         · split at h
           · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
             exact ⟨rfl, rfl, by simp [hp]⟩
-          · exact absurd h (runI_malformed _ _ _ _ _ _ _)
+          · exact absurd h (runsTo_malformed _ _ _ _ _ _ _)
         · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
           exact ⟨rfl, rfl, hp⟩) _ _ _ _ _ _ _ _ rfl h₁
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
@@ -120,7 +120,7 @@ theorem define_run (fr : Frame) (v : ValueId) (x : Value) (st : InterpState) (r 
   · rename_i hv
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     exact ⟨rfl, rfl, hv, rfl⟩
-  · exact absurd h (runI_malformed _ _ _ _ _ _ _)
+  · exact absurd h (runsTo_malformed _ _ _ _ _ _ _)
 
 /-- A frame after its statement is typed if it was before. -/
 theorem frameOk_next {prog : Program} {st : InterpState} {fr : Frame}

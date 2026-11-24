@@ -44,8 +44,8 @@ theorem indexNat_is (fr : Frame) (ix : Index) (st : InterpState) (r : ρ) (s : �
       · rename_i hk
         obtain ⟨rfl, -, -⟩ := runI_pure _ _ _ _ _ _ _ h₂
         exact ⟨k, hx, by omega, rfl⟩
-      · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
-    · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
+      · exact absurd h₂ (runsTo_malformed _ _ _ _ _ _ _)
+    · exact absurd h₂ (runsTo_malformed _ _ _ _ _ _ _)
 
 /-- The type one cell step reaches from `ty`. -/
 def cellStepTy (prog : Program) (ty : TypeId) (step : CellStep) : Option TypeId := do
@@ -113,7 +113,7 @@ theorem spec_refStep_cell (prog : Program) (fr : Frame) (id : Nat) (path : List 
     exact ⟨rfl, rfl, _, ⟨n, rfl, hn⟩, rfl⟩
   | entry key =>
     obtain ⟨cs, st₄, s₄, h₃, -⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
-    exact absurd h₃ (runI_unsupported _ _ _ _ _ _ _)
+    exact absurd h₃ (runsTo_unsupported _ _ _ _ _ _ _)
 
 /-- A walk from a cell reference with no `Entry` stays in the cell, along cell steps that the
     walk's steps become, at the type the cell's type has there. -/

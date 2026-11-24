@@ -16,7 +16,7 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-theorem zip_all_get {α β : Type} {p : α × β → Bool} {a : Array α} {b : Array β}
+theorem zip_all_getElem {α β : Type} {p : α × β → Bool} {a : Array α} {b : Array β}
     (h : (a.zip b).all p = true) (hsize : a.size = b.size) {i : Nat} (hi : i < a.size) :
     p (a[i], b[i]'(hsize ▸ hi)) = true := by
   rw [Array.all_eq_true] at h
@@ -46,7 +46,7 @@ theorem hasType_field {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : T
         simp only [Bool.and_eq_true, beq_iff_eq] at h
         obtain ⟨hsize, hall⟩ := h
         refine ⟨xs, rfl, hsize ▸ hlt, ?_⟩
-        have := zip_all_get hall hsize hlt
+        have := zip_all_getElem hall hsize hlt
         simpa [hget] using this
     case «struct» fs =>
       subst hpf
@@ -56,7 +56,7 @@ theorem hasType_field {prog : Program} {tys : Array TypeId} {fuel : Nat} {ty : T
         obtain ⟨hsize, hall⟩ := h
         have hlt' : i < fs.size := by simpa using hlt
         refine ⟨xs, rfl, hsize ▸ hlt', ?_⟩
-        have := zip_all_get hall hsize hlt'
+        have := zip_all_getElem hall hsize hlt'
         simp only [Array.getElem_map] at hget
         simpa [hget] using this
 

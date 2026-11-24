@@ -1,4 +1,5 @@
 import Fe.Sem.Theory.StmtPreservation.Basic
+import Fe.Sem.Theory.Store
 
 /-!
 # Typing in a larger store typing
@@ -11,84 +12,6 @@ cell holding a value still holds one (a lane copy's cell).
 namespace Fe.Sem
 
 open Fe.IR Fe.Host
-
-/-- `tys'` gives every cell of `tys` the same type. -/
-def TysExt (tys tys' : Array TypeId) : Prop :=
-  ∀ (id : Nat) (ty : TypeId), tys[id]? = some ty → tys'[id]? = some ty
-
-theorem TysExt.refl (tys : Array TypeId) : TysExt tys tys := fun _ _ h => h
-
-theorem TysExt.trans {a b c : Array TypeId} (h₁ : TysExt a b) (h₂ : TysExt b c) : TysExt a c :=
-  fun id ty h => h₂ id ty (h₁ id ty h)
-
-theorem TysExt.push (tys : Array TypeId) (ty : TypeId) : TysExt tys (tys.push ty) := by
-  intro id t h
-  rw [Array.getElem?_push]
-  have : id < tys.size := (Array.getElem?_eq_some_iff.mp h).1
-  simp only [show id ≠ tys.size from Nat.ne_of_lt this, ↓reduceIte]
-  exact h
-
-/-- `st'` gives every cell of `st` the same type, and every cell of `st` that holds a value
-    holds one in `st'`. -/
-def StoreExt (st st' : InterpState) : Prop :=
-  TysExt st.tys st'.tys ∧
-    ∀ (id : Nat) x, st.cells[id]? = some (some x) → ∃ y, st'.cells[id]? = some (some y)
-
-theorem StoreExt.refl (st : InterpState) : StoreExt st st :=
-  ⟨TysExt.refl _, fun _ x h => ⟨x, h⟩⟩
-
-theorem StoreExt.trans {a b c : InterpState} (h₁ : StoreExt a b) (h₂ : StoreExt b c) :
-    StoreExt a c :=
-  ⟨h₁.1.trans h₂.1, fun id x h => by
-    obtain ⟨y, hy⟩ := h₁.2 id x h
-    exact h₂.2 id y hy⟩
-
-theorem refHasType_ext (prog : Program) {tys tys' : Array TypeId} (h : TysExt tys tys')
-    {ty : TypeId} {r : Ref} (hr : refHasType prog tys ty r = true) :
-    refHasType prog tys' ty r = true := by
-  cases r with
-  | cell id path =>
-    simp only [refHasType] at hr ⊢
-    cases ht : tys[id]? with
-    | none => simp [ht] at hr
-    | some t => rw [ht] at hr; rw [h id t ht]; exact hr
-  | host => exact hr
-  | entryLane => exact hr
-
-theorem all_zip_mono {α β : Type} (xs : Array α) (ys : Array β) (p q : α → β → Bool)
-    (h : ∀ a b, p a b = true → q a b = true)
-    (hp : ((xs.zip ys).all fun (a, b) => p a b) = true) :
-    ((xs.zip ys).all fun (a, b) => q a b) = true := by
-  rw [Array.all_eq_true] at hp ⊢
-  intro i hi
-  exact h _ _ (hp i hi)
-
-theorem all_mono {α : Type} (xs : Array α) (p q : α → Bool) (h : ∀ a, p a = true → q a = true)
-    (hp : xs.all p = true) : xs.all q = true := by
-  rw [Array.all_eq_true] at hp ⊢
-  intro i hi
-  exact h _ (hp i hi)
-
-theorem hasType_ext (prog : Program) {tys tys' : Array TypeId} (h : TysExt tys tys') :
-    ∀ (fuel : Nat) (ty : TypeId) (v : Value), hasType prog tys fuel ty v = true →
-      hasType prog tys' fuel ty v = true
-  | 0, _, _, hv => by simp [hasType] at hv
-  | fuel + 1, ty, v, hv => by
-    have ih := hasType_ext prog h fuel
-    unfold hasType at hv ⊢
-    split at hv
-    all_goals first
-      | exact hv
-      | exact refHasType_ext prog h hv
-      | (simp only [Bool.and_eq_true] at hv ⊢
-         exact ⟨hv.1, all_zip_mono _ _ _ _ (fun _ _ => ih _ _) hv.2⟩)
-      | (simp only [Bool.and_eq_true] at hv ⊢
-         exact ⟨hv.1, all_mono _ _ _ (fun _ => ih _ _) hv.2⟩)
-      | (split at hv
-         · simp only [Bool.and_eq_true] at hv ⊢
-           exact ⟨hv.1, all_zip_mono _ _ _ _ (fun _ _ => ih _ _) hv.2⟩
-         · simp at hv)
-      | simp at hv
 
 mutual
 

@@ -307,7 +307,7 @@ theorem stepWork_waits (prog : Program) (host : Host ρ σ) (m : Machine) (fr : 
     (rest : List Frame) (item : Item) (items : List Item) (hwait : item.waits = true) (st : InterpState)
     (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ) :
     ¬ RunsTo (stepWork prog host m fr rest item items) st r s m' st' s' := by
-  cases item <;> simp [Item.waits] at hwait <;> exact runI_malformed _ _ _ _ _ _ _
+  cases item <;> simp [Item.waits] at hwait <;> exact runsTo_malformed _ _ _ _ _ _ _
 
 end Fe.Sem
 
