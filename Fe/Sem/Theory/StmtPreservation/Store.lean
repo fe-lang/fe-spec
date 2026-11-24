@@ -22,10 +22,10 @@ theorem itemValues_with_work (prog : Program) (fr : Frame) (work : List Item) (i
 
 /-- The innermost frame with its next work item replaced by one that holds no value, reference or
     lane copy. -/
-theorem frameOk_replace_item {prog : Program} {st : InterpState} {fuel : Nat}
+theorem frameOk_replace_item {prog : Program} {st : InterpState}
     {fr : Frame} {item new : Item} {items : List Item} (hwork : fr.work = item :: items)
     (hnew : itemValues prog fr new = [] ∧ itemRefs prog new = [] ∧ itemCopies new = #[])
-    (h : FrameOk prog st fuel fr) : FrameOk prog st fuel { fr with work := new :: items } := by
+    (h : FrameOk prog st fr) : FrameOk prog st { fr with work := new :: items } := by
   have h' := frameOk_drop_item hwork h
   refine ⟨h.env, h.roots, fun copy hcopy => h'.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢

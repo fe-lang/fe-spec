@@ -200,7 +200,7 @@ theorem statementWork_define_call_body (prog : Program) (host : Host ρ σ) (m :
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  have hfr : FrameOk prog st 1023 fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
+  have hfr : FrameOk prog st fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
   simp only [statementWork, hkind] at hrun
   obtain ⟨f', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨hf', rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁

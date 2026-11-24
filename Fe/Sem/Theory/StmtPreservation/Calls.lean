@@ -26,26 +26,38 @@ def EnterTyped (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Arra
     CellsOk prog st →
     (∀ p ∈ argTypes prog func args, hasType prog st.tys (typeFuel prog) p.1 p.2 = true) →
     (∀ p ∈ effectTypes prog func effects, refHasType prog st.tys p.1 p.2 = true) →
-    StoreExt st st' ∧ CellsOk prog st' ∧ FrameOk prog st' 1023 callee ∧ FrameShape true callee
+    StoreExt st st' ∧ CellsOk prog st' ∧ FrameOk prog st' callee ∧ FrameShape true callee ∧
+      callee.func = func
 
 theorem stepWork_invoke (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (result : ValueId) (func : FuncId) (args : Array Value)
     (effects : Array (Nat × Ref)) (copies : Array LaneCopy) (items : List Item)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (henter : EnterTyped prog host func args effects)
+    (hcallres : ∃ info f, fr.body.values[result]? = some info ∧ prog.funcs[func]? = some f ∧
+      (info.ty == BodyCtx.funcResult f || kind? prog (BodyCtx.funcResult f) == some .never) = true)
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .invoke result func args effects copies :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.invoke result func args effects copies) items)
       st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
+  obtain ⟨⟨hres, hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
   have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
   simp only [stepWork] at hrun
   obtain ⟨callee, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
-  obtain ⟨hext, hc', hcallee, hshape⟩ := henter _ _ _ _ _ _ h₁ hc hitem.1 hitem.2
+  obtain ⟨hext, hc', hcallee, hshape, hfunc⟩ := henter _ _ _ _ _ _ h₁ hc hitem.1 hitem.2
   have hts := (frameShape_iff _ _).1 ht
-  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨?_, (frameShape_iff _ _).2 hshape, ?_⟩, hc', hcallee, ?_⟩
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨?_, ?_, (frameShape_iff _ _).2 hshape, ?_⟩, hc', hcallee, ?_⟩
+  · intro p hp
+    simp only [List.zip_cons_cons, List.mem_cons] at hp
+    rcases hp with rfl | hp
+    · intro result' copies' hp'
+      simp only [Option.some.injEq, Pending.mk.injEq, PendingKind.define.injEq] at hp'
+      obtain ⟨rfl, -⟩ := hp'
+      rw [hfunc]
+      exact hcallres
+    · exact results_top hres (by rfl) p hp
   · intro f hf
     rcases List.mem_cons.1 hf with rfl | hf
     · rfl
@@ -80,7 +92,7 @@ theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (f
     (hwork : fr.work = .call func args :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.call func args) items) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
+  obtain ⟨⟨hres, hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
   have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
   simp only [stepWork] at hrun
   obtain ⟨f', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
@@ -91,10 +103,16 @@ theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (f
   simp only at h₂
   obtain ⟨callee, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
-  obtain ⟨hext, hc', hcallee, hshape⟩ := henter _ _ _ _ _ _ h₂ hc hitem.1
+  obtain ⟨hext, hc', hcallee, hshape, hfunc⟩ := henter _ _ _ _ _ _ h₂ hc hitem.1
     (by simp [effectTypes]; split <;> simp)
   have hts := (frameShape_iff _ _).1 ht
-  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨?_, (frameShape_iff _ _).2 hshape, ?_⟩, hc', hcallee, ?_⟩
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨?_, ?_, (frameShape_iff _ _).2 hshape, ?_⟩, hc', hcallee, ?_⟩
+  · intro p hp
+    simp only [List.zip_cons_cons, List.mem_cons] at hp
+    rcases hp with rfl | hp
+    · intro result' copies' hp'
+      simp at hp'
+    · exact results_top hres (by rfl) p hp
   · intro g hg
     rcases List.mem_cons.1 hg with rfl | hg
     · rfl

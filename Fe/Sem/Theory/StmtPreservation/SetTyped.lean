@@ -75,6 +75,10 @@ theorem set_typed (prog : Program) (tys : Array TypeId) :
       | (simp at hp; done)
       | skip
     case array.index.agg elem len i xs =>
+      have hp : cellPathTy prog elem rest = some t := by
+        split at hp
+        · exact hp
+        · simp at hp
       revert hs; split
       · rename_i p hpart; intro hs
         cases hsub : p.set rest x with

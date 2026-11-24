@@ -90,25 +90,35 @@ theorem hasType_ext (prog : Program) {tys tys' : Array TypeId} (h : TysExt tys t
          · simp at hv)
       | simp at hv
 
+mutual
+
 theorem frameViolation_ext (prog : Program) {st st' : InterpState} (hc : StoreExt st st') :
-    ∀ fuel fr, frameViolation prog st fuel fr = none → frameViolation prog st' fuel fr = none
-  | 0, _, h => by simp [frameViolation] at h
-  | fuel + 1, fr, h => by
+    ∀ fr, frameViolation prog st fr = none → frameViolation prog st' fr = none
+  | fr@{ sessions := ⟨sessions⟩, .. }, h => by
     rw [frameViolation_eq_none] at h ⊢
     refine ⟨fun i x info hx hinfo => hasType_ext prog hc.1 _ _ _ (h.env i x info hx hinfo),
       fun i r info hr hinfo => refHasType_ext prog hc.1 (h.roots i r info hr hinfo),
       fun copy hcopy => ?_, fun item hitem => ?_,
-      fun e he => frameViolation_ext prog hc fuel _ (h.sessions e he)⟩
+      sessionsViolation_ext prog hc sessions h.sessions⟩
     · obtain ⟨hty, ⟨x, hx⟩, href⟩ := h.copies copy hcopy
       exact ⟨hc.1 _ _ hty, hc.2 _ _ hx, refHasType_ext prog hc.1 href⟩
     · obtain ⟨hv, hr⟩ := h.work item hitem
       exact ⟨fun p hp => hasType_ext prog hc.1 _ _ _ (hv p hp),
         fun p hp => refHasType_ext prog hc.1 (hr p hp)⟩
 
+theorem sessionsViolation_ext (prog : Program) {st st' : InterpState} (hc : StoreExt st st') :
+    ∀ l, sessionsViolation prog st l = none → sessionsViolation prog st' l = none
+  | [], _ => rfl
+  | (_, suspended, _) :: rest, h => by
+    simp only [sessionsViolation, orElse_eq_none] at h ⊢
+    exact ⟨h.1, frameViolation_ext prog hc suspended h.2.1, sessionsViolation_ext prog hc rest h.2.2⟩
+
+end
+
 theorem FrameOk.ext {prog : Program} {st st' : InterpState} (hc : StoreExt st st')
-    {fuel : Nat} {fr : Frame} (h : FrameOk prog st fuel fr) : FrameOk prog st' fuel fr :=
-  (frameViolation_eq_none _ _ _ _).1
-    (frameViolation_ext prog hc _ _ ((frameViolation_eq_none _ _ _ _).2 h))
+    {fr : Frame} (h : FrameOk prog st fr) : FrameOk prog st' fr :=
+  (frameViolation_eq_none _ _ _).1
+    (frameViolation_ext prog hc _ ((frameViolation_eq_none _ _ _).2 h))
 
 /-- The state after `newCell ty v`. -/
 def InterpState.withCell (st : InterpState) (ty : TypeId) (v : Option Value) : InterpState :=

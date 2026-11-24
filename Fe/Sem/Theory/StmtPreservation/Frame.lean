@@ -123,9 +123,9 @@ theorem define_run (fr : Frame) (v : ValueId) (x : Value) (st : InterpState) (r 
   · exact absurd h (runI_malformed _ _ _ _ _ _ _)
 
 /-- A frame after its statement is typed if it was before. -/
-theorem frameOk_next {prog : Program} {st : InterpState} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog st fuel fr) (stmt : Nat) (flags : Array Bool) :
-    FrameOk prog st fuel { fr with stmt, work := [], flags } := by
+theorem frameOk_next {prog : Program} {st : InterpState} {fr : Frame}
+    (h : FrameOk prog st fr) (stmt : Nat) (flags : Array Bool) :
+    FrameOk prog st { fr with stmt, work := [], flags } := by
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun item hitem => by simp at hitem,
     h.sessions⟩
   rw [mem_frameLaneCopies] at hcopy ⊢
@@ -151,11 +151,11 @@ theorem getElem?_definedRoots {fr : Frame} {v : ValueId} {i : Nat} {r : Ref}
     split <;> (try split) <;> simp_all
 
 /-- A frame with `v` defined as a value of `v`'s type is typed if it was before. -/
-theorem frameOk_define {prog : Program} {st : InterpState} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog st fuel fr) (v : ValueId) (x : Value) (hv : v < fr.env.size)
+theorem frameOk_define {prog : Program} {st : InterpState} {fr : Frame}
+    (h : FrameOk prog st fr) (v : ValueId) (x : Value) (hv : v < fr.env.size)
     (hx : ∀ info, fr.body.values[v]? = some info →
       hasType prog st.tys (typeFuel prog) info.ty x = true) :
-    FrameOk prog st fuel { fr with env := fr.env.set v (some x) hv, roots := definedRoots fr v } := by
+    FrameOk prog st { fr with env := fr.env.set v (some x) hv, roots := definedRoots fr v } := by
   refine ⟨?_, ?_, h.copies, h.work, h.sessions⟩
   · intro i y info hy hinfo
     simp only [Array.getElem?_set] at hy

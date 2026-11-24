@@ -134,7 +134,7 @@ theorem statementWork_define_expr (prog : Program) (host : Host ρ σ) (m : Mach
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
-  have hfr : FrameOk prog st 1023 fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
+  have hfr : FrameOk prog st fr := ((violation_cons _ _ _ _ _ hm).1 hviol).2.2.1
   have hrun' : RunsTo (do
       let (v, fr) ← evalExpr prog host fr expr
       pure (α := Machine) { m with frames := (← (← fr.define result v).next) :: rest })

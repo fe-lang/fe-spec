@@ -176,20 +176,37 @@ theorem WorkShape.head {item : Item} {items : List Item} (h : WorkShape (item ::
 theorem GotOk.tail {item : Item} {items : List Item} (h : GotOk (item :: items)) : GotOk items :=
   fun i hi => h i (List.mem_cons_of_mem _ hi)
 
+/-- The result check between the innermost frame and its caller reads only the innermost
+    frame's function. -/
+theorem results_top {prog : Program} {fr fr' : Frame} {rest : List Frame}
+    (h : ∀ p ∈ (fr :: rest).zip rest, ResultOk prog p.1 p.2) (hfunc : fr'.func = fr.func) :
+    ∀ p ∈ (fr' :: rest).zip rest, ResultOk prog p.1 p.2 := by
+  cases rest with
+  | nil => simp
+  | cons c cs =>
+    intro p hp
+    simp only [List.zip_cons_cons, List.mem_cons] at hp h
+    rcases hp with rfl | hp
+    · have := h (fr, c) (.inl rfl)
+      unfold ResultOk at this ⊢
+      rw [hfunc]
+      exact this
+    · exact h p (.inr hp)
+
 /-- A machine whose innermost frame `fr` becomes `fr'`, typed and shaped if `fr` was, is typed. -/
 theorem violation_top {prog : Program} {st : InterpState} {m : Machine} {fr : Frame}
     {rest : List Frame} (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
-    (fr' : Frame) (hfr : FrameOk prog st 1023 fr → FrameOk prog st 1023 fr')
-    (hshape : FrameShape true fr → FrameShape true fr') :
+    (fr' : Frame) (hfr : FrameOk prog st fr → FrameOk prog st fr')
+    (hshape : FrameShape true fr → FrameShape true fr') (hfunc : fr'.func = fr.func := by rfl) :
     Machine.violation prog st { m with frames := fr' :: rest } = none := by
-  obtain ⟨⟨hca, ht, hsh⟩, hc, hf, hr⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
-  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨hca, ?_, hsh⟩, hc, hfr hf, hr⟩
+  obtain ⟨⟨hres, hca, ht, hsh⟩, hc, hf, hr⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨results_top hres hfunc, hca, ?_, hsh⟩, hc, hfr hf, hr⟩
   exact (frameShape_iff _ _).2 (hshape ((frameShape_iff _ _).1 ht))
 
 /-- The innermost frame with its work `items` in place of `item :: items`. -/
-theorem frameOk_drop_item {prog : Program} {st : InterpState} {fuel : Nat} {fr : Frame}
+theorem frameOk_drop_item {prog : Program} {st : InterpState} {fr : Frame}
     {item : Item} {items : List Item} (hwork : fr.work = item :: items)
-    (h : FrameOk prog st fuel fr) : FrameOk prog st fuel { fr with work := items } := by
+    (h : FrameOk prog st fr) : FrameOk prog st { fr with work := items } := by
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
     rw [hwork, workCopies_cons, Array.mem_append]

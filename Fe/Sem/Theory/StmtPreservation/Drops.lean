@@ -40,10 +40,10 @@ theorem covered_of_inert {prog : Program} {fr : Frame} {item : Item} {new : List
   refine ⟨?_, ?_, ?_⟩ <;> simp [h1, h2, h3]
 
 /-- The innermost frame with its next work item replaced by items it covers. -/
-theorem frameOk_replace {prog : Program} {st : InterpState} {fuel : Nat}
+theorem frameOk_replace {prog : Program} {st : InterpState}
     {fr : Frame} {item : Item} {items new : List Item} (hwork : fr.work = item :: items)
     (hnew : Covered prog fr item new)
-    (h : FrameOk prog st fuel fr) : FrameOk prog st fuel { fr with work := new ++ items } := by
+    (h : FrameOk prog st fr) : FrameOk prog st { fr with work := new ++ items } := by
   have hitem := h.work item (by rw [hwork]; exact List.mem_cons_self)
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
@@ -304,9 +304,9 @@ variable {ρ σ : Type}
 
 /-- The frame with its work replaced by items whose values and references are typed, and which
     hold no lane copy. -/
-theorem frameOk_set_work {prog : Program} {st : InterpState} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog st fuel fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog st.tys fr i)
-    (hcopies : ∀ i ∈ new, itemCopies i = #[]) : FrameOk prog st fuel { fr with work := new } := by
+theorem frameOk_set_work {prog : Program} {st : InterpState} {fr : Frame}
+    (h : FrameOk prog st fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog st.tys fr i)
+    (hcopies : ∀ i ∈ new, itemCopies i = #[]) : FrameOk prog st { fr with work := new } := by
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
     rcases hcopy with hcopy | hcopy
