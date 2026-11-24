@@ -318,9 +318,10 @@ typing facts and the structural invariant.
   machine (now a violation, `2b18b17`).
 * Constants (`Const.lean`): `constValue_noMal` (a constant `checkConst` accepts), `hexBytes_returns`,
   `dynStringLiteral_noMal`.
-* The type table (`CheckFacts.lean`): `checkTypeTable_acyclic`, no chain of `types.size`
-  containments from a type of the table (the basis of the fuel lemmas, not yet applied to the
-  codecs and casts).
+* The type table (`CheckFacts.lean`, `Fuel.lean`): `checkTypeTable_acyclic` (no chain of
+  `types.size` containments from a type of the table), `check_parts` (the parts of every type are
+  in the table), `peelScalar_check_noMal` (in a checked program `peelScalar` has fuel enough);
+  `castValue` does not (C20).
 * Shape (`Shape.lean`): `Machine.Shaped` (FrameWf for every frame and suspended frame, a frame,
   callers waiting) and its preservation by `Frame.define`, `setRoot`, `applyFlags`, `next`,
   `jump`, `placeBase`, `readForDrop`; by replacing, pushing and popping frames; and by the steps
@@ -330,8 +331,9 @@ typing facts and the structural invariant.
   `Machine.violation` checks the same shape (`frameShapeViolation`); `Shaped` states it as a
   Prop the lemmas use.
 
-**Open** (not proved): `ScalarCast` and the codecs (apply `checkTypeTable_acyclic` to every
-fuelled recursion), the cell and
+**Open** (not proved): `ScalarCast` (false: C20), `toWord`/`ofWord` (C9 for their non-scalar
+cases), and the codecs, `zeroValue`, `emptyValue` (apply `checkTypeTable_acyclic` as for
+`peelScalar`), the cell and
 host forms of `refStep`/`walkPlain`, `afterPlace`, `deliver`, `enter`, calls (`statementWork` of
 `.call`, `Item.call`, `Item.invoke`), `intrinsic`, drops (`dropParts` with parts, `destroy`,
 `readForDrop`), store-backs (`storeBackItems`), `unwind` of an inner frame (`heldCopies`),
