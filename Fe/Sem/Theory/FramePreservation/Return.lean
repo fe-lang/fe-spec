@@ -255,7 +255,7 @@ def DeliverKeeps (prog : Program) (host : Host ρ σ) (caller : Frame) (item : I
     (items : List Item) (v : Value) (st : InterpState) (r : ρ) (s : σ) : Prop :=
   ∀ work caller' st' s', runI (deliver prog host caller v item) st r s =
     some (.ok (.ok ((work, caller'), st'), s')) →
-    StoreExtend st st' ∧ CellsOk prog st' ∧
+    StoreExt st st' ∧ CellsOk prog st' ∧
       FrameOk prog st' { caller' with work := work ++ items }
 
 /-- `Return` to a caller whose next work item waits for the call's value. -/

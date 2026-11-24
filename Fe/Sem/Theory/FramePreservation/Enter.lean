@@ -14,7 +14,7 @@ them at (`EffectsTyped`), loads of typed references giving typed values (`LoadTy
 law), the root object of its type (`EmptyValueTyped`), and inputs bound in roots only in local
 slots and owned parameters (`InputRootsFresh`, which `check_inputRoots` gives), the frame
 `enter` returns has no violation and runs its function's body (`Frame.ofProgram`), the store
-after it extends the one before (`StoreExtend`, so the frames below stay typed) and has no
+after it extends the one before (`StoreExt`, so the frames below stay typed) and has no
 violation.
 -/
 
@@ -266,7 +266,7 @@ def RootRel (effects : Array (Nat × Ref)) (tys : Array TypeId) (root : RootInfo
   | .temporary _ | .capabilityRepresentation _ => res = none
 
 theorem RootRel.mono {effects : Array (Nat × Ref)} {tys tys' : Array TypeId} {root : RootInfo}
-    {res : Option Ref} (h : RootRel effects tys root res) (hc : TysExtend tys tys') :
+    {res : Option Ref} (h : RootRel effects tys root res) (hc : TysExt tys tys') :
     RootRel effects tys' root res := by
   rcases hk : root.kind with _ | _ | b | _ | _ <;> simp only [RootRel, hk] at h ⊢
   · obtain ⟨c, h1, h2⟩ := h; exact ⟨c, h1, hc _ _ h2⟩
@@ -282,7 +282,7 @@ theorem newCell_cell_run (prog : Program) (ty : TypeId) (x : Option Value) (st :
     (r : ρ) (s : σ) (res : Option Ref) (st' : InterpState) (s' : σ)
     (hx : ∀ v, x = some v → Typed prog st.tys ty v) (hok : CellsOk prog st)
     (h : runI (some <$> (Ref.cell · []) <$> newCell ty x) st r s = some (.ok (.ok (res, st'), s'))) :
-    (∃ c, res = some (.cell c []) ∧ st'.tys[c]? = some ty) ∧ StoreExtend st st' ∧
+    (∃ c, res = some (.cell c []) ∧ st'.tys[c]? = some ty) ∧ StoreExt st st' ∧
       CellsOk prog st' ∧ s' = s := by
   obtain ⟨ref, h₁, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h
   obtain ⟨c, h₂, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₁
@@ -298,7 +298,7 @@ theorem enterRoot_run (prog : Program) (hempty : EmptyValueTyped (ρ := ρ) (σ 
     (root : RootInfo) (st : InterpState) (r : ρ) (s : σ) (res : Option Ref) (st' : InterpState)
     (s' : σ) (hok : CellsOk prog st)
     (h : runI (enterRoot prog name effects root) st r s = some (.ok (.ok (res, st'), s'))) :
-    RootRel effects st'.tys root res ∧ StoreExtend st st' ∧ CellsOk prog st' ∧ s' = s := by
+    RootRel effects st'.tys root res ∧ StoreExt st st' ∧ CellsOk prog st' ∧ s' = s := by
   unfold enterRoot at h
   simp only at h
   rcases hk : root.kind with name' | param | b | v | v <;> simp only [hk] at h
@@ -314,20 +314,20 @@ theorem enterRoot_run (prog : Program) (hempty : EmptyValueTyped (ρ := ρ) (σ 
     split at h
     · obtain ⟨ref, h₁, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h
       obtain ⟨hf, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
-      refine ⟨Or.inl ?_, StoreExtend.refl _, hok, rfl⟩
+      refine ⟨Or.inl ?_, StoreExt.refl _, hok, rfl⟩
       cases hp : effects.find? (·.1 == b.provider) with
       | none => simp [hp] at hf
       | some p => simp [hp] at hf; exact ⟨p, rfl, by rw [hf]⟩
     · obtain ⟨ref, h₁, rfl⟩ := runI_map _ _ _ _ _ _ _ _ h
       obtain ⟨hf, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
-      refine ⟨Or.inl ?_, StoreExtend.refl _, hok, rfl⟩
+      refine ⟨Or.inl ?_, StoreExt.refl _, hok, rfl⟩
       cases hp : effects.find? (·.1 == b.provider) with
       | none => simp [hp] at hf
       | some p => simp [hp] at hf; exact ⟨p, rfl, by rw [hf]⟩
     · split at h
       · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
         rename_i fst r' hp
-        exact ⟨Or.inl ⟨(fst, r'), hp, rfl⟩, StoreExtend.refl _, hok, rfl⟩
+        exact ⟨Or.inl ⟨(fst, r'), hp, rfl⟩, StoreExt.refl _, hok, rfl⟩
       · obtain ⟨v, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
         have hv := hempty _ v ⟨_, _, _, _, _, h₁⟩
         obtain ⟨rfl, rfl, -⟩ := emptyValue_typed prog _ _ _ _ _ _ _ _ h₁
@@ -336,10 +336,10 @@ theorem enterRoot_run (prog : Program) (hempty : EmptyValueTyped (ρ := ρ) (σ 
         exact ⟨Or.inr hc, hext, hok', rfl⟩
   · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     simp only [RootRel, hk]
-    exact ⟨trivial, StoreExtend.refl _, hok, trivial⟩
+    exact ⟨trivial, StoreExt.refl _, hok, trivial⟩
   · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     simp only [RootRel, hk]
-    exact ⟨trivial, StoreExtend.refl _, hok, trivial⟩
+    exact ⟨trivial, StoreExt.refl _, hok, trivial⟩
 
 /-- The roots `enter` gives. -/
 theorem enterRoots_run (prog : Program) (hempty : EmptyValueTyped (ρ := ρ) (σ := σ) prog)
@@ -347,11 +347,11 @@ theorem enterRoots_run (prog : Program) (hempty : EmptyValueTyped (ρ := ρ) (σ
     ∀ (l : List RootInfo) (st : InterpState) (r : ρ) (s : σ) (rs : List (Option Ref))
       (st' : InterpState) (s' : σ), CellsOk prog st →
       runI (l.mapM (enterRoot prog name effects)) st r s = some (.ok (.ok (rs, st'), s')) →
-      s' = s ∧ rs.length = l.length ∧ StoreExtend st st' ∧ CellsOk prog st' ∧
+      s' = s ∧ rs.length = l.length ∧ StoreExt st st' ∧ CellsOk prog st' ∧
       ∀ (i : Nat) root res, l[i]? = some root → rs[i]? = some res → RootRel effects st'.tys root res
   | [], st, r, s, rs, st', s', hok, h => by
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
-    exact ⟨rfl, rfl, StoreExtend.refl _, hok, fun i _ _ h => by simp at h⟩
+    exact ⟨rfl, rfl, StoreExt.refl _, hok, fun i _ _ h => by simp at h⟩
   | root :: l, st, r, s, rs, st', s', hok, h => by
     rw [List.mapM_cons] at h
     obtain ⟨res, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
@@ -411,7 +411,7 @@ def ArgOk (prog : Program) (tys : Array TypeId) (ty : TypeId) (x : Value) : Prop
     | some (TyKind.capability _ target) => Typed prog tys target x
     | _ => Typed prog tys ty x
 
-theorem ArgOk.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExtend tys tys')
+theorem ArgOk.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExt tys tys')
     {ty : TypeId} {x : Value} (hx : ArgOk prog tys ty x) : ArgOk prog tys' ty x := by
   cases x with
   | ref r => exact Typed.extend h hx
@@ -490,23 +490,23 @@ structure InputInv (prog : Program) (fn : FuncId) (body : Body) (rs : Array (Opt
   pending : fr.pending = none
   sessions : fr.sessions = #[]
   work : fr.work = []
-  ext : StoreExtend st0 st
+  ext : StoreExt st0 st
   cells : CellsOk prog st
   env : EnvOk prog st.tys fr
 
 /-- The value an input binds, before `materialize`. -/
 def RawOk (prog : Program) (a b : InterpState) (ty : TypeId) (v : Value) : Prop :=
-  StoreExtend a b ∧ CellsOk prog b ∧ ArgOk prog b.tys ty v
+  StoreExt a b ∧ CellsOk prog b ∧ ArgOk prog b.tys ty v
 
 /-- `materialize` of a raw input gives a value of its type. -/
 theorem materialize_good (prog : Program) (ty : TypeId) (v : Value) (st : InterpState)
     (hok : CellsOk prog st) (harg : ArgOk prog st.tys ty v) (r : ρ) (s : σ)
     (x : Value) (st' : InterpState) (s' : σ)
     (h : runI (materialize prog ty v) st r s = some (.ok (.ok (x, st'), s'))) :
-    StoreExtend st st' ∧ CellsOk prog st' ∧ Typed prog st'.tys ty x := by
+    StoreExt st st' ∧ CellsOk prog st' ∧ Typed prog st'.tys ty x := by
   obtain ⟨-, info, hinfo, hm⟩ := materialize_run prog ty v st r s x st' s' h
   rcases hm with ⟨rfl, rfl, hcase⟩ | ⟨k, target, hk, hnot, c, rfl, hc⟩
-  · refine ⟨StoreExtend.refl _, hok, ?_⟩
+  · refine ⟨StoreExt.refl _, hok, ?_⟩
     rcases hcase with ⟨rf, rfl⟩ | hnc
     · exact harg
     · unfold ArgOk at harg
@@ -635,9 +635,9 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
       have hok := (hargs _ hin index space sc rfl _ hty arg harg).extend hinv.ext.1
       split at h₆
       · rw [pure_bind] at h₆
-        exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExtend.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
+        exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExt.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
       · rw [pure_bind] at h₆
-        exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExtend.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
+        exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExt.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
       · rename_i rf _ _
         obtain ⟨tinfo, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
         obtain ⟨hinfo, rfl, rfl⟩ := typeInfo_run' _ _ _ _ _ _ _ _ h₇
@@ -655,7 +655,7 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
           exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨hext, hok', argOk_of_typed (typed_ref hinfo hk (refTyped_cell (by rw [htys, ← hcs]; simp)))⟩) r _ fr' st' s' h₁₂
         · exact absurd h₈ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
       · rw [pure_bind] at h₆
-        exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExtend.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
+        exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExt.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
     | effect provider =>
       simp only at h
       obtain ⟨ty, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
@@ -674,7 +674,7 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
       have href := (heffs.1 _ hin provider rfl _ hty p hp).extend hinv.ext.1
       obtain ⟨v, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
       obtain ⟨rfl, hy⟩ := hload p.2 _ _ r _ v st₄ s₄ hinv.cells href h₇
-      exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExtend.refl _, hinv.cells, argOk_of_typed hy⟩) r _ fr' st' s' h₈
+      exact input_value_tail prog fn body rs st0 fr _ hinv _ _ value htail _ (⟨StoreExt.refl _, hinv.cells, argOk_of_typed hy⟩) r _ fr' st' s' h₈
   | root root =>
     cases kind with
     | param index space sc =>
@@ -691,9 +691,9 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
       have hok := (hargs _ hin index space sc rfl _ hty arg harg).extend hinv.ext.1
       split at h₆
       · rw [pure_bind] at h₆
-        exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExtend.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
+        exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExt.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
       · rw [pure_bind] at h₆
-        exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExtend.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
+        exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExt.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
       · rename_i rf _ _
         obtain ⟨tinfo, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
         obtain ⟨hinfo, rfl, rfl⟩ := typeInfo_run' _ _ _ _ _ _ _ _ h₇
@@ -711,7 +711,7 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
           exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨hext, hok', argOk_of_typed (typed_ref hinfo hk (refTyped_cell (by rw [htys, ← hcs]; simp)))⟩) r _ fr' st' s' h₁₂
         · exact absurd h₈ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
       · rw [pure_bind] at h₆
-        exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExtend.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
+        exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExt.refl _, hinv.cells, hok⟩) r _ fr' st' s' h₆
     | effect provider =>
       simp only at h
       obtain ⟨ty, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
@@ -730,7 +730,7 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
       have href := (heffs.1 _ hin provider rfl _ hty p hp).extend hinv.ext.1
       obtain ⟨v, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
       obtain ⟨rfl, hy⟩ := hload p.2 _ _ r _ v st₄ s₄ hinv.cells href h₇
-      exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExtend.refl _, hinv.cells, argOk_of_typed hy⟩) r _ fr' st' s' h₈
+      exact input_root_tail prog fn body rs st0 hslots fr _ hinv _ _ root info hi hslot rfl _ (⟨StoreExt.refl _, hinv.cells, argOk_of_typed hy⟩) r _ fr' st' s' h₈
 
 theorem enterInputs_run (prog : Program) (host : Host ρ σ) (name : String) (args : Array Value)
     (effects : Array (Nat × Ref)) (fn : FuncId) (body : Body) (rs : Array (Option Ref)) (st0 : InterpState)
@@ -768,7 +768,7 @@ theorem enter_typed (prog : Program) (host : Host ρ σ) (func : FuncId) (args :
         InputRootsFresh body)
     (hload : LoadTyped prog host) (hempty : EmptyValueTyped (ρ := ρ) (σ := σ) prog)
     (h : runI (enter prog host func args effects) st r s = some (.ok (.ok (fr', st'), s'))) :
-    StoreExtend st st' ∧ CellsOk prog st' ∧ FrameOk prog st' fr' ∧
+    StoreExt st st' ∧ CellsOk prog st' ∧ FrameOk prog st' fr' ∧
       Frame.ofProgram prog fr' := by
   rw [enter_eq] at h
   obtain ⟨f, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
@@ -807,7 +807,7 @@ theorem enter_typed (prog : Program) (host : Host ρ σ) (func : FuncId) (args :
         pending := rfl
         sessions := rfl
         work := rfl
-        ext := StoreExtend.refl _
+        ext := StoreExt.refl _
         cells := hokA
         env := fun i x info he _ => by simp [enterFrame, Array.getElem?_replicate] at he }
     have hfinal := enterInputs_run prog host f.name args effects func body rl.toArray stA hslots
@@ -817,7 +817,7 @@ theorem enter_typed (prog : Program) (host : Host ρ σ) (func : FuncId) (args :
         fun root hroot b hb q hq => (heffs.2 root hroot b hb q hq).extend hextA.1⟩
       hload hfresh body.inputs.toList (fun i hi => by simpa using hi) _ stA r sA fr' st' s'
       hinit h₆
-    have hext : StoreExtend st st' := hextA.trans hfinal.ext
+    have hext : StoreExt st st' := hextA.trans hfinal.ext
     refine ⟨hext, hfinal.cells, ?_, ?_⟩
     · have hb := hfinal.hbody
       refine { env := hfinal.env, roots := ?_, copies := ?_, work := ?_, sessions := ?_ }

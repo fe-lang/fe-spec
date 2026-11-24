@@ -1,13 +1,14 @@
 import Fe.Sem.Typing
 import Fe.Sem.Theory.Preservation
+import Fe.Sem.Theory.Store
 
 /-!
 # Typing under a growing store
 
 With the store typing, a value's typing reads only the cells' types (`InterpState.tys`), and a
-frame's reads besides only whether a lane copy's cell holds a value.  `StoreExtend st st'`: every
+frame's reads besides only whether a lane copy's cell holds a value.  `StoreExt st st'`: every
 cell's type stays, and every cell that holds a value still holds one.  New cells (`newCell`) and
-writes into cells extend the store; typing is monotone under extension (`hasType_extend`,
+writes into cells extend the store; typing is monotone under extension (`hasType_ext`, `Store.lean`;
 `frameViolation_extend`).  What a write must keep besides is the store's own check,
 `cellViolation`: every cell holds nothing or a value of its type (`CellsOk`).
 -/
@@ -17,77 +18,6 @@ set_option linter.unusedSimpArgs false
 namespace Fe.Sem.Frames
 
 open Fe.IR
-
-/-- Every cell type of `tys` is in `tys'`. -/
-def TysExtend (tys tys' : Array TypeId) : Prop :=
-  ∀ (i : Nat) (ty : TypeId), tys[i]? = some ty → tys'[i]? = some ty
-
-/-- Cell types stay, and cells holding a value still hold one. -/
-def StoreExtend (st st' : InterpState) : Prop :=
-  TysExtend st.tys st'.tys ∧
-    ∀ (i : Nat) (x : Value), st.cells[i]? = some (some x) → ∃ y, st'.cells[i]? = some (some y)
-
-theorem TysExtend.refl (tys : Array TypeId) : TysExtend tys tys := fun _ _ h => h
-
-theorem TysExtend.trans {a b c : Array TypeId} (h₁ : TysExtend a b) (h₂ : TysExtend b c) :
-    TysExtend a c := fun i x h => h₂ i x (h₁ i x h)
-
-theorem TysExtend.push (tys : Array TypeId) (ty : TypeId) : TysExtend tys (tys.push ty) := by
-  intro i x h
-  have hi : i < tys.size := (Array.getElem?_eq_some_iff.mp h).1
-  rw [Array.getElem?_push_lt hi]; simpa [Array.getElem?_eq_getElem hi] using h
-
-theorem StoreExtend.refl (st : InterpState) : StoreExtend st st :=
-  ⟨TysExtend.refl _, fun _ x h => ⟨x, h⟩⟩
-
-theorem StoreExtend.trans {a b c : InterpState} (h₁ : StoreExtend a b) (h₂ : StoreExtend b c) :
-    StoreExtend a c :=
-  ⟨h₁.1.trans h₂.1, fun i x h => by
-    obtain ⟨y, hy⟩ := h₁.2 i x h
-    exact h₂.2 i y hy⟩
-
-/-! ## Monotonicity of typing -/
-
-theorem refHasType_extend (prog : Program) {tys tys' : Array TypeId} (h : TysExtend tys tys')
-    (ty : TypeId) (r : Ref) (hr : refHasType prog tys ty r = true) :
-    refHasType prog tys' ty r = true := by
-  cases r with
-  | cell id path =>
-    simp only [refHasType] at hr ⊢
-    cases ht : tys[id]? with
-    | none => simp [ht] at hr
-    | some t => simp only [ht] at hr; rw [h id t ht]; exact hr
-  | host => exact hr
-  | entryLane => exact hr
-
-/-- `Array.all` of a weaker predicate. -/
-theorem array_all_mono {α : Type} {xs : Array α} {p q : α → Bool} (h : ∀ x, p x = true → q x = true)
-    (hp : xs.all p = true) : xs.all q = true := by
-  rw [Array.all_eq_true] at hp ⊢
-  intro i hi
-  exact h _ (hp i hi)
-
-theorem hasType_extend (prog : Program) {tys tys' : Array TypeId} (htys : TysExtend tys tys') :
-    ∀ (fuel : Nat) (ty : TypeId) (v : Value),
-      hasType prog tys fuel ty v = true → hasType prog tys' fuel ty v = true
-  | 0, _, _, h => by simp [hasType] at h
-  | fuel + 1, ty, v, h => by
-    have ih := hasType_extend prog htys fuel
-    unfold hasType at h ⊢
-    cases hT : prog.types[ty]? with
-    | none => simp [hT] at h
-    | some info =>
-      obtain ⟨_, kind, _⟩ := info
-      cases kind <;> cases v <;> simp only [hT] at h ⊢ <;>
-        (try simp only [Bool.and_eq_true] at h ⊢) <;> first
-        | exact h
-        | exact refHasType_extend prog htys _ _ h
-        | exact ⟨h.1, array_all_mono (fun _ hx => ih _ _ hx) h.2⟩
-        | (simp at h; done)
-        | (split at h
-           · simp only [Bool.and_eq_true] at h ⊢
-             exact ⟨h.1, array_all_mono (fun _ hx => ih _ _ hx) h.2⟩
-           · simp at h)
 
 /-! ## The violation of a frame, as propositions -/
 
@@ -99,13 +29,13 @@ abbrev Typed (prog : Program) (tys : Array TypeId) (ty : TypeId) (v : Value) : P
 abbrev RefTyped (prog : Program) (tys : Array TypeId) (ty : TypeId) (r : Ref) : Prop :=
   refHasType prog tys ty r = true
 
-theorem Typed.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExtend tys tys')
+theorem Typed.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExt tys tys')
     {ty : TypeId} {v : Value} (hv : Typed prog tys ty v) : Typed prog tys' ty v :=
-  hasType_extend prog h _ _ _ hv
+  hasType_ext prog h _ _ _ hv
 
-theorem RefTyped.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExtend tys tys')
+theorem RefTyped.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExt tys tys')
     {ty : TypeId} {r : Ref} (hr : RefTyped prog tys ty r) : RefTyped prog tys' ty r :=
-  refHasType_extend prog h _ _ hr
+  refHasType_ext prog h hr
 
 /-- Every value the frame defines is of its type. -/
 def EnvOk (prog : Program) (tys : Array TypeId) (fr : Frame) : Prop :=
@@ -236,25 +166,25 @@ theorem ofProgram_iff (prog : Program) (fr : Frame) : Frame.ofProgram prog fr �
 section
 variable {prog : Program} {st st' : InterpState}
 
-theorem EnvOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} (h : EnvOk prog st.tys fr) :
+theorem EnvOk.extend (hc : TysExt st.tys st'.tys) {fr : Frame} (h : EnvOk prog st.tys fr) :
     EnvOk prog st'.tys fr := fun i x info he hv => (h i x info he hv).extend hc
 
-theorem RootsOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} (h : RootsOk prog st.tys fr) :
+theorem RootsOk.extend (hc : TysExt st.tys st'.tys) {fr : Frame} (h : RootsOk prog st.tys fr) :
     RootsOk prog st'.tys fr := fun i r info hr hi => (h i r info hr hi).extend hc
 
-theorem CopyOk.extend (hc : StoreExtend st st') {copy : LaneCopy}
+theorem CopyOk.extend (hc : StoreExt st st') {copy : LaneCopy}
     (h : CopyOk prog st copy) : CopyOk prog st' copy := by
   obtain ⟨h1, ⟨x, h2⟩, h3⟩ := h
   exact ⟨hc.1 _ _ h1, hc.2 _ _ h2, h3.extend hc.1⟩
 
-theorem ItemOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} {item : Item}
+theorem ItemOk.extend (hc : TysExt st.tys st'.tys) {fr : Frame} {item : Item}
     (h : ItemOk prog st.tys fr item) : ItemOk prog st'.tys fr item :=
   ⟨fun p hp => (h.1 p hp).extend hc, fun p hp => (h.2 p hp).extend hc⟩
 
 end
 
 /-- A frame without a violation keeps none when the store is extended. -/
-theorem frameViolation_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
+theorem frameViolation_extend (prog : Program) {st st' : InterpState} (hc : StoreExt st st')
     (fr : Frame) (h : frameViolation prog st fr = none) : frameViolation prog st' fr = none := by
   rw [frameViolation_none_iff] at h ⊢
   exact ⟨h.env.extend hc.1, h.roots.extend hc.1, fun c hm => (h.copies c hm).extend hc,
@@ -318,7 +248,7 @@ theorem typing_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : Lis
 
 /-- A machine's frames stay typed when the store is extended; the store's own check is the
     caller's. -/
-theorem typing_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
+theorem typing_extend (prog : Program) {st st' : InterpState} (hc : StoreExt st st')
     (hcells : CellsOk prog st') (m : Machine) (h : Typing prog st m) : Typing prog st' m :=
   ⟨hcells, fun fr hm => frameViolation_extend prog hc fr (h.2 fr hm)⟩
 
@@ -339,9 +269,9 @@ theorem newCell_run (ty : TypeId) (c : Option Value) (st : InterpState) (r : ρ)
 
 theorem newCell_extend (ty : TypeId) (c : Option Value) (st : InterpState) (r : ρ) (s : σ)
     (id : Nat) (st' : InterpState) (s' : σ)
-    (h : runI (newCell ty c) st r s = some (.ok (.ok (id, st'), s'))) : StoreExtend st st' := by
+    (h : runI (newCell ty c) st r s = some (.ok (.ok (id, st'), s'))) : StoreExt st st' := by
   obtain ⟨-, hc, ht, -⟩ := newCell_run ty c st r s id st' s' h
-  refine ⟨by rw [ht]; exact TysExtend.push _ _, fun i x hx => ⟨x, ?_⟩⟩
+  refine ⟨by rw [ht]; exact TysExt.push _ _, fun i x hx => ⟨x, ?_⟩⟩
   have hi : i < st.cells.size := (Array.getElem?_eq_some_iff.mp hx).1
   rw [hc, Array.getElem?_push_lt hi]; simpa [Array.getElem?_eq_getElem hi] using hx
 
@@ -351,7 +281,7 @@ theorem newCell_cellsOk (prog : Program) (ty : TypeId) (c : Option Value) (st : 
     (hc : ∀ x, c = some x → Typed prog st.tys ty x)
     (h : runI (newCell ty c) st r s = some (.ok (.ok (id, st'), s'))) : CellsOk prog st' := by
   obtain ⟨-, hcells, htys, -⟩ := newCell_run ty c st r s id st' s' h
-  have hext : TysExtend st.tys st'.tys := by rw [htys]; exact TysExtend.push _ _
+  have hext : TysExt st.tys st'.tys := by rw [htys]; exact TysExt.push _ _
   refine ⟨by rw [hcells, htys]; simp [hok.1], fun i x t hx ht => ?_⟩
   rw [hcells] at hx
   rw [htys] at ht
@@ -403,9 +333,9 @@ theorem writeCell_whole_ok (prog : Program) (id : Nat) (x : Value) (st : InterpS
     (s : σ) (st' : InterpState) (s' : σ) (u : Unit) (hok : CellsOk prog st)
     (hx : ∀ ty, st.tys[id]? = some ty → Typed prog st.tys ty x)
     (h : runI (writeCell id [] x) st r s = some (.ok (.ok (u, st'), s'))) :
-    StoreExtend st st' ∧ CellsOk prog st' := by
+    StoreExt st st' ∧ CellsOk prog st' := by
   obtain ⟨hid, hcells, htys, -⟩ := writeCell_whole_run id x st r s st' s' u h
-  refine ⟨⟨by rw [htys]; exact TysExtend.refl _, fun i y hy => ?_⟩, ?_, ?_⟩
+  refine ⟨⟨by rw [htys]; exact TysExt.refl _, fun i y hy => ?_⟩, ?_, ?_⟩
   · rw [hcells, Array.getElem?_set]
     split
     · exact ⟨x, rfl⟩
