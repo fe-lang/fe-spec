@@ -1,4 +1,5 @@
 import Tests.Support
+import Fe.Sem.Theory.MemAggregate
 
 /-!
 # Tests
@@ -947,6 +948,15 @@ def cornerTests : TestM Unit := do
     | .ok v w' => v == .agg #[literal] && w'.memory == memory
     | _ => false)
 
+/-- The memory layouts of every fixture have the facts the memory codec theorems assume
+    (`MemWF`, decided by `memWF?`, which `memWF?_sound` proves sound), so those theorems apply to
+    them. -/
+def layoutTests : TestM Unit := do
+  for file in ["enums", "erc20", "immutables", "init_pattern", "ints", "lane_holds", "loops",
+      "review", "review2", "review3", "review4", "scalar_store", "trust"] do
+    let p ← loadProgram s!"fixtures/{file}.json"
+    check s!"{file}: memory layouts have MemWF" (memWF? p)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -970,6 +980,7 @@ def main : IO UInt32 := do
     callTests
     erc20Tests
     malformedTests
-    haltTests : TestM Unit).run {}
+    haltTests
+    layoutTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)
