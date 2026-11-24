@@ -447,8 +447,6 @@ example an `Index::index` that always reverts, if that call is synthesized witho
 1. Creation on the reference host (it needs the creation code of the contracts deployed, which
    only bytecode gives).
 2. A structural repack of an enum.
-3. Memory offsets for targets other than EVM: the compiler's aligned layout
-   (`RuntimeMemoryLayout`) is not exposed; on EVM the serializer's packed offsets agree with it.
-4. Types, `pinned` and `drop_impl` are resolved in the contract `init` instance's scope with no
-   assumptions; a type whose drop impl or fields depend on other assumptions could resolve
-   differently (not seen in the corpus).
+3. A type's entry is resolved in the instance that first names it (its scope and assumptions);
+   the type table has one entry per type, so a type that resolved differently in two instances
+   would take the first's (not seen in the corpus). Memory layouts are `RuntimeMemoryLayout`'s.

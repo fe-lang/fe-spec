@@ -805,6 +805,9 @@ def review3Tests : TestM Unit := do
   check "the variant written" (slot (replace 1 99) 0 == some 1 && slot (replace 1 99) 1 == some 0)
   check "a destroyed variant with drop glue" (reverts (replace 0 1) (assertData "one"))
   check "a destroyed tag out of range" (panics (replace 5 0) 0x21) (describe (replace 5 0))
+  -- Iterating a packed array: elements 1, 2, 3, each bumped by 10 through a `mut` loop.
+  let sweep := arm "sweep()" [] {}
+  check "iterating a packed array" (stopsWith sweep (word 36013)) (describe sweep)
   -- `panic_with_value(v)` reverts with `v`'s encoding, a word.
   let fail := arm "fail(uint256)" [77] {}
   check "a panic with a value" (reverts fail (word 77)) (describe fail)
