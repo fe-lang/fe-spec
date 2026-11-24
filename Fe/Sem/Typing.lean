@@ -15,8 +15,8 @@ A store typing: every cell has the type it was made for (`InterpState.tys`, a gh
   cell's type, walked along `path` (`cellPathTy`), is `target` (a step into a variant by shape,
   whatever variant the cell holds now); a host reference is a word address in a space whose
   layout the target has, with a lane within the word only in storage or transient storage; a
-  packed element's reference is a word slot of a state space and an offset inside the word,
-  whose element type walked along its path is `target`.
+  packed element's reference is a word slot of a state space and a word offset (what the
+  collection's `locate` gives its codec), whose element type walked along its path is `target`.
 * `Machine.violation prog st m` checks: every cell holds nothing or a value of its type; in every
   frame (and every frame suspended in a session) every defined value, every root (by the
   reference rule, against the root's type), every lane copy (its cell of the copy's type, holding
@@ -52,7 +52,8 @@ def cellPathTy (prog : Program) : TypeId → List CellStep → Option TypeId
     let next ← match info.kind, step with
       | .tuple fields, .field i | .closure fields, .field i => fields[i]?
       | .struct fields, .field i => (·.ty) <$> fields[i]?
-      | .array elem _, .index _ => some elem
+      -- A cell path's index is a number: in range, or the reference reaches nothing.
+      | .array elem len, .index i => if i < len then some elem else none
       | .enum variants, .variant v i => variants[v]? >>= (·.fields[i]?)
       | _, _ => none
     cellPathTy prog next rest
@@ -73,7 +74,8 @@ def refHasType (prog : Program) (tys : Array TypeId) (target : TypeId) : Ref →
     addr < 2 ^ 256 && layout && lane.all fun l =>
       0 < l.width && l.offset + l.width ≤ 32 && (space == .storage || space == .transient)
   | .entryLane space slot offset _ _ ty path =>
-    slot < 2 ^ 256 && offset < 256 && (space == .storage || space == .transient) &&
+    -- The offset is a word the collection's `locate` computes and its codec reads; any word.
+    slot < 2 ^ 256 && offset < 2 ^ 256 && (space == .storage || space == .transient) &&
       cellPathTy prog ty path == some target
 
 /-- Whether `v` is a value of type `ty`, given the store typing `tys`. -/
@@ -146,12 +148,39 @@ def itemRefs (prog : Program) : Item → List (TypeId × Ref)
   | .invoke _ func _ effects _ => effectTypes prog func effects
   | _ => []
 
+/-- A work item that waits for a call's result. -/
+def Item.waits : Item → Bool
+  | .located .. | .got .. | .setWord .. | .dropped => true
+  | _ => false
+
+/-- The first shape fact of a frame that does not hold: its arrays as long as its body's, its
+    block in range, a root not yet located only for a temporary or a capability representation,
+    a packed element's codec result only for a packed element, and (when it is the innermost
+    frame, `innermost`) no item waiting for a call at the head of its work. -/
+def frameShapeViolation (innermost : Bool) (fr : Frame) : Option String :=
+  if fr.env.size != fr.body.values.size then some s!"f{fr.func}: environment of the wrong size"
+  else if fr.roots.size != fr.body.roots.size then some s!"f{fr.func}: roots of the wrong size"
+  else if fr.flags.size != ((fr.body.drops.map (·.flags.size)).getD 0) then
+    some s!"f{fr.func}: drop flags of the wrong size"
+  else if fr.block ≥ fr.body.blocks.size then some s!"f{fr.func}: block {fr.block} out of range"
+  else if !((fr.roots.zip fr.body.roots).all fun (r, info) =>
+      r.isSome || info.kind matches .temporary _ | .capabilityRepresentation _) then
+    some s!"f{fr.func}: a root that names no location"
+  else if !(fr.work.all fun item => (match item with
+      | .got (.entryLane ..) _ => true
+      | .got _ _ => false
+      | _ => true)) then some s!"f{fr.func}: a codec's result for no packed element"
+  else if innermost && (fr.work.head?.map Item.waits).getD false then
+    some s!"f{fr.func}: the innermost frame waits for a call"
+  else none
+
+mutual
+
 /-- The first value of `fr` (or of a frame suspended in its sessions) that is not of its type:
     its defined values, its roots, its lane copies, and the values and references its work
     holds. -/
-def frameViolation (prog : Program) (st : InterpState) : Nat → Frame → Option String
-  | 0, _ => some "sessions nested too deep"
-  | fuel + 1, fr =>
+def frameViolation (prog : Program) (st : InterpState) : Frame → Option String
+  | fr@{ sessions := ⟨sessions⟩, .. } =>
     let typed := hasType prog st.tys (typeFuel prog)
     let refTyped := refHasType prog st.tys
     let own := (fr.env.zip fr.body.values).zipIdx.findSome? fun ((v, info), i) =>
@@ -179,34 +208,17 @@ def frameViolation (prog : Program) (st : InterpState) : Nat → Frame → Optio
         if typed ty x then none else some s!"f{fr.func}: work item value {repr x} is no {ty}") <|>
       (itemRefs prog item).findSome? fun (ty, r) =>
         if refTyped ty r then none else some s!"f{fr.func}: work item reference {repr r} is no {ty}"
-    own <|> roots <|> copies <|> work <|>
-      fr.sessions.findSome? fun (_, suspended, _) => frameViolation prog st fuel suspended
+    own <|> roots <|> copies <|> work <|> sessionsViolation prog st sessions
 
-/-- A work item that waits for a call's result. -/
-def Item.waits : Item → Bool
-  | .located .. | .got .. | .setWord .. | .dropped => true
-  | _ => false
+/-- The first violation of the frames suspended in sessions, their shape included. -/
+def sessionsViolation (prog : Program) (st : InterpState) :
+    List (ValueId × Frame × Array LaneCopy) → Option String
+  | [] => none
+  | (_, suspended, _) :: rest =>
+    frameShapeViolation false suspended <|> frameViolation prog st suspended <|>
+      sessionsViolation prog st rest
 
-/-- The first shape fact of a frame that does not hold: its arrays as long as its body's, its
-    block in range, a root not yet located only for a temporary or a capability representation,
-    a packed element's codec result only for a packed element, and (when it is the innermost
-    frame, `innermost`) no item waiting for a call at the head of its work. -/
-def frameShapeViolation (innermost : Bool) (fr : Frame) : Option String :=
-  if fr.env.size != fr.body.values.size then some s!"f{fr.func}: environment of the wrong size"
-  else if fr.roots.size != fr.body.roots.size then some s!"f{fr.func}: roots of the wrong size"
-  else if fr.flags.size != ((fr.body.drops.map (·.flags.size)).getD 0) then
-    some s!"f{fr.func}: drop flags of the wrong size"
-  else if fr.block ≥ fr.body.blocks.size then some s!"f{fr.func}: block {fr.block} out of range"
-  else if !((fr.roots.zip fr.body.roots).all fun (r, info) =>
-      r.isSome || info.kind matches .temporary _ | .capabilityRepresentation _) then
-    some s!"f{fr.func}: a root that names no location"
-  else if !(fr.work.all fun item => (match item with
-      | .got (.entryLane ..) _ => true
-      | .got _ _ => false
-      | _ => true)) then some s!"f{fr.func}: a codec's result for no packed element"
-  else if innermost && (fr.work.head?.map Item.waits).getD false then
-    some s!"f{fr.func}: the innermost frame waits for a call"
-  else none
+end
 
 /-- The first cell that does not hold nothing or a value of its type. -/
 def cellViolation (prog : Program) (st : InterpState) : Option String :=
@@ -224,19 +236,38 @@ def Machine.violation (prog : Program) (st : InterpState) (m : Machine) : Option
   -- Every frame but the innermost waits for the call it made.
   ((m.frames.drop 1).findSome? fun fr =>
     if fr.pending.isSome then none else some s!"f{fr.func}: a caller waiting for no call") <|>
+  -- A caller waiting to define a value from a call waits for one of the value's type.
+  ((m.frames.zip (m.frames.drop 1)).findSome? fun (callee, caller) =>
+    match caller.pending with
+    | some ⟨.define result, _⟩ =>
+      match caller.body.values[result]?, prog.funcs[callee.func]? with
+      | some info, some f =>
+        let r := BodyCtx.funcResult f
+        if info.ty == r || kind? prog r == some .never then none
+        else some s!"f{caller.func}: v{result} waits for a call of another result type"
+      | _, _ => some s!"f{caller.func}: v{result} waits for no function's result"
+    | _ => none) <|>
   (m.frames.zipIdx.findSome? fun (fr, i) => frameShapeViolation (i == 0) fr) <|>
-  m.frames.findSome? (frameViolation prog st 1024)
+  m.frames.findSome? (frameViolation prog st)
+
+mutual
 
 /-- A frame's body, and every suspended frame's, is the body of its function. -/
-def Frame.ofProgram (prog : Program) : Nat → Frame → Prop
-  | 0, _ => False
-  | fuel + 1, fr =>
+def Frame.ofProgram (prog : Program) : Frame → Prop
+  | fr@{ sessions := ⟨sessions⟩, .. } =>
     (∃ f owner projection dropImpl result, prog.funcs[fr.func]? = some f ∧
       f.kind = .body owner projection dropImpl result fr.body) ∧
-    ∀ s ∈ fr.sessions.toList, Frame.ofProgram prog fuel s.2.1
+    Frame.sessionsOfProgram prog sessions
+
+/-- Every frame suspended in these sessions runs a body of the program. -/
+def Frame.sessionsOfProgram (prog : Program) : List (ValueId × Frame × Array LaneCopy) → Prop
+  | [] => True
+  | (_, suspended, _) :: rest => Frame.ofProgram prog suspended ∧ Frame.sessionsOfProgram prog rest
+
+end
 
 /-- The typing invariant: no ill-typed value, and every frame runs a body of the program. -/
 def Machine.Invariant (prog : Program) (st : InterpState) (m : Machine) : Prop :=
-  m.violation prog st = none ∧ ∀ fr ∈ m.frames, Frame.ofProgram prog 1024 fr
+  m.violation prog st = none ∧ ∀ fr ∈ m.frames, Frame.ofProgram prog fr
 
 end Fe.Sem

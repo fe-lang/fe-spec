@@ -657,6 +657,25 @@ example : (match exec (callFunc kernelProg Reference.host 0 #[]
   | .ok (.agg xs) _ => xs.size == 2
   | _ => false) = true := by decide +kernel
 
+/-- The kernel evaluates `checkConst` (structural, with `checkConsts`) on an aggregate constant. -/
+example : (checkConst kernelProg "k" (.tuple 3 #[.bool 2 true, .int 0 ⟨42⟩]) matches .ok ()) = true := by
+  decide +kernel
+
+/-- A cast between deep newtype chains (the progress prover's counterexample): peeling the
+    source's chain and wrapping the target's each take the table's depth, not the two together. -/
+def deepCastTests : TestM Unit := do
+  let u8 : TypeInfo := { u256Info with name := "u8", kind := .int 8 false }
+  let nt := fun (n : Nat) (inner : TypeId) =>
+    ({ u256Info with name := s!"N{n}", kind := .struct #[⟨none, inner⟩] } : TypeInfo)
+  let p : Program := { mini #[] 0 with types := #[u8, nt 1 0, nt 2 1, nt 3 2, nt 4 3] }
+  let wrap := fun (v : Value) => Value.agg #[v]
+  let v := wrap (wrap (wrap (wrap (.int 5))))
+  check "a cast between deep newtype chains"
+    (match exec (castValue p (p.types.size + 1) 4 4 v : InterpM Reference.Env Reference.World Value)
+        {} {} with
+      | .ok w _ => w == v
+      | _ => false)
+
 def isObligation (o : Outcome α) (ob : Obligation) : Bool :=
   match o with
   | .spec (.obligation o' _) => o' == ob
@@ -870,6 +889,13 @@ def review3Tests : TestM Unit := do
   -- Iterating a packed array: elements 1, 2, 3, each bumped by 10 through a `mut` loop.
   let sweep := arm "sweep()" [] {}
   check "iterating a packed array" (stopsWith sweep (word 36013)) (describe sweep)
+  -- Review 5 (C2.1): `locate` gives offset 256 for key 32; the checked runner finds every step
+  -- well-typed (an entry lane's offset is any word).
+  let checkedPut := exec (runtime p Reference.host (runChecked p Reference.host 100000))
+    { calldata := calldata (sel "put(uint256,uint8)") [32, 0] } {}
+  check "a packed element at offset 256, checked" (match checkedPut with
+    | .spec _ => false
+    | _ => true) (describe checkedPut)
   -- `panic_with_value(v)` reverts with `v`'s encoding, a word.
   let fail := arm "fail(uint256)" [77] {}
   check "a panic with a value" (reverts fail (word 77)) (describe fail)
@@ -1001,6 +1027,7 @@ def main : IO UInt32 := do
     callTests
     erc20Tests
     malformedTests
+    deepCastTests
     haltTests
     layoutTests
     for (name, ok) in ← loadChecks do check name ok : TestM Unit).run {}

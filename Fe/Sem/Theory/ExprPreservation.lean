@@ -534,7 +534,9 @@ theorem get_typed (prog : Program) (ctys : Array TypeId) :
       revert hg; split
       · rename_i p hpart; intro hg
         simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hw
-        exact get_typed prog ctys rest elem t p x f (hw.2 p (Array.mem_of_getElem? hpart)) hg hp
+        split at hp
+        · exact get_typed prog ctys rest elem t p x f (hw.2 p (Array.mem_of_getElem? hpart)) hg hp
+        · simp at hp
       · simp
     case tuple.field.agg fs i xs | closure.field.agg fs i xs =>
       revert hg; split

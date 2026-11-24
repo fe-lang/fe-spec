@@ -432,21 +432,28 @@ def workCopies (work : List Item) : Array LaneCopy :=
     | .release copy => #[copy]
     | _ => #[]
 
+mutual
+
 /-- The lane copies a frame holds: those of its work, of the call it waits on, of its sessions
     and the frames suspended in them, and of its borrows. -/
-def frameCopies : Nat → Frame → InterpM ρ σ (Array LaneCopy)
-  | 0, _ => malformed "sessions nested deeper than the call stack's bound"
-  | fuel + 1, fr => do
-    let sessions ← fr.sessions.foldlM (init := #[]) fun acc (_, suspended, copies) => do
-      pure (acc ++ (← frameCopies fuel suspended) ++ copies)
-    pure (workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ sessions ++
-      fr.borrows.map (·.2))
+def frameCopies : Frame → Array LaneCopy
+  | fr@{ sessions := ⟨sessions⟩, .. } =>
+    workCopies fr.work ++ ((fr.pending.map (·.copies)).getD #[]) ++ sessionsCopies sessions ++
+      fr.borrows.map (·.2)
+
+/-- The lane copies of suspended sessions, in order: each frame's, then the copies its call
+    holds. -/
+def sessionsCopies : List (ValueId × Frame × Array LaneCopy) → Array LaneCopy
+  | [] => #[]
+  | (_, suspended, copies) :: rest => frameCopies suspended ++ copies ++ sessionsCopies rest
+
+end
 
 /-- The lane copies a frame holds, with the sessions it holds (which MIR inlines into it), in
     the order they were made: what a successful halt stores back as it leaves the frame.  A
     session's slide does not run. -/
-def heldCopies (m : Machine) (fr : Frame) : InterpM ρ σ (List LaneCopy) := do
-  pure ((← frameCopies (m.frames.length + 1024) fr).qsort (·.cell < ·.cell)).toList
+def heldCopies (fr : Frame) : InterpM ρ σ (List LaneCopy) :=
+  pure ((frameCopies fr).qsort (·.cell < ·.cell)).toList
 
 /-- A value of `ty` with the one-field products around a scalar peeled off: the scalar's type
     and value. -/
@@ -487,10 +494,11 @@ def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
         | fuel + 1 => do pure (.agg #[← ofWord prog fuel field w])
       | none => malformed s!"word as {info.name}"
 
-/-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
-    or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
-    its field. -/
-def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
+/-- A scalar cast of a scalar `v` of type `from_` into `to` or a one-field product around it: an
+    integer is kept if the target has it and wrapped otherwise; a `bool` is 0 or 1, and an
+    integer cast to `bool` is whether it is nonzero; a one-field target wraps the cast of its
+    field. -/
+def castWrap (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
   | fuel, from_, to, v => do
     let fromInfo ← typeInfo prog from_
     let toInfo ← typeInfo prog to
@@ -503,16 +511,20 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .int .., .string _, .int n => pure (.word (n % (wordMod : Int)).toNat)
     | .string _, .string _, v => pure v
     | _, _, v =>
-      match v.single?, oneField fromInfo, oneField toInfo with
-      | some x, some field, _ =>
+      match v.single?, oneField toInfo with
+      | none, some field =>
         match fuel with
         | 0 => malformed "type nesting"
-        | fuel + 1 => castValue prog fuel field to x
-      | none, _, some field =>
-        match fuel with
-        | 0 => malformed "type nesting"
-        | fuel + 1 => do pure (.agg #[← castValue prog fuel from_ field v])
-      | _, _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+        | fuel + 1 => do pure (.agg #[← castWrap prog fuel from_ field v])
+      | _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+
+/-- A scalar cast: the source's one-field products peeled off (`peelScalar`), then the scalar
+    cast into the target (`castWrap`).  The two passes each have their own fuel, so a cast
+    between newtype chains needs no more than the type table's depth of either. -/
+def castValue (prog : Program) (fuel : Nat) (from_ to : TypeId) (v : Value) :
+    InterpM ρ σ Value := do
+  let (from_, v) ← peelScalar prog fuel from_ v
+  castWrap prog fuel from_ to v
 
 /-- The zero of a type: the value a cleared place holds (`Clearable`). -/
 def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
@@ -1283,7 +1295,7 @@ def stepWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame) (re
     match rest with
     | [] => halt host data destruct
     | caller :: rest => do
-      let held ← heldCopies m caller
+      let held ← heldCopies caller
       let work := [Item.storeBacks held, .unwind (.inr data) destruct]
       let caller := { caller with work, pending := none }
       pure { m with frames := caller :: rest }
@@ -1321,7 +1333,7 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
             | .inl (offset, len) => liftHost (host.memRead offset len)
             | .inr data => pure data
           halt host data destruct
-        else withWork fr [.storeBacks (← heldCopies m fr), .unwind data destruct]
+        else withWork fr [.storeBacks (← heldCopies fr), .unwind data destruct]
       | none => do
         let (.intrinsic kind params resultTy tyArgs) := f.kind | malformed "intrinsic"
         let v ← intrinsic prog host kind params resultTy tyArgs argValues

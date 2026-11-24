@@ -743,7 +743,7 @@ every frame (and every frame suspended in a session) runs the body of its functi
 * Values: `hasType prog tys fuel ty v`, structural on the value's parts (the fuel bounds only
   their nesting; values are checked at `typeFuel prog` = `types.size + 1`). A reference is not
   followed: `refHasType prog tys target r` types a cell reference by its cell's type walked along
-  its path (`cellPathTy`; a variant step by shape, whatever variant the cell holds, so a reference
+  its path (`cellPathTy`; an index step within the array's length, a variant step by shape, whatever variant the cell holds, so a reference
   that outlives its access is still typed, review 4's `fixtures/review4.json`), a host reference
   by its word address, a layout of the target for its space and a lane within a word of a state
   space, and a packed element's reference by its state space, word slot and offset and its
@@ -775,10 +775,10 @@ check as a `Prop`).
 | Area | Open, and what blocks it |
 | --- | --- |
 | Composable expression preservation (review 5 C4) | `evalExpr_typed` concludes typing at an existential fuel and drops `fr' = fr ∧ st' = st`; restating it at `typeFuel prog` needs that an acyclic table bounds a typed value's nesting (`checkTypeTable_acyclic` on the `progress` branch) and `IntWidths`/`EnumCounts` derived from `Program.check` (not done: `checkTypeTable`'s `for` loops in `Except` need their lemma) |
-| Expressions | `Const` (a checker gap first: `checkConst` checks no element counts or child types, and `.unit` skips the result check; review 5 C2.2), `ScalarCast` (`castValue`), `CodeRegionRef` (the checker allows any capability-free result type, the value is `.item`; C2.4) |
+| Expressions | `Const` (`checkConst` now checks aggregate constants' shapes and parts' types and the unit constant's result type; what is left is the proof that a checked constant's `constValue` is typed), `ScalarCast` (`castValue`), `CodeRegionRef` (the checker allows any capability-free result type, the value is `.item`; C2.4) |
 | Checker gaps (review 5 C2) | call effect arguments' place types against the callee's provider roots; `boundaryCompatible` strips nested capabilities; `.deref` of a pointer whose pointee has no layout in its space; entry-lane codec function ids unchecked |
-| Invariant gaps (review 5 C3) | `cellPathTy` ignores array lengths (a constant index past the end is typed; a dynamic one is the `indexOutOfRange` obligation); `itemValues` drops a drop's value once `dropParts` becomes `dropPart`/`destroy`, and omits `.got _ (.write v)`; `itemRefs` omits the `r` of `.got r _`; the definedness clause above; `frameCopies`/`frameViolation` bound session nesting by fuel (1024) instead of recursing structurally |
-| Session nesting (frames prover 1) | `frameViolation`, `Frame.ofProgram` and `frameCopies` bound session nesting by fuel 1024, though nesting is unbounded under chains of projection calls (`Yield` at the boundary); they want recursion on the frame (nested through `Array`), with no fuel |
+| Invariant gaps (review 5 C3) | `itemValues` drops a drop's value once `dropParts` becomes `dropPart`/`destroy`, and omits `.got _ (.write v)`; `itemRefs` omits the `r` of `.got r _`; the definedness clause above |
+| Session nesting | (Done: `frameViolation`, `Frame.ofProgram` and `frameCopies` recurse structurally on the frame with `sessionsViolation`, `Frame.sessionsOfProgram`, `sessionsCopies`; no fuel.) |
 | Statements, items, terminators, `step` | Being proved on separate branches (statement kinds and items; terminators and frame transitions; no-`malformed`) |
 | Checker vs program | `IntWidths` and `EnumCounts` are hypotheses; `MemWF` is decided by `memWF?` (`memWF?_sound`) and holds for every fixture (a test) and all 260 corpus programs, but `Program.check` does not include it |
 | Codecs | Aggregates in storage and transient storage (products with coalesced lanes, arrays, enums) and their frame rule; `loadRef`/`storeRef` at an `entryLane` (a packed element goes through its codec's calls, which are machine steps, not a codec function) |
