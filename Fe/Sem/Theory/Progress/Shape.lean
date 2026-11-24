@@ -282,3 +282,122 @@ theorem Machine.Shaped.pop {m : Machine} {fr caller : Frame} {rest : List Frame}
 end
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-! ## Steps that keep the shape -/
+
+section
+variable {prog : Program} {host : Host ρ σ} {m : Machine} {fr₀ fr : Frame} {rest : List Frame}
+  {st : InterpState} {r : ρ} {s : σ} {m' : Machine} {st' : InterpState} {s' : σ}
+
+/-- The flag updates in range for a frame (`checkDrops` with `FrameWf.flagsSize`). -/
+abbrev FlagsFit (fr : Frame) : Prop :=
+  ∀ drops, fr.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < fr.flags.size
+
+theorem execTerminator_goto_shaped (h : m.Shaped prog) (hframes : m.frames = fr₀ :: rest)
+    (hfr : FrameShaped prog fr) (target : Successor) (htarget : target.block < fr.body.blocks.size)
+    (hflags : FlagsFit fr)
+    (hret : Returns (execTerminator prog host m fr rest (.goto target)) st r s (.inl m') st' s') :
+    m'.Shaped prog := by
+  simp only [execTerminator] at hret
+  obtain ⟨fr', _, _, hj, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases heq
+  exact h.replace hframes fr' (hfr.jump htarget hflags hj)
+
+theorem execTerminator_branch_shaped (h : m.Shaped prog) (hframes : m.frames = fr₀ :: rest)
+    (hfr : FrameShaped prog fr) (cond : Operand) (t e : Successor)
+    (ht : t.block < fr.body.blocks.size) (he : e.block < fr.body.blocks.size) (hflags : FlagsFit fr)
+    (hret : Returns (execTerminator prog host m fr rest (.branch cond t e)) st r s (.inl m') st' s') :
+    m'.Shaped prog := by
+  simp only [execTerminator] at hret
+  obtain ⟨v, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  split at hret
+  · obtain ⟨fr', _, _, hj, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+    cases heq
+    exact h.replace hframes fr' (hfr.jump (by split <;> assumption) hflags hj)
+  · rw [runI_malformed] at hret; cases hret
+
+theorem execTerminator_matchEnum_shaped (h : m.Shaped prog) (hframes : m.frames = fr₀ :: rest)
+    (hfr : FrameShaped prog fr) (value : Operand) (enumTy : TypeId) (cases : Array MatchCase)
+    (default : Option Successor)
+    (htargets : ∀ t, ((∃ c ∈ cases.toList, c.target = t) ∨ default = some t) → t.block < fr.body.blocks.size)
+    (hflags : FlagsFit fr)
+    (hret : Returns (execTerminator prog host m fr rest (.matchEnum value enumTy cases default)) st r s
+      (.inl m') st' s') :
+    m'.Shaped prog := by
+  simp only [execTerminator] at hret
+  obtain ⟨tag, _, _, -, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨target, _, _, ht, hret⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨fr', _, _, hj, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hret
+  obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases heq
+  have hmem : (∃ c ∈ cases.toList, c.target = target) ∨ default = some target := by
+    unfold expectSome at ht
+    split at ht
+    · rename_i t' hsome
+      obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ ht
+      subst heq
+      cases hf : cases.find? (·.variant == tag) with
+      | some c =>
+        rw [hf] at hsome
+        exact .inl ⟨c, Array.mem_toList_iff.mpr (Array.mem_of_find?_eq_some hf),
+          Option.some.inj (hsome : some c.target = some target)⟩
+      | none =>
+        rw [hf] at hsome
+        exact .inr hsome
+    · rw [runI_malformed] at ht; cases ht
+  exact h.replace hframes fr' (hfr.jump (htargets target hmem) hflags hj)
+
+/-- A `define` of an expression `evalExpr` evaluates keeps the shape (it defines one value, then
+    `next`). -/
+theorem statementWork_define_shaped (h : m.Shaped prog) (hframes : m.frames = fr :: rest)
+    (statement : Statement) (result : ValueId) (expr : Expr)
+    (hkind : statement.kind = .define result expr)
+    (hexpr : (∀ a b c d, expr ≠ .call a b c d) ∧ (∀ p md, expr ≠ .load p md) ∧
+      (∀ p k pr, expr ≠ .borrow p k pr) ∧ (∀ p a, expr ≠ .makeView p a))
+    (hflags : FlagsFit fr)
+    (hret : Returns (statementWork prog host m fr rest statement) st r s m' st' s') :
+    m'.Shaped prog := by
+  have hfr := h.frames fr (by rw [hframes]; exact List.mem_cons_self ..)
+  obtain ⟨hcall, hload, hborrow, hview⟩ := hexpr
+  have key : ∀ (x : InterpM ρ σ Machine), x = (do
+      let (v, fr) ← evalExpr prog host fr expr
+      pure (α := Machine) { m with frames := (← (← fr.define result v).next) :: rest }) →
+      Returns x st r s m' st' s' → m'.Shaped prog := by
+    intro x hx hrun
+    subst hx
+    obtain ⟨⟨v, fr₁⟩, _, _, he, h₁⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+    have := evalExpr_frame prog host fr expr _ _ _ v fr₁ _ _ he
+    simp only at h₁
+    rw [this] at h₁
+    obtain ⟨fr₂, _, _, hd, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h₁
+    obtain ⟨fr₃, _, _, hn, hp⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hp
+    subst heq
+    have hs₂ := hfr.define hd
+    have hf₂ : fr₂.flags = fr.flags ∧ fr₂.body = fr.body := by
+      unfold Frame.define at hd
+      split at hd
+      · obtain ⟨heq, -, -⟩ := runI_pure _ _ _ _ _ _ _ hd; subst heq; exact ⟨rfl, rfl⟩
+      · rw [runI_malformed] at hd; cases hd
+    exact h.replace hframes fr₃ (hs₂.next (fun drops hd u hu => by
+      rw [hf₂.1]; exact hflags drops (hf₂.2 ▸ hd) u hu) hn)
+  unfold statementWork at hret
+  rw [hkind] at hret
+  cases expr <;> first
+    | exact absurd rfl (hcall _ _ _ _)
+    | exact absurd rfl (hload _ _)
+    | exact absurd rfl (hborrow _ _ _)
+    | exact absurd rfl (hview _ _)
+    | exact key _ rfl hret
+
+end
+
+end Fe.Sem
