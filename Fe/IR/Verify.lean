@@ -217,6 +217,29 @@ def boundaryCompatible : Nat → TypeId → TypeId → Bool
     | some (.capability _ a), _ => boundaryCompatible fuel a expected
     | _, _ => false
 
+/-- Whether every value of `a` is a value of `b` of the same layout: the types are equal, or of
+    one shape with parts of the same shape (`structural_repack_mapping`: the types a
+    `StructuralRepack` relates differ only in type arguments that do not change their values,
+    such as zero-sized markers). -/
+def sameShape : Nat → TypeId → TypeId → Bool
+  | 0, _, _ => false
+  | fuel + 1, a, b =>
+    let all := fun (xs ys : Array TypeId) =>
+      xs.size == ys.size && (xs.zip ys).all fun (x, y) => sameShape fuel x y
+    a == b ||
+    match kind? c.prog a, kind? c.prog b with
+    | some (.int x s), some (.int y t) => x == y && s == t
+    | some .bool, some .bool | some .item, some .item => true
+    | some (.string n), some (.string m) => n == m
+    | some (.ptr _ s), some (.ptr _ t) => s == t
+    | some (.array e n), some (.array f m) => n == m && sameShape fuel e f
+    | some (.tuple xs), some (.tuple ys) | some (.closure xs), some (.closure ys) => all xs ys
+    | some (.struct xs), some (.struct ys) => all (xs.map (·.ty)) (ys.map (·.ty))
+    | some (.enum xs), some (.enum ys) =>
+      xs.size == ys.size && (xs.zip ys).all fun (x, y) => all x.fields y.fields
+    | some (.capability k x), some (.capability l y) => k == l && sameShape fuel x y
+    | _, _ => false
+
 /-- `call_arg_type_is_compatible`: a capability of at least the expected rank of the same target,
     a value of the target of an expected capability (materialized at run time), or the expected
     type. -/
@@ -357,7 +380,9 @@ def expr (result : ValueId) (e : Expr) : CheckM Unit := do
     let isCap := fun (ty : TypeId) => kind? c.prog ty matches some (.capability ..)
     typed (kind? c.prog expected == some .never ||
       isCap resultTy == isCap expected && c.boundaryCompatible c.fuel resultTy expected)
-  | .structuralRepack .. => pure ()
+  -- `verify_repack` checks the mapping against the types' leaves; the interpreter forwards the
+  -- value (as MIR does), which needs the types to be of one shape.
+  | .structuralRepack v _ => typed (c.sameShape c.fuel (← c.operandTy v) resultTy)
   | .arrayRepeat ty v => do
     let .array elem _ ← kindOf c.prog c.name ty | typed false
     typed (ty == resultTy && elem == (← c.operandTy v))

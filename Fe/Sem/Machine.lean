@@ -544,11 +544,11 @@ def hexBytes (hex : String) : InterpM ρ σ (List Nat) := do
     `lower_dyn_string_literal`). -/
 def dynStringLiteral (host : Host ρ σ) (bytes : List Nat) : InterpM ρ σ Value := do
   let size := 32 + (bytes.length + 31) / 32 * 32
-  let ptr ← liftHost (host.alloc size)
+  let ptr := (← liftHost (host.alloc size)) % wordMod
   liftHost (host.memWrite ptr (natBytes bytes.length 32))
   if !bytes.isEmpty then
     liftHost (host.memWrite (ptr + 32) ⟨(bytes.map (·.toUInt8)).toArray⟩)
-  pure (.agg #[.ptr ptr, .int bytes.length, .int size])
+  pure (.agg #[.ptr ptr, .int (bytes.length % wordMod), .int (size % wordMod)])
 
 /-- The value of a constant. -/
 def constValue (prog : Program) (host : Host ρ σ) : ConstValue → InterpM ρ σ Value
@@ -877,7 +877,9 @@ def evalExpr (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) :
     pure (.int (← enumTag prog host fr value), fr)
   | .isEnumVariant value variant => do
     pure (.bool ((← enumTag prog host fr value) == variant), fr)
-  | .structuralRepack .. => malformed "a structural repack evaluated without its result's type"
+  -- MIR lowers a structural repack as a `Forward` of its source (`body.rs` 1169): the two types
+  -- are structurally the same, and so are their values.
+  | .structuralRepack src _ => pure (← fr.value src.value, fr)
   -- A code region reference is zero-sized; its offset and length are the region's in the
   -- running code (`RuntimeBuiltin::CodeRegionOffset`/`Len`), which the host knows.
   | .codeRegionRef _ => pure (.item, fr)
@@ -886,35 +888,8 @@ def evalExpr (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) :
     let (offset, len) ← match ← liftHost (host.initCodeRegion name) with
       | some region => pure region
       | none => unsupported s!"the code region of `{name}` on this host"
-    pure (.int (if expr matches .codeRegionOffset _ then offset else len), fr)
+    pure (.int ((if expr matches .codeRegionOffset _ then offset else len) % wordMod), fr)
   | .call .. => malformed "a call evaluated as an expression"
-
-/-- The value of type `ty` whose structural leaves are those of `src` that `mapping` names
-    (`StructuralRepack`, checked by `verify_repack`): a target path the mapping names is the
-    source's part at its source path, an array's elements are built alike (the mapping names
-    element 0 of each array; its source's indices are the target's), a product's fields are
-    built in turn, and a zero-sized part is its zero. -/
-def repack (prog : Program) (fr : Frame) (src : Value) (mapping : Array RepackField) :
-    Nat → TypeId → List Step → List Nat → InterpM ρ σ Value
-  | 0, _, _, _ => malformed "type nesting"
-  | fuel + 1, ty, path, indices => do
-    match mapping.find? (·.target.toList == path) with
-    | some field =>
-      -- The source's `Index(0)` steps are the target's elements, in order.
-      let (steps, _) := field.source.toList.foldl (init := ([], indices)) fun (acc, idx) step =>
-        match step, idx with
-        | .index (.const 0), i :: rest => (acc ++ [.index (.const i)], rest)
-        | step, idx => (acc ++ [step], idx)
-      steps.foldlM (projectValue fr) src
-    | none =>
-      let info ← typeInfo prog ty
-      match info.kind, fieldTys info with
-      | .array elem len, _ => .agg <$> ((List.range len).toArray.mapM fun i =>
-          repack prog fr src mapping fuel elem (path ++ [.index (.const 0)]) (indices ++ [i]))
-      | .enum _, _ => unsupported s!"structural repack of an enum ({info.name})"
-      | _, some fields => .agg <$> (fields.zipIdx.mapM fun (fty, i) =>
-          repack prog fr src mapping fuel fty (path ++ [.field i]) indices)
-      | _, none => zeroValue prog (prog.types.size + 1) ty
 
 /-- Where contract field `field` lies: its slot, and its lane if that is partial, in storage or
     transient storage; at run time, an immutable field's word in the code's tail. -/
@@ -1344,10 +1319,6 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
   | .define result (.makeView place _) => do
     let (r, ty, steps, fr) ← placeBase prog fr place
     withWork fr [.walk r ty steps (.borrow result place.ty false)]
-  | .define result (.structuralRepack value mapping) => do
-    let v ← repack prog fr (← fr.value value.value) mapping (prog.types.size + 1)
-      (← fr.valueTy result) [] []
-    pure { m with frames := (← (← fr.define result v).next) :: rest }
   | .define result expr => do
     let (v, fr) ← evalExpr prog host fr expr
     pure { m with frames := (← (← fr.define result v).next) :: rest }
