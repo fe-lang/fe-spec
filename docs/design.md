@@ -20,6 +20,8 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/IR/Body.lean` | `ir.rs`'s syntax: places, expressions, statements, terminators, bodies, constants, drops, entry locations. |
 | `Fe/IR/Program.lean` | Functions (bodies and intrinsics), the contract's fields, the entry plan, the program. |
 | `Fe/IR/Json.lean` | The JSON reader (derived `FromJson`; the only IR module that imports `Lean`). |
+| `Fe/IR/Verify.lean` | The typing rules of `verify.rs`, rule by rule (`BodyCtx.typing`), and the well-formedness the interpreter relies on beyond them (`checkTypeTable`, `BodyCtx.checkWellFormed`). |
+| `Fe/IR/Check.lean` | `Program.check`: indices, definitions, arities, definitions before uses along every path, drops and returns along the executable CFG, then `Verify.lean`'s rules and the entry plan. |
 | `Fe/Sem/Value.lean` | Values and references. |
 | `Fe/Sem/Int.lean` | Integer arithmetic. |
 | `Fe/Sem/Monad.lean` | `InterpM`, `SpecError`, cells. |
@@ -29,6 +31,8 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Host/Host.lean` | The host interface. |
 | `Fe/Host/Reference.lean` | The reference host. |
 | `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
+| `Fe/Sem/Typing.lean` | `hasType` and `Machine.violation`: the runtime typing invariant. |
+| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write, on equal and on disjoint paths), `Codec` (scalar round-trips at the word: patterns, lanes, bytes), `Preservation` (`evalExpr` on `Forward`). |
 | `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
@@ -384,10 +388,20 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | Roots: all kinds; immutables during `init` | yes | yes |
 | Entry plan: runtime dispatch, arms, `init`, immutables | yes | yes |
 
-Checking (`Fe/IR/Check.lean`, `Fe/Sem/Typing.lean`): every corpus program passes `Program.check`,
-and the checked runner finds no ill-typed machine in any run. The typing of expressions and
-places by `verify.rs`'s rules, def-before-use along the control flow, and the proofs of
-preservation and of no-`malformed` are not done.
+Checking (`Fe/IR/Check.lean`, `Fe/IR/Verify.lean`, `Fe/Sem/Typing.lean`): every corpus program
+passes `Program.check`, `verify.rs`'s typing rules included, and the checked runner finds no
+ill-typed machine in any run. Definitions before uses are checked as "defined on every path"
+(a must-dataflow), weaker than `verify.rs`'s dominance and what `Frame.value` needs. A `Drop`
+need have elaboration only where it can run: blocks are cut at the first call to a callee that
+cannot return (`mayReturn`, `semantic_may_return`), as the access analysis cuts them; a body
+whose `mayReturn` is false must reach no `Return`. Preservation is proved for `Forward` only.
+
+A `Load` in `read` mode of an aggregate is decoded whole at the load. MIR binds such a value to
+its place (`PlaceCarrier`/`PlaceBoundValue`) and reads parts, a tag query reading only the tag,
+where they are used; so an invalid tag in a payload no one reads panics `0x21` in fe-spec and
+not in bytecode (`match` of a storage enum whose payload holds an invalid tag). Which loads MIR
+binds is its lowering's choice and not in the IR; deciding the language's rule, or serializing
+the choice, is open.
 
 Corpus (`scripts/probe-corpus.sh` over Fe's `crates/fe/tests/fixtures/fe_test` and the proofs
 repo's contracts): 260 of 260 contracts serialize. The probe (each `init` and arm with
