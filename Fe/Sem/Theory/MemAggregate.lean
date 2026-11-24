@@ -802,3 +802,73 @@ theorem storeRef_memory_frame (prog : Program) (host : Host ρ σ) {valid : ρ �
   exact ⟨rfl, hk⟩
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR
+
+instance (prog : Program) (base lo hi : Nat) (parts : List (TypeId × Nat)) :
+    Decidable (PartsFit prog base lo hi parts) := by
+  unfold PartsFit; infer_instance
+
+/-- `MemTypeWF`, decided. -/
+def memTypeWF? (prog : Program) (info : TypeInfo) (layout : MemLayout) : Bool :=
+  match info.kind with
+  | .int bits _ => decide (0 < bits ∧ bits ≤ 8 * layout.size)
+  | .bool => decide (0 < layout.size)
+  | .ptr .. | .string _ => decide (32 ≤ layout.size)
+  | .array elem len => decide (len * memSize prog elem ≤ layout.size)
+  | .tuple _ | .closure _ | .struct _ =>
+    match fieldTys info, layout.offsets with
+    | some tys, some (.product (some offs)) => decide (PartsFit prog 0 0 layout.size (tys.zip offs).toList)
+    | _, _ => true
+  | .enum variants =>
+    match layout.offsets with
+    | some (.enum tagBytes payload (some vo)) =>
+      decide (variants.size ≤ 256 ^ tagBytes ∧ tagBytes ≤ layout.size) &&
+        (List.range variants.size).all fun v => match variants[v]?, vo[v]? with
+          | some variant, some offs =>
+            decide (PartsFit prog payload tagBytes layout.size (variant.fields.zip offs).toList)
+          | _, _ => true
+    | _ => true
+  | _ => true
+
+/-- `MemWF`, decided: every type with a memory layout has the layout facts. -/
+def memWF? (prog : Program) : Bool :=
+  (List.range prog.types.size).all fun ty => match prog.types[ty]? with
+    | some info => match info.memory with
+      | some layout => memTypeWF? prog info layout
+      | none => true
+    | none => true
+
+theorem memTypeWF?_sound (prog : Program) (info : TypeInfo) (layout : MemLayout)
+    (h : memTypeWF? prog info layout = true) : MemTypeWF prog info layout := by
+  unfold memTypeWF? at h
+  unfold MemTypeWF
+  cases hk : info.kind <;> simp only [hk] at h ⊢
+  all_goals first
+    | trivial
+    | (simpa using h)
+    | skip
+  case tuple | closure | struct =>
+    intro tys offs hf ho
+    simp only [hf, ho] at h
+    simpa using h
+  case «enum» variants =>
+    intro tagBytes payload vo ho
+    simp only [ho, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range] at h
+    obtain ⟨⟨h1, h2⟩, h3⟩ := h
+    refine ⟨h1, h2, fun v hv offs hvo => ?_⟩
+    have := h3 v hv
+    rw [Array.getElem?_eq_getElem hv, hvo] at this
+    simpa using this
+
+theorem memWF?_sound (prog : Program) (h : memWF? prog = true) : MemWF prog := by
+  intro ty info layout hty hmem
+  unfold memWF? at h
+  rw [List.all_eq_true] at h
+  have := h ty (List.mem_range.mpr (Array.getElem?_eq_some_iff.mp hty).1)
+  simp only [hty, hmem] at this
+  exact memTypeWF?_sound prog info layout this
+
+end Fe.Sem

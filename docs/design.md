@@ -32,7 +32,7 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Host/Reference.lean` | The reference host. |
 | `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
 | `Fe/Sem/Typing.lean` | `hasType` and `Machine.violation`: the runtime typing invariant. |
-| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write, on equal and on disjoint paths), `Codec` (scalar round-trips at the word: patterns, lanes, bytes), `HostCodec` (`StorageLaws`/`MemoryLaws`; integers through `storeState`/`loadState` at unpacked slots and lanes, and through `storeBytes`/`loadBytes`; the reference host satisfies `StorageLaws`), `Preservation` (`evalExpr` on `Forward`). |
+| `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write), `Codec` (scalar round-trips at the word), `HostCodec` (`StorageLaws`/`MemoryLaws`; the reference host satisfies both), `StateCodec` (scalars, lanes and newtypes in storage and transient storage), `MemCodec`, `MemAggregate` (memory: scalars, and every value through `storeRef`/`loadRef`), `Run` (shared run and typing lemmas), `Preservation`, `ExprPreservation` (`evalExpr` forms). See "Metatheory". |
 | `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
@@ -66,15 +66,15 @@ function on a line of its own (`ir_text`).
   `usize`/`isize` at the target's width), `capability {kind, target}`, `ptr {pointee, space}`,
   `array {elem, len}`, `tuple {fields}`, `closure {captures}`, `struct {fields: [{name, ty}]}`,
   `enum {variants: [{name, fields}]}`), and the layout facts:
-  * `memory`: `{size, offsets}` from `runtime_size_bytes`; offsets are
-    `product {fields}` (byte offset of each field) or `enum {tagBytes, payload, variants}` (tag
-    at 0, each variant's field offsets from `payload`). On EVM memory packs fields
-    (`Target::memory_has_object_layout`), so the offsets are sums of sizes; for other targets
-    the serializer writes `offsets: null` (alignment is not exposed by the compiler yet).
+  * `memory`: `{size, offsets}` from `RuntimeMemoryLayout::raw(..).memory_facts` (`ir.rs`
+    `memory_layout`), for every target; offsets are `product {fields}` (byte offset of each
+    field) or `enum {tagBytes, payload, variants}` (tag at 0, each variant's field offsets from
+    `payload`), `null` where the layout gives none. On EVM memory packs fields, so the offsets
+    are sums of sizes.
   * `storage`: `{slots, fields, laneBytes, fieldLanes}` from `storage_slot_span`,
     `storage_field_placements` (each `{slot, lane {offset, width}, shared, narrowed, partial}`),
     `storage_lane_bytes` and `storage_field_lanes`.
-  * `pinned`: `pinned_space`, at the contract `init` instance.
+  * `pinned`: `pinned_space`, in the instance that first names the type (`ir.rs`'s `scope`).
   * `dynString`, `dropGlue` (`ty_has_drop_glue`), `needsDrop` (`runtime_needs_drop`, which
     `core::mem::needs_drop` is), `dropImpl` (the `Drop::drop` instance if the type implements
     `Drop`).
@@ -136,7 +136,8 @@ Ref   := cell (id : Nat) (path : List CellStep)      -- a frame-local cell
   capability representations, lane copies, the root object) are cells of the interpreter's state.
   A `temporary` or `capabilityRepresentation` root is a cell initialized, where the body first
   names it, from the value it is made for.
-* A place resolves step by step (`resolvePlace`, `refStep`): a cell reference extends its path;
+* A place resolves step by step (`placeBase`, then `walkPlain`/`Item.walk` with `refStep`): a
+  cell reference extends its path;
   a storage reference moves by field placement, enum field slots and array strides, re-rooting in
   the space a part's type is pinned to after each step; a byte reference adds the memory offsets.
   A `capabilityTarget` base whose carrier holds several accesses selects one by the first steps.
@@ -203,14 +204,19 @@ so it can never be mistaken for a Fe `Exit`; `Exit.stop` carries only the host w
 `{func, body, block, stmt, env (SSA values), roots (the location each root names), borrows
 (open mut borrows of packed lanes), pending (the call it waits on: what its result is for, and
 the lane copies that call holds), sessions (suspended projection frames, by the value the call
-defined, with their lane copies), callResults, flags (drop flags)}`.
+defined, with their lane copies), work (the work items of the statement it is at), flags (drop
+flags)}`.
 
 `step` is total and non-recursive: one statement, or one terminator. `run` is the single
 recursive definition (`partial_fixpoint`); divergence is `none`. `runFuel n` runs at most `n`
 steps and returns the machine where it stopped; `runFuel_run` proves that `runFuel n` followed
 by `run` from there is `run`. Everything structural (arithmetic, casts, codecs, constants,
 place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
-`types.size + 1`, and running out is `malformed`.
+`types.size + 1`, spent only on the parts of aggregates (a scalar takes none), and running out is
+`malformed`. `constValue` is structural (with `constValues`), and no definition a step uses is
+well-founded, so the kernel evaluates concrete runs (`decide +kernel` through `runBounded`, a
+test in `Tests/Main.lean`). No definition matches an array literal (Lean makes no equation
+lemmas for that); one-field products go through `oneField` and `Value.single?`.
 
 * **Work items.** A statement whose work needs calls (locating a collection's entry, a packed
   element's codec `get`/`set`, destructors, lane store-backs at `End`, return and halts) keeps
@@ -222,7 +228,7 @@ place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
   and held before the next, `resolve_place_address`/`hold_lane`; a drop's parts in order, the
   place resolved anew, its entries located, for each read, right before it, `drops.rs`
   `read_part`).
-* **Places.** A place resolves step by step (`walkPlace`): a cell reference extends its path; a
+* **Places.** A place resolves step by step (`Item.walk`, `refStep`): a cell reference extends its path; a
   storage reference moves by field placement, enum field slots and array strides, re-rooting in
   the space a part's type is pinned to after each step; a byte reference adds the memory
   offsets; an `Entry(key)` step calls the collection's `locate` with the collection, its slot and
@@ -335,7 +341,7 @@ with `Exit.static` in the host.
 
 The reference host (`Fe/Host/Reference.lean`): memory grows as `World.lean`'s `alloc` does
 (next bytes at the end, divergence past `2^256`; an empty write touches nothing), storage and
-transient storage as association lists, logs, return data, a static flag, and the call's
+transient storage as association lists from slots to words (both modulo `2^256`), logs, return data, a static flag, and the call's
 context as explicit fields of its environment (block and transaction values, balances, block
 and blob hashes, code sizes and hashes). Message calls go through a table of callee behaviours
 by address (`returns data` / `reverts data`); an account it does not list behaves as one with
@@ -372,7 +378,7 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | --- | --- | --- |
 | `Forward`, `ProjectValue`, `Load`, `Borrow`, `MakeView` | yes | yes |
 | Place steps: field, variant field, index, `Entry` (incl. maps of maps, packed elements and their parts, pinned spaces) | yes | yes |
-| `StructuralRepack` | yes | yes for products and arrays (unverified, not reached in the corpus); an enum's is unsupported: `verify_repack`'s mapping names no leaf of a fieldless variant, so the variant is not determined |
+| `StructuralRepack` | yes | yes: the source value, as MIR lowers it like `Forward` (`body.rs` 1169–1214); the checker requires the two types to be of one shape (`sameShape`), not `verify_repack`'s mapping (not reached in the corpus) |
 | `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only | yes: a zero-sized item, and the region the host finds by the root's name (unverified, not reached in the corpus) |
 | `Const`: unit, bool, int, string, byte arrays, struct, tuple, array, enum, reified descriptions and evidence | yes | yes |
 | `Const`: `DynString` literal | yes | yes (unverified: the literal's memory layout) |
@@ -382,7 +388,7 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | Builtins: memory, storage, transient, calldata, code, return data, context, keccak, keccak of words, logs, halts, reverts, panics, arithmetic builtins, `needs_drop`, `clear`, `realloc` (EVM), byte order (EVM) | yes | yes |
 | Builtins: message calls, precompile calls, creation, self-destruct, `extcodecopy` | yes | through the host; the reference host makes calls from its table, no creations |
 | Builtins: `Sha256Compress` | yes | yes (FIPS 180-4 vector) |
-| `panic_with_value::<T>` | as the call of `std::evm::revert` or `revert_error` MIR lowers it to (`panic_payload_revert_key`) | yes |
+| `panic_with_value::<T>` | as the call of `std::evm::revert` or `revert_error` MIR lowers it to (`panic_payload_revert_key`), on every target: MIR instead traps on a non-EVM target when the payload is not encodable (`body.rs` 3244–3254), which the serializer does not reproduce (all of the corpus is EVM) | yes |
 | Numeric intrinsics, `__bitcast` | yes | yes |
 | Contract metadata (`init_code_offset`/`len`) | yes | through the host |
 | `Store`, `End` (borrows, sessions), `CheckIndex`, `Drop` (flags, `Drop::drop`, field-wise) | yes | yes |
@@ -391,12 +397,37 @@ the semantics is my reading of MIR/codegen, for the differential run to confirm.
 | Entry plan: runtime dispatch, arms, `init`, immutables | yes | yes |
 
 Checking (`Fe/IR/Check.lean`, `Fe/IR/Verify.lean`, `Fe/Sem/Typing.lean`): every corpus program
-passes `Program.check`, `verify.rs`'s typing rules included, and the checked runner finds no
-ill-typed machine in any run. Definitions before uses are checked as "defined on every path"
-(a must-dataflow), weaker than `verify.rs`'s dominance and what `Frame.value` needs. A `Drop`
-need have elaboration only where it can run: blocks are cut at the first call to a callee that
-cannot return (`mayReturn`, `semantic_may_return`), as the access analysis cuts them; a body
-whose `mayReturn` is false must reach no `Return`. Preservation is proved for `Forward` only.
+passes `Program.check`, and the checked runner finds no ill-typed machine in any run.
+`Verify.lean` follows `verify.rs` rule by rule, with these differences:
+
+* Weaker than `verify.rs`: a `StructuralRepack` is checked for types of one shape (`sameShape`),
+  not against its mapping (`verify_repack`); a call's effect argument is not checked against its
+  `provider_target_ty` (the IR does not give `provider_semantics`); a call result and a constant
+  are compared with `boundaryCompatible` (equal, or capabilities of one kind of compatible
+  targets, a capability's target where a value is expected), not
+  `structural_types_are_boundary_compatible`, which also relates distinct type ids of one
+  structure; `ArrayRepeat` is not checked for a `Copy` element (the IR gives no `ty_is_copy`);
+  the parameter and result types of entry codecs (`locate`, `get`, `set`) and the layouts'
+  consistency with the type kinds are not checked; dominance is checked as "defined on every
+  path" (a must-dataflow, `checkDefinedBeforeUse`), which is what `Frame.value` needs, and not in
+  unreachable blocks.
+* Stricter than `verify.rs`: the entry block takes no parameters (`enter` binds none; the
+  normalizer makes none); `Return` without a value requires a projection or a unit result even in a
+  synthesized body without an HIR body (`verify.rs` 608–615 skips it there; the IR does not say
+  which bodies those are); the two distinct-but-structurally-equal cases above are rejected.
+* As `verify.rs` (since review 4): a call of a callee with an unbound `_` parameter (`paramTys`
+  gives no type for it); a `MatchEnum` without a default need not list every variant
+  (`execTerminator` fails on a variant it lists no case for); no `Const` of a type with a
+  capability but a `DynString` literal (`is_literal_allocation`); `GetEnumTag`'s result is
+  `enum_tag_ty`; a call result is a capability exactly when the callee's is; `CodeRegionOffset`
+  and `CodeRegionLen` are `u256` and indices `usize` by kind, not by name; description and
+  evidence constants are checked; byte constants are lowercase hex (as `hexBytes` reads them);
+  a temporary's value and a capability representation's carrier are uses of a place rooted
+  there.
+
+A `Drop` need have elaboration only where it can run: blocks are cut at the first call to a
+callee that cannot return (`mayReturn`, `semantic_may_return`), as the access analysis cuts
+them; a body whose `mayReturn` is false must reach no `Return`.
 
 A `Load` of an aggregate is decoded whole at the load, in every mode. MIR decides whether a
 value read from a place stays bound to it not by the IR's `ReadMode` but by the semantic
@@ -422,33 +453,84 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 `runI x st r s` (interpreter state, host environment, host state); a run of a host operation is
 `runM m r s`.
 
-**Host laws.** `StorageLaws host`: `sload_sstore` (a slot reads back the word last stored) and
-`sload_sstore_ne` (a store leaves every other slot's read as it was). `MemoryLaws host`:
-`memRead_memWrite` (a read of the written range gives the written bytes). The reference host
-satisfies both (`Reference.storageLaws`, `Reference.memoryLaws`).
+**Host laws** (`HostCodec.lean`), one vocabulary for every host. Both take a validity predicate
+`valid : ρ → σ → Prop` on (environment, host state) that the laws assume and the writes keep: for
+an EVM host on `Fe/EVM/World.lean`, that the executing account exists (`storeWord` drops a store
+to an absent account).
+
+* `StorageLaws host valid`: writes keep validity; reads give words below `2 ^ 256` and change
+  nothing; a slot reads back the word last stored there modulo `2 ^ 256`; a store leaves every
+  slot different modulo `2 ^ 256`, and the other state space, as they were; the same for
+  transient storage (`sload`/`sstore`, `tload`/`tstore`, and `tload_sstore`, `sload_tstore`).
+* `MemoryLaws host valid`: writes keep validity; for ranges below `2 ^ 256`, a read of a written
+  range gives the bytes written and changes nothing, and a write leaves every read of a disjoint
+  range as it was. Reads are assumed pure only where the range was written or a pure read was
+  seen, which an EVM host's `mload` (no expansion of written memory) gives.
+
+The reference host satisfies both with `Reference.valid` (every stored word below `2 ^ 256`);
+its storage keys and words are reduced modulo `2 ^ 256`, as the EVM's.
 
 **Proved.**
 
 | Area | Theorems |
 | --- | --- |
-| Integers in range | `arith_fits` (every `BinOp` on an operand that fits, at least 2 bits), `neg_fits`, `bitNot_fits`, `wrap_fits`, `ofPattern_fits`, `checked_fits`, `clamp_fits`, `saturating_fits` |
-| Cell store | `get_set` (read after write), `get_set_disjoint` (a successful read at a disjoint path is unchanged) |
-| Codecs at the word | `ofPattern_pattern`, `Lane.get_put`, `Lane.put_low`, `Lane.put_high` (a lane store leaves the bytes below and above it), `Lane.get_shift`, `Lane.ofPattern_pack`, `bytesNat_natBytes`, `ofPattern_bytes` |
-| Codecs through the host | `storeState_loadState_{int,bool,ptr,string}` (unpacked slot), `storeState_loadState_lane` (an integer in a shared or unshared lane), `storeBytes_loadBytes_{int,bool,ptr,string}` (memory), `storeState_int_frame` (other slots unchanged) |
-| Preservation | `evalExpr_forward`: a `Forward` the typing rules accept, in a frame whose values are typed (`EnvTyped`), gives a value of the result's type |
+| Integers in range (`Int.lean`) | `arith_fits` (every `BinOp` on an operand that fits, at least 2 bits), `neg_fits`, `bitNot_fits`, `wrap_fits`, `ofPattern_fits`, `checked_fits`, `clamp_fits`, `saturating_fits` |
+| Cell store (`Value.lean`) | `get_set` (read after write), `get_set_disjoint` (a successful read at a disjoint path is unchanged); on `Value.get`/`Value.set`, not yet on `readCell`/`writeCell` |
+| Codecs at the word (`Codec.lean`, `StateCodec.lean`) | `ofPattern_pattern`, `Lane.get_put`, `Lane.put_low`, `Lane.put_high`, `Lane.get_shift`, `Lane.ofPattern_pack`, `bytesNat_natBytes`, `ofPattern_bytes`; `Lane.get_mod` (a lane within the word reads the same modulo `2 ^ 256`), `Lane.get_put_apart` (a lane store leaves every lane apart from it), `Lane.shift_lt` |
+| Host laws (`HostCodec.lean`) | `Reference.storageLaws`, `Reference.memoryLaws` |
+| State codecs (`StateCodec.lean`), storage and transient storage alike | `storeState_loadState_{int,bool,ptr,string}` (whole slot; int at most 256 bits, pointer and string below `2 ^ 256`), `storeState_loadState_lane` (an integer in a shared or unshared lane within its word, narrowed included when the store succeeds), `storeState_loadState_lane_bool`, `storeState_loadState_newtype` (a newtype over an integer in its lane, `Address`-like and narrowed); `storeState_lane_frame` (a shared-lane store leaves a sibling lane's load as it was); `storeState_scalar_frame` (a scalar store, whole or in a lane, leaves every read of another slot or the other state space); each also gives `valid` after the store |
+| Through `storeRef`/`loadRef`, state | `storeRef_loadRef_int` (whole slot or lane), `storeRef_loadRef_bool`, `storeRef_loadRef_newtype`; `storeRef_host`, `loadRef_host` (the codecs at the interpreter's fuel) |
+| Memory scalars (`MemCodec.lean`) | `storeBytes_loadBytes_{int,bool,ptr,string}` (extent below `2 ^ 256`; pointer and string below `256 ^ size`), `storeRef_loadRef_memory_int` |
+| Memory aggregates (`MemAggregate.lean`) | `storeRef_loadRef_memory`: any value of its type (scalars, arrays, tuples, structs, closures, enums), stored where a memory reference reaches with its extent `[addr, addr + memSize prog ty)` below `2 ^ 256`, is read back, for a table with `MemWF` (scalars fit their bytes; the parts of an array, product or variant lie within it and apart; tags fit their bytes); `storeRef_memory_frame`: the store leaves the interpreter's state and every read of a range outside the extent. Through `Stored`, `load_of_stored`, `stored_keep`, `storeBytes_stored` |
+| Codec unfolding | `loadState_int_eq`, `storeState_int_eq`: a scalar load or store unfolds in one step at any fuel |
+| Expressions (`Preservation.lean`, `ExprPreservation.lean`) | for an expression the typing rules accept, in a frame whose values are typed (`EnvTyped`, at `typeFuel`), the value is of the result's type: `evalExpr_forward`, `evalExpr_unary`, `evalExpr_binary` (both under `IntWidths`: every integer type has 2 to 256 bits), `evalExpr_isEnumVariant`, `evalExpr_getEnumTag` (under `EnumCounts`: at most `2 ^ 64` variants), `evalExpr_pointerCast`, `evalExpr_codeRegion`, `evalExpr_structuralRepack` (`hasType_sameShape`). With the frame's values typed at a fuel `f` (`EnvTypedAt`): `evalExpr_arrayRepeat`, `evalExpr_aggregateMake`, `evalExpr_enumMake` give the result at `f + 1`; `evalExpr_projectValue` from `f + path.size` gives it at `f`. `evalExpr_not_value`: `Load`, `Borrow`, `MakeView` and `Call` are never values of `evalExpr` (they are work items) |
+| Cells (`CellCodec.lean`) | `storeRef_loadRef_cell` (round-trip through a cell reference), `storeRef_cell_frame` (another cell, or a disjoint path of the same cell, unchanged) |
+| Typing (`Run.lean`) | `hasType_mono` (typing at a fuel holds at every larger one); shared lemmas: runs of throws, `zipExact`, `liftOp`, `typeInfo`, operand lists and host operations taken apart; the checker's `Except` steps; typing lookups |
 
 **The invariant** intended for preservation is `Program.check prog = .ok ()` and
-`Machine.violation prog cells m = none` (`Fe/Sem/Typing.lean`): every defined value, root cell,
-lane copy and work item value of every frame is of its type, references reaching values of their
-targets. The checked runner confirms it on every step of the corpus.
+`Machine.violation prog cells m = none` (`Fe/Sem/Typing.lean`). `Machine.violation` checks, in
+every frame and every frame suspended in a session: every defined value; every root held in a
+cell (local slots, owned parameters, temporaries, capability representations, providers), a root
+cell that does not exist being a violation; every lane copy of the frame's borrows, pending call,
+sessions and work items (its cell must exist and hold a value of the copy's type, and the
+location it copies must be a reference of that type); the values its work items hold (a value
+defined, a value stored, the arguments of `call`, `invoke` and effect-locating items by the
+callee's parameter types, a value a drop destroys) and the reference a place walk starts from.
+A cell reference is typed by what it reaches in its cell; one into a variant the cell's value is
+not (an access that has ended, its enum reassigned since: review 4's case, `fixtures/review4.json`)
+is of its type by shape. Values are typed at `typeFuel prog cells` = (`types.size` + 1) ×
+(`cells.size` + 1). The checked runner confirms the invariant on every step of the corpus.
 
 **Open.**
 
-| Area | Open |
+| Area | Open, and what blocks it |
 | --- | --- |
-| Codecs | Aggregates, arrays, enums and newtypes in storage (with packing) and in memory: `storeState`/`loadState` and `storeBytes`/`loadBytes` iterate fields and variants with `for` loops over `zipIdx`/`zipExact`, which want rewriting as structural recursion first; the frame rule for every scalar kind but unpacked integers and for lanes (needs the lane's slot word law, which `put_low`/`put_high` give at the word) |
-| Preservation | Every `evalExpr` form but `Forward`; every statement kind and `Item` of `stepWork`; terminators; the composed theorem for `step` |
-| No-`malformed` | Not started |
+| Typing fuel | `hasType` spends one fuel level per aggregate part, and `EnvTyped` fixes the fuel at `typeFuel`: a value built from parts typed at that fuel (`AggregateMake`, `EnumMake`, `ArrayRepeat`, and so `define`) is not shown typed at it. Two fixes: recurse structurally on the value and spend fuel only on cell dereferences; or type cell references against a store typing (cell → type, from the roots and lane copies) instead of the cell's contents, which also removes the reference-chain fuel (`struct Node { next: view Node }` chains longer than `typeFuel`). Either is a change to `hasType` the statement-level proofs build on. |
+| Expressions | `Const` (needs `checkConst` ⇒ `constValue` typed; `checkConst` does not check element counts or child types against the type, so this is a checker gap first); `ScalarCast` (`castValue` through one-field products, which meets the fuel issue); `CodeRegionRef` (the checker allows any capability-free result type, the value is `.item`: a checker gap); `AggregateMake`, `EnumMake`, `ArrayRepeat`, `ProjectValue` at the invariant's fixed fuel (proved one level apart, above) |
+| Statements, items, terminators, `step` | Being proved on separate branches (statement kinds and items; terminators and frame transitions; no-`malformed`) |
+| Checker vs program | `IntWidths` and `EnumCounts` are hypotheses: `checkTypeTable` checks the widths but no lemma connects it yet. `MemWF` is decided by `memWF?` (`memWF?_sound`); it holds for every fixture (a test) and all 260 corpus programs, but `Program.check` does not include it |
+| Codecs | Aggregates in storage and transient storage (products with coalesced lanes, arrays, enums) and their frame rule; `readCell`/`writeCell` round-trip; `loadRef`/`storeRef` at an `entryLane` (a packed element goes through its codec's calls, which are machine steps, not a codec function) |
+| No-`malformed` | Being proved on a separate branch |
+
+**Proof patterns that worked.**
+
+* A run is taken apart with `runI_bind` (a successful `x >>= f` is a successful `x`, then `f`),
+  `runI_pure`, `runI_liftHost_inv` (a host operation) and the failure lemmas
+  (`runI_throw_ne`, `runI_throw_bind_ne`, `liftOp_error`), and put together with `runI_bind_ok`.
+  Name every intermediate hypothesis apart: `obtain ⟨.., h⟩ := runI_bind .. h` shadows `h`.
+* Unfold a definition one level with `unfold f at h` (or `conv => lhs; unfold f` to leave the
+  other side), then `simp only [typeInfo, expectSome, hty, pure_bind, hk]` with the table lookup
+  and the kind; destructure a `TypeInfo` (`obtain ⟨name, kind, ..⟩ := info`) when a match is on a
+  structure pattern such as `hasType`'s.
+* A typing rule is taken apart with `simp only [BodyCtx.expr, BodyCtx.valueTy,
+  BodyCtx.operandTy, hinfo, hsrc, pure_bind]` (after `cases` on the operand's `ValueInfo`), then
+  `checkThat_bind_ok` per check and `checkThat_ok` for the last.
+* Codecs over aggregates go by induction on fuel, with the fields' stores through a generic
+  `forM` lemma (`runI_forM_stores`) whose hypotheses are each part's store and that each part's
+  result survives the later parts' stores; a predicate on host states (`Stored`, `KeepsOutside`)
+  between the store and the load avoids reasoning about the load's intermediate states.
+* Laws are stated on runs from valid states with bounded words, slots modulo `2 ^ 256`, and
+  reads pure; lane arithmetic reduces modulo `2 ^ 256` with `Lane.get_mod`.
 
 ## Questions for the compiler
 

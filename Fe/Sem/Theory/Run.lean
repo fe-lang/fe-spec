@@ -213,3 +213,104 @@ theorem runI_liftOp {α : Type} (o : OpResult α) (st st' : InterpState) (r : ρ
     exact ⟨rfl, rfl, rfl⟩
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR
+
+/-- Typing at a fuel holds at every larger fuel: `hasType` and `refHasType` are monotone. -/
+theorem hasType_mono (prog : Program) (cells : Array (Option Value)) :
+    ∀ f, (∀ f', f ≤ f' → ∀ ty v, hasType prog cells f ty v = true → hasType prog cells f' ty v = true) ∧
+      (∀ f', f ≤ f' → ∀ target r, refHasType prog cells f target r = true →
+        refHasType prog cells f' target r = true)
+  | 0 => ⟨fun _ _ _ _ h => by simp [hasType] at h, fun _ _ _ _ h => by simp [refHasType] at h⟩
+  | f + 1 => by
+    obtain ⟨ih, ihr⟩ := hasType_mono prog cells f
+    refine ⟨fun f' hf ty v h => ?_, fun f' hf target r h => ?_⟩
+    · obtain ⟨g, rfl⟩ : ∃ g, f' = g + 1 := ⟨f' - 1, by omega⟩
+      have hfg : f ≤ g := by omega
+      cases hty : prog.types[ty]? with
+      | none => simp [hasType, hty] at h
+      | some info =>
+        obtain ⟨_, kind, _⟩ := info
+        cases kind <;> cases v <;> simp only [hasType, hty] at h ⊢ <;> try exact h
+        case capability.ref => exact ihr g hfg _ _ h
+        case enum.variant =>
+          revert h; split
+          · simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem]
+            exact fun ⟨hs, hall⟩ => ⟨hs, fun p hp => ih g hfg _ _ (hall p hp)⟩
+          · simp
+        all_goals
+          simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at h ⊢
+          exact ⟨h.1, fun p hp => ih g hfg _ _ (h.2 p hp)⟩
+    · obtain ⟨g, rfl⟩ : ∃ g, f' = g + 1 := ⟨f' - 1, by omega⟩
+      have hfg : f ≤ g := by omega
+      cases r with
+      | cell id path =>
+        simp only [refHasType] at h ⊢
+        revert h; split
+        · split
+          · exact ih g hfg _ _
+          · exact fun h => h
+          · exact fun h => h
+        · exact fun h => h
+        · exact fun h => h
+      | host => simpa [refHasType] using h
+      | entryLane => simpa [refHasType] using h
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- A successful read of a list of operands reads each from the frame, and changes nothing. -/
+theorem runI_values (fr : Frame) (r : ρ) :
+    ∀ (l : List Operand) (xs : List Value) (st st' : InterpState) (s s' : σ),
+      runI (l.mapM (fun o => fr.value o.value)) st r s = some (.ok (.ok (xs, st'), s')) →
+      st' = st ∧ s' = s ∧ xs.length = l.length ∧
+        ∀ i (h₁ : i < l.length) (h₂ : i < xs.length), fr.env[l[i].value]? = some (some xs[i])
+  | [], xs, st, st', s, s', h => by
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact ⟨rfl, rfl, rfl, fun _ h => nomatch h⟩
+  | o :: l, xs, st, st', s, s', h => by
+    rw [List.mapM_cons] at h
+    obtain ⟨x, st₁, s₁, hx, h₁⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ hx
+    obtain ⟨ys, st₂, s₂, hys, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h₁
+    obtain ⟨rfl, rfl, hlen, hall⟩ := runI_values fr r l ys _ _ _ _ hys
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+    refine ⟨rfl, rfl, by simp [hlen], fun i h₁ h₂ => ?_⟩
+    cases i with
+    | zero => exact he
+    | succ i => exact hall i (by simp at h₁; omega) (by simp at h₂; omega)
+
+/-- A successful check of a list of operands' types gives each operand's type. -/
+theorem operandTys_ok (c : BodyCtx) :
+    ∀ (l : List Operand) (tys : List TypeId), l.mapM c.operandTy = .ok tys →
+      tys.length = l.length ∧ ∀ i (h₁ : i < l.length) (h₂ : i < tys.length),
+        ∃ info, c.body.values[l[i].value]? = some info ∧ info.ty = tys[i]
+  | [], tys, h => by
+    simp [List.mapM_nil, pure, Except.pure] at h
+    subst h; exact ⟨rfl, fun _ h => nomatch h⟩
+  | o :: l, tys, h => by
+    rw [List.mapM_cons] at h
+    obtain ⟨t, ht, h₁⟩ := except_bind_ok h
+    obtain ⟨ts, hts, h₂⟩ := except_bind_ok h₁
+    simp [pure, Except.pure] at h₂
+    subst h₂
+    obtain ⟨hlen, hall⟩ := operandTys_ok c l ts hts
+    refine ⟨by simp [hlen], fun i h₁ h₂ => ?_⟩
+    cases i with
+    | zero =>
+      simp only [BodyCtx.operandTy, BodyCtx.valueTy] at ht
+      split at ht
+      · rename_i info hinfo
+        simp [pure, Except.pure] at ht
+        exact ⟨info, hinfo, ht⟩
+      · simp [throw, throwThe, MonadExceptOf.throw] at ht
+    | succ i => exact hall i (by simp at h₁; omega) (by simp at h₂; omega)
+
+end Fe.Sem

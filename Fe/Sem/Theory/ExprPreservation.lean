@@ -1,4 +1,5 @@
 import Fe.Sem.Theory.Run
+import Fe.Sem.Theory.CellCodec
 
 /-!
 # Preservation for expressions
@@ -269,5 +270,724 @@ theorem evalExpr_pointerCast (prog : Program) (host : Host ρ σ) (widths : IntW
   · obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest₂
     cases hv
     exact hasType_ptr _ _ _ _ hti _ _ (by rfl) _ (hasType_ptr_lt hat)
+
+/-- Every value the frame defines is of its type at typing fuel `f`. -/
+def EnvTypedAt (prog : Program) (cells : Array (Option Value)) (f : Nat) (fr : Frame) : Prop :=
+  ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → fr.body.values[i]? = some info →
+    hasType prog cells f info.ty x = true
+
+/-- `ArrayRepeat` gives an array of its length, each element the operand, of the element type:
+    typed one fuel level above the frame's values.  (At the invariant's fixed fuel `typeFuel` this
+    does not follow: an aggregate needs one level more than its parts; see `docs/design.md`.) -/
+theorem evalExpr_arrayRepeat (prog : Program) (host : Host ρ σ) (fr : Frame) (aty : TypeId)
+    (src : Operand) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.arrayRepeat aty src) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (hrun : runI (evalExpr prog host fr (.arrayRepeat aty src)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (f + 1) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+    obtain ⟨k, -, hrest⟩ := except_bind_ok hty
+    cases k <;> simp [checkThat, throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at hrest
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
+  obtain ⟨ai, hai, rfl⟩ : ∃ ai, prog.types[aty]? = some ai ∧ ai.kind = k := by
+    unfold kindOf at hk
+    split at hk
+    · rename_i i heq; cases hk; exact ⟨i, heq, rfl⟩
+    · simp [throw, throwThe, MonadExceptOf.throw] at hk
+  obtain ⟨aname, akind, _⟩ := ai
+  cases akind <;> simp only [checkThat, Bool.false_eq_true, ↓reduceIte] at hrest
+  all_goals first
+    | (simp [throw, throwThe, MonadExceptOf.throw] at hrest; done)
+    | skip
+  rename_i elem len
+  split at hrest
+  case isFalse => simp [throw, throwThe, MonadExceptOf.throw] at hrest
+  rename_i hok
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok
+  obtain ⟨rfl, rfl⟩ := hok
+  simp only [evalExpr] at hrun
+  obtain ⟨ti, st₁, s₁, hrunTi, hrest₁⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hti, rfl, rfl⟩ := typeInfo_run hrunTi
+  rw [hai] at hti
+  cases hti
+  simp only at hrest₁
+  obtain ⟨a, st₂, s₂, ha, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrest₁
+  obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ ha
+  have hat := henv _ _ _ he hsrc
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  simp only [hasType, hai]
+  rw [Bool.and_eq_true]
+  refine ⟨by simp, ?_⟩
+  rw [Array.all_eq_true_iff_forall_mem]
+  intro x hx
+  rw [(Array.mem_replicate.mp hx).2]
+  exact hat
+
+/-- The fields of an `AggregateMake`, read from the frame: each typed at fuel `f`, of the type
+    the typing rule gives it. -/
+theorem aggregate_fields (prog : Program) (fr : Frame) (name : String) (func : Func) (f : Nat)
+    (fields : Array Operand) (tys : Array TypeId)
+    (htys : fields.mapM (BodyCtx.mk prog name func fr.body).operandTy = .ok tys)
+    (cells : Array (Option Value)) (henv : EnvTypedAt prog cells f fr)
+    (st st' : InterpState) (r : ρ) (s s' : σ) (xs : Array Value)
+    (hrun : runI (fields.mapM (fun o => fr.value o.value)) st r s = some (.ok (.ok (xs, st'), s'))) :
+    st' = st ∧ s' = s ∧ tys.size = fields.size ∧ xs.size = fields.size ∧
+      ∀ i (h₁ : i < tys.size) (h₂ : i < xs.size), hasType prog cells f tys[i] xs[i] = true := by
+  rw [Array.mapM_eq_mapM_toList, map_eq_pure_bind] at htys hrun
+  obtain ⟨tysL, htysL, hp⟩ := except_bind_ok htys
+  simp only [pure, Except.pure, Except.ok.injEq] at hp
+  subst hp
+  obtain ⟨xsL, st₁, s₁, hxs, hp'⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp'
+  obtain ⟨rfl, rfl, hlen, hvals⟩ := runI_values fr r _ _ _ _ _ _ hxs
+  obtain ⟨hlen', htyl⟩ := operandTys_ok _ _ _ htysL
+  simp only [List.size_toArray, Array.length_toList] at hlen hlen' ⊢
+  refine ⟨trivial, trivial, hlen', hlen, fun i h₁ h₂ => ?_⟩
+  try simp only [List.size_toArray] at h₁ h₂
+  obtain ⟨vi, hvi, hvt⟩ := htyl i (by simp; omega) h₁
+  have he := hvals i (by simp; omega) h₂
+  simp only [List.getElem_toArray]
+  rw [← hvt]
+  exact henv _ _ _ he hvi
+
+/-- `AggregateMake` gives an aggregate of its type: an array of its length, or a product of its
+    fields' types, typed one fuel level above the frame's values. -/
+theorem evalExpr_aggregateMake (prog : Program) (host : Host ρ σ) (fr : Frame) (aty : TypeId)
+    (fields : Array Operand) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.aggregateMake aty fields) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (hrun : runI (evalExpr prog host fr (.aggregateMake aty fields)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (f + 1) info.ty v = true := by
+  simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
+  obtain ⟨tys, htys, hok⟩ := except_bind_ok hty
+  have hok := checkThat_ok hok
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok
+  obtain ⟨rfl, hshape⟩ := hok
+  simp only [evalExpr] at hrun
+  obtain ⟨xs, st₁, s₁, hxs, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  obtain ⟨rfl, rfl, htsz, hxsz, htyped⟩ :=
+    aggregate_fields prog fr name func f fields tys htys st.cells henv _ _ _ _ _ xs hxs
+  cases hk : kind? prog info.ty with
+  | none =>
+    simp [hk, productFields] at hshape
+  | some k =>
+  obtain ⟨ai, hai, hak⟩ := kind?_some hk
+  obtain ⟨aname, akind, _⟩ := ai
+  simp only at hak
+  subst hak
+  cases akind <;> simp only [hk, productFields, Option.some.injEq, Bool.and_eq_true, beq_iff_eq,
+    Array.all_eq_true, reduceCtorEq, Bool.false_eq_true] at hshape
+  case array elem len =>
+    obtain ⟨hlen, helem⟩ := hshape
+    simp only [hasType, hai, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+    refine ⟨by omega, fun i hi => ?_⟩
+    have := htyped i (by omega) hi
+    rw [show tys[i] = elem by simpa using helem i (by omega)] at this
+    exact this
+  case tuple fs | closure fs =>
+    subst hshape
+    simp only [hasType, hai, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+    refine ⟨by omega, fun i hi => ?_⟩
+    simp only [Array.getElem_zip]
+    simp only [Array.size_zip] at hi
+    exact htyped i (by omega) (by omega)
+  case struct fs =>
+    subst hshape
+    simp only [Array.size_map] at htsz
+    simp only [hasType, hai, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+    refine ⟨by omega, fun i hi => ?_⟩
+    simp only [Array.getElem_zip]
+    simp only [Array.size_zip] at hi
+    have := htyped i (by simp; omega) (by omega)
+    simpa using this
+
+/-- `EnumMake` gives a variant of its enum with its fields' types, typed one fuel level above the
+    frame's values. -/
+theorem evalExpr_enumMake (prog : Program) (host : Host ρ σ) (fr : Frame) (ety : TypeId)
+    (variant : Nat) (fields : Array Operand) (name : String) (func : Func) (result : ValueId)
+    (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.enumMake ety variant fields) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (hrun : runI (evalExpr prog host fr (.enumMake ety variant fields)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (f + 1) info.ty v = true := by
+  simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
+  obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
+  obtain ⟨ei, hei, rfl⟩ : ∃ ei, prog.types[ety]? = some ei ∧ ei.kind = k := by
+    unfold kindOf at hk
+    split at hk
+    · rename_i i heq; cases hk; exact ⟨i, heq, rfl⟩
+    · simp [throw, throwThe, MonadExceptOf.throw] at hk
+  obtain ⟨ename, ekind, _⟩ := ei
+  cases ekind <;> simp only [checkThat, Bool.false_eq_true, ↓reduceIte] at hrest
+  all_goals first
+    | (simp [throw, throwThe, MonadExceptOf.throw] at hrest; done)
+    | skip
+  rename_i variants
+  cases hv : variants[variant]? with
+  | none => simp [hv, throw, throwThe, MonadExceptOf.throw] at hrest
+  | some vinfo =>
+  simp only [hv] at hrest
+  obtain ⟨tys, htys, hok⟩ := except_bind_ok hrest
+  split at hok
+  case isFalse => simp [throw, throwThe, MonadExceptOf.throw] at hok
+  rename_i hok'
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok'
+  obtain ⟨rfl, hfields⟩ := hok'
+  simp only [evalExpr] at hrun
+  obtain ⟨xs, st₁, s₁, hxs, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hv', rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv'
+  obtain ⟨rfl, rfl, htsz, hxsz, htyped⟩ :=
+    aggregate_fields prog fr name func f fields tys htys st.cells henv _ _ _ _ _ xs hxs
+  subst hfields
+  simp only [hasType, hei, hv, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+  refine ⟨by omega, fun i hi => ?_⟩
+  simp only [Array.getElem_zip]
+  simp only [Array.size_zip] at hi
+  exact htyped i (by omega) (by omega)
+
+/-- A panic is no success. -/
+theorem runI_panic_ne {α : Type} (c : Nat) (st st' : InterpState) (r : ρ) (s s' : σ) (a : α) :
+    runI (liftHost (Fe.M.panic c) : InterpM ρ σ α) st r s ≠ some (.ok (.ok (a, st'), s')) := by
+  simp [runI_liftHost, runM, Fe.M.panic, Fe.M.fail, throw, throwThe, MonadExceptOf.throw,
+    ReaderT.run, StateT.run, ExceptT.run, ReaderT.bind, StateT.bind, ExceptT.bind, ExceptT.mk,
+    ExceptT.bindCont, StateT.lift, ExceptT.lift, bind, Option.bind, pure, ReaderT.pure,
+    StateT.pure, ExceptT.pure, monadLift, MonadLift.monadLift, liftM]
+
+/-- The tag of a value of an enum type is one of its variants. -/
+theorem tag_lt {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+    {info : TypeInfo} {variants : Array VariantInfo} (hty : prog.types[ty]? = some info)
+    (hk : info.kind = .enum variants) {v : Value} (h : hasType prog cells fuel ty v = true)
+    {st st' : InterpState} {r : ρ} {s s' : σ} {tag : Nat}
+    (hrun : runI (v.tag : InterpM ρ σ Nat) st r s = some (.ok (.ok (tag, st'), s'))) :
+    tag < variants.size := by
+  cases fuel with
+  | zero => simp [hasType] at h
+  | succ fuel =>
+    obtain ⟨_, kind, _⟩ := info
+    simp only at hk
+    subst hk
+    cases v <;> simp only [hasType, hty, Bool.false_eq_true] at h
+    simp only [Value.tag] at hrun
+    obtain ⟨hti, -, -⟩ := runI_pure _ _ _ _ _ _ _ hrun
+    subst hti
+    revert h; split
+    · rename_i heq; intro _; exact (Array.getElem?_eq_some_iff.mp heq).1
+    · simp
+
+/-- What a successful `get` reads, `reach` reaches. -/
+theorem reach_of_get : ∀ (path : List CellStep) (v x : Value), v.get path = .ok x →
+    v.reach path = some (some x)
+  | [], v, x, h => by
+    simp only [Value.get, pure, Except.pure, Except.ok.injEq] at h; subst h; rfl
+  | step :: rest, v, x, h => by
+    cases v <;> cases step <;> simp only [Value.get, Value.reach, throw, throwThe,
+      MonadExceptOf.throw, reduceCtorEq] at h ⊢
+    all_goals first
+      | (split at h
+         · rename_i f hf; simp only [hf]; exact reach_of_get rest f x h
+         · simp at h)
+      | (split at h
+         · rename_i heq
+           simp only [heq, ↓reduceIte]
+           split at h
+           · rename_i f hf; simp only [hf]; exact reach_of_get rest f x h
+           · simp at h
+         · simp at h)
+
+/-- A successful `readCell` reads a part of a cell that holds a value. -/
+theorem readCell_inv (id : Nat) (path : List CellStep) (st st' : InterpState) (r : ρ) (s s' : σ)
+    (x : Value) (h : runI (readCell id path : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s'))) :
+    ∃ w, st.cells[id]? = some (some w) ∧ w.get path = .ok x := by
+  unfold readCell at h
+  rw [runI_bind_ok _ _ _ _ _ _ _ _ (runI_get st r s)] at h
+  split at h
+  · rename_i w hw
+    obtain ⟨hg, -, -⟩ := runI_expect _ _ _ _ _ _ _ h
+    exact ⟨w, hw, hg⟩
+  · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+  · exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+
+/-- What `loadEnumTag` reads of a host location or a packed element passed the range check; of
+    a cell, it is the tag of the value there. -/
+theorem loadEnumTag_lt (prog : Program) (host : Host ρ σ) (r : Ref) (target : TypeId)
+    (ti : TypeInfo) (variants : Array VariantInfo) (hti : prog.types[target]? = some ti)
+    (htk : ti.kind = .enum variants) (cells : Array (Option Value)) (fuel : Nat)
+    (hr : refHasType prog cells (fuel + 1) target r = true)
+    (st st' : InterpState) (rr : ρ) (s s' : σ) (hcells : st.cells = cells) (tag : Nat)
+    (h : runI (loadEnumTag prog host r target) st rr s = some (.ok (.ok (tag, st'), s'))) :
+    tag < variants.size := by
+  unfold loadEnumTag at h
+  simp only [typeInfo, expectSome, hti, pure_bind, htk] at h
+  cases r with
+  | cell id path =>
+    simp only at h
+    -- `return` leaves the block with the cell value's tag.
+    obtain ⟨x, st₁, s₁, hx, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨w, hw, hg⟩ := readCell_inv _ _ _ _ _ _ _ _ hx
+    simp only [refHasType, ← hcells, hw, reach_of_get _ _ _ hg] at hr
+    exact tag_lt hti htk hr hrest
+  | host space addr lane =>
+    have checked : ∀ {α : Type} (x : InterpM ρ σ α) (g : α → Nat) (st₀ : InterpState) (s₀ : σ),
+        runI (do let a ← x; if g a < variants.size then pure (g a) else liftHost (Fe.M.panic 0x21))
+          st₀ rr s₀ = some (.ok (.ok (tag, st'), s')) → tag < variants.size := by
+      intro α x g st₀ s₀ hx
+      obtain ⟨a, st₁, s₁, -, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hx
+      split at hrest
+      · obtain ⟨rfl, -, -⟩ := runI_pure _ _ _ _ _ _ _ hrest; assumption
+      · exact absurd hrest (runI_panic_ne _ _ _ _ _ _ _)
+    cases space <;> simp only at h
+    case storage | transient => exact checked _ _ _ _ h
+    all_goals
+      obtain ⟨layout, st₁, s₁, -, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
+      split at hrest
+      · exact checked _ _ _ _ hrest
+      · simp only [unsupported] at hrest; exact absurd hrest (runI_throw_bind_ne _ _ _ _ _ _ _ _)
+  | entryLane =>
+    simp only [unsupported] at h
+    exact absurd h (runI_throw_bind_ne _ _ _ _ _ _ _ _)
+
+/-- Every enum of the table has at most `2 ^ 64` variants (`enum_tag_bits` gives at most 64). -/
+def EnumCounts (prog : Program) : Prop :=
+  ∀ (ty : TypeId) info variants, prog.types[ty]? = some info → info.kind = .enum variants →
+    variants.size ≤ 2 ^ 64
+
+theorem tagBits_bound (n : Nat) (h : n ≤ 2 ^ 64) : n ≤ 2 ^ BodyCtx.tagBits n := by
+  simp only [BodyCtx.tagBits]
+  by_cases h1 : n - 1 < 2 ^ 8
+  · simp only [h1, ↓reduceIte]; omega
+  · by_cases h2 : n - 1 < 2 ^ 16
+    · simp only [h1, h2, ↓reduceIte]; omega
+    · by_cases h3 : n - 1 < 2 ^ 32
+      · simp only [h1, h2, h3, ↓reduceIte]; omega
+      · simp only [h1, h2, h3, ↓reduceIte]; omega
+
+theorem fits_unsigned (bits : Nat) (n : Nat) (h : n < 2 ^ bits) :
+    (⟨bits, false⟩ : IntTy).fits (n : Int) = true := by
+  rw [IntTy.fits_iff]
+  simp only [IntTy.min, IntTy.max, Bool.false_eq_true, ↓reduceIte]
+  have : (n : Int) < 2 ^ bits := by exact_mod_cast h
+  omega
+
+/-- `GetEnumTag` gives the variant of its operand as an integer of `enum_tag_ty`: of a value, its
+    tag; through an access, the tag read (in range, as `loadEnumTag` checks). -/
+theorem evalExpr_getEnumTag (prog : Program) (host : Host ρ σ) (counts : EnumCounts prog)
+    (fr : Frame) (src : Operand) (name : String) (func : Func) (result : ValueId)
+    (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.getEnumTag src) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (henv : EnvTyped prog st.cells fr)
+    (hrun : runI (evalExpr prog host fr (.getEnumTag src)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  obtain ⟨k, hk, hrest⟩ := except_bind_ok hty
+  obtain ⟨ei, hei, rfl⟩ : ∃ ei, prog.types[capTarget prog srcInfo.ty]? = some ei ∧ ei.kind = k := by
+    unfold kindOf at hk
+    split at hk
+    · rename_i i heq; cases hk; exact ⟨i, heq, rfl⟩
+    · simp [throw, throwThe, MonadExceptOf.throw] at hk
+  obtain ⟨ename, ekind, _⟩ := ei
+  cases ekind <;> simp only [Bool.false_eq_true] at hrest
+  all_goals first
+    | (simp [checkThat, throw, throwThe, MonadExceptOf.throw] at hrest; done)
+    | skip
+  rename_i variants
+  have hres := checkThat_ok hrest
+  have hres' : kind? prog info.ty = some (.int (BodyCtx.tagBits variants.size) false) := by simpa using hres
+  obtain ⟨ri, hri, hrk⟩ := kind?_some hres'
+  -- The tag is one of the variants.
+  simp only [evalExpr] at hrun
+  obtain ⟨tag, st₁, s₁, htag, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  have hlt : tag < variants.size := by
+    unfold enumTag at htag
+    obtain ⟨a, st₂, s₂, ha, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ htag
+    obtain ⟨hat, rfl, rfl⟩ := value_typed henv ha hsrc
+    rw [valueTy_eq fr hsrc, pure_bind] at h₂
+    obtain ⟨ti, st₃, s₃, hti, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    obtain ⟨hti', rfl, rfl⟩ := typeInfo_run hti
+    obtain ⟨n, hn⟩ : ∃ n, typeFuel prog _ = n + 1 := typeFuel_succ prog _
+    rw [hn] at hat
+    obtain ⟨tname, tkind, _⟩ := ti
+    cases tkind
+    case capability kind target =>
+      have hcap : capTarget prog srcInfo.ty = target := by simp [capTarget, hti']
+      rw [hcap] at hei
+      cases a with
+      | ref rf =>
+        simp only [hasType, hti'] at hat
+        cases n with
+        | zero => simp [refHasType] at hat
+        | succ n =>
+          exact loadEnumTag_lt prog host rf target _ variants hei rfl _ n hat _ _ _ _ _ rfl _ h₃
+      | _ => simp [hasType, hti'] at hat
+    all_goals
+      have hcap : capTarget prog srcInfo.ty = srcInfo.ty := by simp [capTarget, hti']
+      rw [hcap] at hei
+      exact tag_lt hei rfl (by rw [← hn] at hat; exact hat) h₃
+  exact hasType_int_fuel _ _ _ ri _ _ hri hrk _
+    (fits_unsigned _ _ (Nat.lt_of_lt_of_le hlt (tagBits_bound _ (counts _ _ _ hei rfl))))
+
+theorem zip_all_transfer {α β γ : Type} (xs : Array α) (ys : Array β) (zs : Array γ)
+    (p : α × γ → Bool) (q : β × γ → Bool) (hsize : xs.size = ys.size)
+    (hpq : ∀ i (hx : i < xs.size) (hy : i < ys.size) (hz : i < zs.size),
+      p (xs[i], zs[i]) = true → q (ys[i], zs[i]) = true)
+    (h : (xs.zip zs).all p = true) : (ys.zip zs).all q = true := by
+  rw [Array.all_eq_true] at h ⊢
+  intro i hi
+  simp only [Array.size_zip] at hi
+  have := h i (by simp only [Array.size_zip]; omega)
+  simp only [Array.getElem_zip] at this ⊢
+  exact hpq i (by omega) (by omega) (by omega) this
+
+/-- A value of a type is a value of every type of its shape (`sameShape`), at the same fuel. -/
+theorem hasType_sameShape (prog : Program) (cells : Array (Option Value)) (c : BodyCtx)
+    (hc : c.prog = prog) :
+    ∀ g f a b v, c.sameShape g a b = true → hasType prog cells f a v = true →
+      hasType prog cells f b v = true
+  | 0, _, _, _, _, h, _ => by simp [BodyCtx.sameShape] at h
+  | g + 1, f, a, b, v, h, hv => by
+    unfold BodyCtx.sameShape at h
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | h
+    · exact hv
+    cases f with
+    | zero => simp [hasType] at hv
+    | succ f =>
+    subst hc
+    cases ha : c.prog.types[a]? with
+    | none => simp [hasType, ha] at hv
+    | some ia =>
+    cases hb : c.prog.types[b]? with
+    | none => simp [kind?, hb] at h
+    | some ib =>
+    obtain ⟨_, ka, _⟩ := ia
+    obtain ⟨_, kb, _⟩ := ib
+    simp only [kind?, ha, hb, Option.map_some] at h
+    cases ka <;> cases kb <;> simp only [Bool.and_eq_true, beq_iff_eq, reduceCtorEq,
+      Bool.false_eq_true] at h
+    case bool.bool | item.item => cases v <;> simp_all [hasType]
+    case string.string | ptr.ptr => subst h; cases v <;> simp_all [hasType]
+    case int.int => obtain ⟨rfl, rfl⟩ := h; cases v <;> simp_all [hasType]
+    case capability.capability k x l y =>
+      obtain ⟨rfl, hs⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      rename_i rf
+      cases f with
+      | zero => simp [refHasType] at hv
+      | succ f =>
+      cases rf with
+      | cell id path =>
+        simp only [refHasType] at hv ⊢
+        revert hv; split
+        · split
+          · exact hasType_sameShape c.prog cells c rfl g f x y _ hs
+          · exact fun h => h
+          · exact fun h => h
+        · exact fun h => h
+        · exact fun h => h
+      | host => simpa [refHasType] using hv
+      | entryLane => simpa [refHasType] using hv
+    case array.array e n f' m =>
+      obtain ⟨rfl, hs⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv ⊢
+      exact ⟨hv.1, fun x hx => hasType_sameShape c.prog cells c rfl g f e f' x hs (hv.2 x hx)⟩
+    case tuple.tuple xs ys | closure.closure xs ys =>
+      obtain ⟨hsz, hall⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      simp only [Bool.and_eq_true, beq_iff_eq] at hv ⊢
+      refine ⟨by omega, zip_all_transfer _ _ _ _ _ hsz (fun i hx hy hz hp => ?_) hv.2⟩
+      rw [Array.all_eq_true] at hall
+      have := hall i (by simp only [Array.size_zip]; omega)
+      simp only [Array.getElem_zip] at this
+      exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+    case struct.struct xs ys =>
+      obtain ⟨hsz, hall⟩ := h
+      simp only [Array.size_map] at hsz
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      simp only [Bool.and_eq_true, beq_iff_eq] at hv ⊢
+      refine ⟨by omega, zip_all_transfer _ _ _ _ _ hsz (fun i hx hy hz hp => ?_) hv.2⟩
+      rw [Array.all_eq_true] at hall
+      have := hall i (by simp only [Array.size_zip, Array.size_map]; omega)
+      simp only [Array.getElem_zip, Array.getElem_map] at this
+      exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+    case enum.enum xs ys =>
+      obtain ⟨hsz, hall⟩ := h
+      cases v <;> simp only [hasType, ha, hb, Bool.false_eq_true] at hv ⊢
+      rename_i i vals
+      rw [Array.all_eq_true] at hall
+      revert hv
+      cases hx : xs[i]? with
+      | none => simp
+      | some xv =>
+        obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hx
+        have hy : ys[i]? = some ys[i] := Array.getElem?_eq_getElem (by omega)
+        simp only [hy, Bool.and_eq_true, beq_iff_eq]
+        intro ⟨hvs, hvall⟩
+        have := hall i (by simp only [Array.size_zip]; omega)
+        simp only [Array.getElem_zip, Bool.and_eq_true, beq_iff_eq] at this
+        obtain ⟨hfs, hfall⟩ := this
+        refine ⟨by omega, zip_all_transfer _ _ _ _ _ hfs (fun j hx' hy' hz hp => ?_) hvall⟩
+        rw [Array.all_eq_true] at hfall
+        have := hfall j (by simp only [Array.size_zip]; omega)
+        simp only [Array.getElem_zip] at this
+        exact hasType_sameShape c.prog cells c rfl g f _ _ _ this hp
+
+/-- `StructuralRepack` forwards its source, which is of the result's type: the typing rule makes
+    the two types of one shape. -/
+theorem evalExpr_structuralRepack (prog : Program) (host : Host ρ σ) (fr : Frame) (src : Operand)
+    (mapping : Array RepackField) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.structuralRepack src mapping) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (henv : EnvTyped prog st.cells fr)
+    (hrun : runI (evalExpr prog host fr (.structuralRepack src mapping)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind] at hty
+  have hshape := checkThat_ok hty
+  simp only [evalExpr] at hrun
+  obtain ⟨a, st₁, s₁, ha, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hat, rfl, rfl⟩ := value_typed henv ha hsrc
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  exact hasType_sameShape prog _ _ rfl _ _ _ _ _ hshape hat
+
+/-- One step of a projection: the part a step reaches of a value typed at `f + 1` is typed at
+    `f`, at the type `stepTy` gives the step. -/
+theorem projectValue_step (prog : Program) (fr : Frame) (name : String) (func : Func)
+    (cells : Array (Option Value)) (f : Nat) (ty ty' : TypeId) (step : Step) (v x : Value)
+    (hstep : (BodyCtx.mk prog name func fr.body).stepTy ty step = .ok ty')
+    (hv : hasType prog cells (f + 1) ty v = true)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (projectValue fr v step : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s'))) :
+    hasType prog cells f ty' x = true ∧ st' = st ∧ s' = s := by
+  cases hty : prog.types[ty]? with
+  | none => simp [hasType, hty] at hv
+  | some info =>
+  obtain ⟨iname, kind, _⟩ := info
+  have expectSome_run : ∀ {α : Type} (w : String) (o : Option α) (a : α) (st₀ st₁ : InterpState)
+      (s₀ s₁ : σ), runI (expectSome w o : InterpM ρ σ α) st₀ r s₀ = some (.ok (.ok (a, st₁), s₁)) →
+      o = some a ∧ st₁ = st₀ ∧ s₁ = s₀ := by
+    intro α w o a st₀ st₁ s₀ s₁ hr
+    cases o with
+    | none => exact absurd hr (runI_throw_ne _ _ _ _ _ _ _)
+    | some b =>
+      obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hr
+      exact ⟨rfl, rfl, rfl⟩
+  cases step with
+  | field i =>
+    simp only [BodyCtx.stepTy, productFields, kind?, hty, Option.map_some] at hstep
+    cases kind <;> simp only [throw, throwThe, MonadExceptOf.throw, BodyCtx.fail, reduceCtorEq] at hstep
+    all_goals first
+      | (simp at hstep; done)
+      | skip
+    all_goals
+      revert hstep; split
+      · rename_i t ht
+        intro hstep
+        simp only [pure, Except.pure, Except.ok.injEq] at hstep
+        subst hstep
+        cases v <;> simp only [hasType, hty, Bool.false_eq_true] at hv
+        all_goals first
+          | (simp only [projectValue, malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _))
+          | skip
+        rename_i xs
+        simp only [projectValue] at h
+        obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h
+        simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true] at hv
+        obtain ⟨hsz, hall⟩ := hv
+        obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hx
+        refine ⟨?_, rfl, rfl⟩
+        try simp only [Array.getElem?_map, Option.map_eq_some_iff] at ht
+        first
+          | (obtain ⟨hfi, rfl⟩ := Array.getElem?_eq_some_iff.mp ht
+             have := hall i (by simp only [Array.size_zip]; omega)
+             simpa [Array.getElem_zip] using this)
+          | (obtain ⟨fi, hfi, rfl⟩ := ht
+             obtain ⟨hfi', rfl⟩ := Array.getElem?_eq_some_iff.mp hfi
+             have := hall i (by simp only [Array.size_zip]; omega)
+             simpa [Array.getElem_zip] using this)
+      · simp
+  | variantField vr i =>
+    simp only [BodyCtx.stepTy, kindOf, hty, pure_bind] at hstep
+    cases kind <;> simp only [BodyCtx.fail, throw, throwThe, MonadExceptOf.throw, reduceCtorEq] at hstep
+    all_goals first
+      | (simp at hstep; done)
+      | skip
+    rename_i variants
+    revert hstep; split
+    · rename_i t ht
+      intro hstep
+      simp only [pure, Except.pure, Except.ok.injEq] at hstep
+      subst hstep
+      cases v <;> simp only [hasType, hty, Bool.false_eq_true] at hv
+      all_goals first
+        | (simp only [projectValue, malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _))
+        | skip
+      rename_i idx xs
+      simp only [projectValue] at h
+      split at h
+      · rename_i hidx
+        simp only [beq_iff_eq] at hidx
+        subst hidx
+        obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h
+        refine ⟨?_, rfl, rfl⟩
+        cases hvar : variants[idx]? with
+        | none => simp [hvar, bind] at ht
+        | some variant =>
+        have hfi : variant.fields[i]? = some t := by simpa [hvar, bind] using ht
+        simp only [hvar, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true] at hv
+        obtain ⟨hsz, hall⟩ := hv
+        obtain ⟨hi, rfl⟩ := Array.getElem?_eq_some_iff.mp hx
+        obtain ⟨hfi', rfl⟩ := Array.getElem?_eq_some_iff.mp hfi
+        have := hall i (by simp only [Array.size_zip]; omega)
+        simpa [Array.getElem_zip] using this
+      · simp only [malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+    · simp
+  | index index =>
+    simp only [BodyCtx.stepTy, kindOf, hty, pure_bind] at hstep
+    cases kind <;> simp only [BodyCtx.fail, throw, throwThe, MonadExceptOf.throw, reduceCtorEq] at hstep
+    all_goals first
+      | (simp at hstep; done)
+      | skip
+    rename_i elem len
+    have hte : ty' = elem := by
+      cases index with
+      | const k =>
+        obtain ⟨u, -, h2⟩ := except_bind_ok hstep
+        simpa [pure, Except.pure] using h2.symm
+      | value w =>
+        obtain ⟨ity, -, h2⟩ := except_bind_ok hstep
+        obtain ⟨u, -, h3⟩ := except_bind_ok h2
+        simpa [pure, Except.pure] using h3.symm
+    subst hte
+    cases v <;> simp only [hasType, hty, Bool.false_eq_true] at hv
+    all_goals first
+      | (simp only [projectValue, malformed] at h; exact absurd h (runI_throw_ne _ _ _ _ _ _ _))
+      | skip
+    rename_i xs
+    simp only [projectValue] at h
+    obtain ⟨j, st₁, s₁, hj, h'⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    -- The index is read from the frame and changes nothing.
+    have hj' : st₁ = st ∧ s₁ = s := by
+      cases index with
+      | const k =>
+        obtain ⟨-, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hj; exact ⟨rfl, rfl⟩
+      | value w =>
+        simp only [projectValue.indexValue] at hj
+        obtain ⟨a, st₂, s₂, ha, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hj
+        obtain ⟨-, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ ha
+        cases a <;> simp only [malformed] at hrest
+        all_goals first
+          | exact absurd hrest (runI_throw_ne _ _ _ _ _ _ _)
+          | skip
+        split at hrest
+        · obtain ⟨-, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrest; exact ⟨rfl, rfl⟩
+        · exact absurd hrest (runI_throw_ne _ _ _ _ _ _ _)
+    obtain ⟨rfl, rfl⟩ := hj'
+    obtain ⟨hx, rfl, rfl⟩ := expectSome_run _ _ _ _ _ _ _ h'
+    refine ⟨?_, rfl, rfl⟩
+    simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at hv
+    exact hv.2 _ (Array.mem_of_getElem? hx)
+  | entry key =>
+    simp only [projectValue] at h
+    cases v <;> simp only [unsupported] at h <;> exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+
+/-- A projection along a path: the part a path reaches of a value typed at `f + path.length` is
+    typed at `f`, at the type `pathTy` gives the path. -/
+theorem projectValue_path (prog : Program) (fr : Frame) (name : String) (func : Func)
+    (cells : Array (Option Value)) (r : ρ) :
+    ∀ (l : List Step) (f : Nat) (ty ty' : TypeId) (v x : Value) (st st' : InterpState) (s s' : σ),
+      l.foldlM (BodyCtx.mk prog name func fr.body).stepTy ty = .ok ty' →
+      hasType prog cells (f + l.length) ty v = true →
+      runI (l.foldlM (projectValue fr) v : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st'), s')) →
+      hasType prog cells f ty' x = true ∧ st' = st ∧ s' = s
+  | [], f, ty, ty', v, x, st, st', s, s', hp, hv, h => by
+    simp only [List.foldlM_nil, pure, Except.pure, Except.ok.injEq] at hp
+    subst hp
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact ⟨hv, rfl, rfl⟩
+  | step :: l, f, ty, ty', v, x, st, st', s, s', hp, hv, h => by
+    rw [List.foldlM_cons] at hp h
+    obtain ⟨ty₁, h₁, h₂⟩ := except_bind_ok hp
+    obtain ⟨y, st₁, s₁, hy, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    rw [List.length_cons, show f + (l.length + 1) = (f + l.length) + 1 by omega] at hv
+    obtain ⟨hyt, rfl, rfl⟩ := projectValue_step prog fr name func cells _ ty ty₁ step v y h₁ hv _ _ _ _ _ hy
+    exact projectValue_path prog fr name func cells r l f ty₁ ty' y x _ _ _ _ h₂ hyt hrest
+
+/-- `ProjectValue` gives a value of its result's type, typed `path.size` fuel levels below the
+    frame's values. -/
+theorem evalExpr_projectValue (prog : Program) (host : Host ρ σ) (fr : Frame) (src : Operand)
+    (path : Path) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.projectValue src path) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells (f + path.size) fr)
+    (hrun : runI (evalExpr prog host fr (.projectValue src path)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells f info.ty v = true := by
+  cases hsrc : fr.body.values[src.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some srcInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hsrc, pure_bind,
+    BodyCtx.pathTy] at hty
+  obtain ⟨ty', hp, hok⟩ := except_bind_ok hty
+  have hok := checkThat_ok hok
+  simp only [beq_iff_eq] at hok
+  subst hok
+  simp only [evalExpr] at hrun
+  obtain ⟨a, st₁, s₁, ha, h₁⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨he, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ ha
+  have hat := henv _ _ _ he hsrc
+  obtain ⟨x, st₂, s₂, hx, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h₁
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
+  cases hv
+  rw [← Array.foldlM_toList] at hx
+  rw [← Array.length_toList] at hat
+  obtain ⟨hres, rfl, rfl⟩ := projectValue_path prog fr name func _ r path.toList f _ _ a _ _ _ _ _ hp hat hx
+  exact hres
+
+/-- A place expression or a call is no value `evalExpr` gives: the machine runs those as work
+    items, and `evalExpr` of one fails. -/
+theorem evalExpr_not_value (prog : Program) (host : Host ρ σ) (fr : Frame) (e : Expr)
+    (he : (∃ p m, e = .load p m) ∨ (∃ p k m, e = .borrow p k m) ∨ (∃ p m, e = .makeView p m) ∨
+      (∃ a b c d, e = .call a b c d))
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ) :
+    runI (evalExpr prog host fr e) st r s ≠ some (.ok (.ok ((v, fr'), st'), s')) := by
+  rcases he with ⟨_, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;>
+    simp only [evalExpr, malformed] <;> exact runI_throw_ne _ _ _ _ _ _ _
 
 end Fe.Sem
