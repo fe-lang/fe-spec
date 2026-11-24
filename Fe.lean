@@ -16,3 +16,8 @@ import Fe.Host.Keccak
 import Fe.Host.Reference
 import Fe.Host.Sha256
 import Fe.Sem.Bounded
+import Fe.IR.Check
+import Fe.Sem.Typing
+import Fe.Sem.Theory.Int
+import Fe.Sem.Theory.Value
+import Fe.Sem.Theory.Codec

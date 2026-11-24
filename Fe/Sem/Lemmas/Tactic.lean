@@ -103,7 +103,7 @@ macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, 
   -- the machine
   execStatement, statementWork, stepWork, enter, projectValue, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
   Frame.define, Frame.next, Frame.applyFlags, typeInfo, intTyOf, intTy?, constValue,
-  binaryValue, unaryValue, liftOp, materialize, enumValue, zipExact,
+  binaryValue, unaryValue, liftOp, materialize, enumTag, Value.tag, loadEnumTag, zipExact,
   -- (not `intrinsic` or `peelScalar`: Lean cannot generate the equations of their matches on
   -- array literals, `#[a, b]`, so `simp` fails on them; see docs/design.md)
   -- places and cells

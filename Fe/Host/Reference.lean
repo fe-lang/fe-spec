@@ -168,8 +168,13 @@ def host : Host Env World where
       | _, some (_, .returns data) => (true, data)
       | _, some (_, .reverts data) => (false, data)
       | _, none => (true, ByteArray.empty)
+    -- The call's input and output areas are memory the call touches, as the EVM expands it.
+    let touch := fun (memory : ByteArray) (offset len : Nat) =>
+      if len == 0 || offset + len ≤ memory.size then memory
+      else memory ++ ⟨Array.replicate (offset + len - memory.size) 0⟩
     modify fun w => { w with
-      memory := write w.memory retOffset (output.extract 0 (min retLen output.size)),
+      memory := write (touch (touch w.memory argsOffset argsLen) retOffset retLen) retOffset
+        (output.extract 0 (min retLen output.size)),
       returnData := output }
     pure (some (if success then 1 else 0))
   createAccount _ _ := pure none
@@ -182,6 +187,6 @@ def host : Host Env World where
       let code := env.code
       let found := (List.range (code.size + 1 - creation.size)).find? fun i =>
         code.extract i (i + creation.size) == creation
-      pure (some (found.getD code.size, creation.size))
+      pure (found.map (·, creation.size))
 
 end Fe.Host.Reference

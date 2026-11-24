@@ -1,4 +1,5 @@
 import Fe.IR.Json
+import Fe.IR.Check
 import Fe.Sem.Bounded
 import Fe.Host.Reference
 

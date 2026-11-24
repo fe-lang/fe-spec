@@ -20,7 +20,7 @@ variable {ρ σ : Type}
 theorem loadState_int (prog : Program) (host : Host ρ σ) (fuel : Nat)
     (space : AddressSpace) (slot : Nat) (ty : TypeId) (info : TypeInfo) (bits : Nat)
     (signed : Bool) (h : prog.types[ty]? = some info) (hk : info.kind = .int bits signed) :
-    (loadState (M := InterpM ρ σ) prog host (fuel + 1) space slot none ty) =
+    (loadState prog host (fuel + 1) space slot none ty) =
       (do let w ← stateRead host space slot
           pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern (w % 2 ^ bits)))) := by
   simp only [loadState, typeInfo, h, expectSome_some, pure_bind, hk]
@@ -30,7 +30,7 @@ theorem storeState_int (prog : Program) (host : Host ρ σ) (fuel : Nat)
     (space : AddressSpace) (slot : Nat) (ty : TypeId) (info : TypeInfo) (bits : Nat)
     (signed : Bool) (n : Int) (h : prog.types[ty]? = some info)
     (hk : info.kind = .int bits signed) :
-    (storeState (M := InterpM ρ σ) prog host (fuel + 1) space slot none ty (.int n)) =
+    (storeState prog host (fuel + 1) space slot none ty (.int n)) =
       stateWrite host space slot ((⟨bits, signed⟩ : IntTy).pattern n) := by
   -- Lean generates no equations for `storeState` (a match on an array literal, `#[x]`), so
   -- it is unfolded definitionally, one level.

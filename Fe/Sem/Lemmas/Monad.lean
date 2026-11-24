@@ -120,11 +120,11 @@ variable {ρ σ α β : Type}
 /-! ## Cells -/
 
 @[simp, fe_sem] theorem go_newCell (v : Option Value) (s : InterpState) :
-    ((newCell (M := InterpM ρ σ) v).run s).run =
+    ((newCell v : InterpM ρ σ Nat).run s).run =
       pure (.ok (s.cells.size, { s with cells := s.cells.push v })) := rfl
 
 theorem go_readCell (id : Nat) (path : List CellStep) (s : InterpState) :
-    ((readCell (M := InterpM ρ σ) id path).run s).run =
+    ((readCell id path : InterpM ρ σ Value).run s).run =
       match s.cells[id]? with
       | some (some v) => ((expect (v.get path) : InterpM ρ σ Value).run s).run
       | some none => pure (.error (.malformed s!"read of cell {id} before it is initialized"))
@@ -135,14 +135,14 @@ theorem go_readCell (id : Nat) (path : List CellStep) (s : InterpState) :
 /-- A read of a cell that holds a value. -/
 @[simp, fe_sem] theorem go_readCell_some {id : Nat} {v : Value} (path : List CellStep) {s : InterpState}
     (h : s.cells[id]? = some (some v)) :
-    ((readCell (M := InterpM ρ σ) id path).run s).run =
+    ((readCell id path : InterpM ρ σ Value).run s).run =
       ((expect (v.get path) : InterpM ρ σ Value).run s).run := by
   rw [go_readCell, h]
 
 /-- A whole write of a cell. -/
 @[simp, fe_sem] theorem go_writeCell_nil {id : Nat} (x : Value) {s : InterpState}
     (h : id < s.cells.size) :
-    ((writeCell (M := InterpM ρ σ) id [] x).run s).run =
+    ((writeCell id [] x : InterpM ρ σ Unit).run s).run =
       pure (.ok ((), { s with cells := s.cells.set id (some x) h })) := by
   simp only [writeCell, go_bind, go_getThe, pure_bind, h, ↓reduceDIte]
   split <;> simp [Value.set] <;> rfl

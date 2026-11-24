@@ -586,7 +586,7 @@ def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
   version := 1
   target := ⟨"evm", 256⟩
   types := #[u256Info, stringInfo]
-  funcs := #[⟨"f", .body .func false false 0 (miniBody blocks values inputs roots)⟩]
+  funcs := #[⟨"f", true, .body .func false false 0 (miniBody blocks values inputs roots)⟩]
   contract := default
 
 def fieldProvider : RootInfo where
@@ -622,6 +622,70 @@ def malformedTests : TestM Unit := do
     (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
+  -- Definitions before uses (`checkDefinedBeforeUse`): v0 is a statement's result, v1 the
+  -- entry parameter.
+  let defined := fun (blocks : Array Block) =>
+    let body := miniBody blocks 2 #[] #[]
+    let value := { miniValue with definition := .statement 1 0 }
+    checkDefinedBeforeUse "f" { body with values := body.values.set! 0 value } matches .ok ()
+  let use : Terminator := .return (some ⟨0, .copy⟩)
+  check "a use on every path after its definition is accepted" (defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩,
+      ⟨#[], #[], use⟩]))
+  check "a use with no definition is rejected" (!defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  check "a use before its definition in a block is rejected" (!defined
+    (#[⟨#[], #[], .goto ⟨1, #[]⟩⟩, ⟨#[], #[⟨1, .end 0⟩, constant 0 (.int 0 ⟨1⟩)], ret⟩]))
+  check "a use defined on one path only is rejected" (!defined
+    (#[⟨#[], #[], .branch ⟨1, .copy⟩ ⟨1, #[]⟩ ⟨2, #[]⟩⟩,
+      ⟨#[], #[constant 0 (.int 0 ⟨1⟩)], .goto ⟨2, #[]⟩⟩, ⟨#[], #[], use⟩]))
+  -- Drops that can run, and bodies that cannot return (`checkExecutable`): f1 cannot return.
+  let executable := fun (mayReturn : Bool) (blocks : Array Block) =>
+    let p := mini blocks 2
+    let f := { p.funcs[0]! with mayReturn }
+    let p := { p with funcs := #[f, { f with name := "g", mayReturn := false }] }
+    checkExecutable p f (miniBody blocks 2 #[] #[]) matches .ok ()
+  let stop : Statement := ⟨0, .define 1 (.call "" 1 #[] #[])⟩
+  let drop : Statement := ⟨1, .drop (.value 0)⟩
+  check "a drop after a call that cannot return needs no elaboration" (executable true
+    #[⟨#[], #[stop, drop], ret⟩])
+  check "a drop before a call that cannot return needs elaboration" (!executable true
+    #[⟨#[], #[drop, stop], ret⟩])
+  check "a drop reached only past a call that cannot return needs no elaboration"
+    (executable true #[⟨#[], #[stop], .goto ⟨1, #[]⟩⟩, ⟨#[], #[drop], ret⟩])
+  check "a body that cannot return reaches no return" (!executable false #[⟨#[], #[], ret⟩])
+  check "a body that cannot return may end in a call that cannot" (executable false
+    #[⟨#[], #[stop], ret⟩])
+
+/-! ## Halts given views (code review 3, D5)
+
+`return_data` takes views of its offset and length; given views, it reads the scalars, as every
+other builtin does.  By hand: a slot holding 32, viewed for both, returns memory `[32, 64)`,
+whose first byte the body set to 9. -/
+
+def haltTests : TestM Unit := do
+  let viewTy : TypeInfo := { u256Info with name := "view u256", kind := .capability .view 0 }
+  let slot : Place := ⟨.root 0, #[], 0⟩
+  let statements : Array Statement := #[
+    ⟨0, .define 0 (.const (.value (.int 0 ⟨32⟩)))⟩,
+    ⟨1, .store slot ⟨0, .copy⟩⟩,
+    ⟨2, .define 1 (.makeView slot .read)⟩,
+    ⟨3, .define 3 (.const (.value (.int 0 ⟨9⟩)))⟩,
+    ⟨4, .define 4 (.call "" 2 #[⟨0, .copy⟩, ⟨3, .copy⟩] #[])⟩,
+    ⟨5, .define 2 (.call "" 1 #[⟨1, .copy⟩, ⟨1, .copy⟩] #[])⟩]
+  let body := miniBody #[⟨#[], statements, .return none⟩] 5 #[]
+    #[⟨.localSlot none, 0, .memory, true⟩]
+  let body := { body with values := body.values.set! 1 { miniValue with ty := 2 } }
+  let p : Program := { mini #[] 0 with
+    types := #[u256Info, stringInfo, viewTy]
+    funcs := #[⟨"f", true, .body .func false false 0 body⟩,
+      ⟨"return_data", false, .intrinsic (.builtin .ReturnData) #[2, 2] 0 #[]⟩,
+      ⟨"mstore8", true, .intrinsic (.builtin .Mstore8) #[0, 0] 0 #[]⟩] }
+  let expected : ByteArray := ⟨#[9] ++ Array.replicate 31 0⟩
+  check "return_data given views reads their scalars"
+    (match exec (callFunc p Reference.host 0 #[]) {} {} with
+      | .exit (.stop data _) => data == expected
+      | _ => false)
 
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 
@@ -666,6 +730,58 @@ def callTests : TestM Unit := do
       (call p (calldata 0x11 [6]) w { callees := [(6, .reverts (word 9))] }) (word 9))
   | o => check "trust init" false (describe o)
 
+/-! ## The second code review's scenarios (`tests/fixtures/ir/review2.fe`)
+
+By hand from the source: destructors run in order, each part read right before its destructor
+(`drops.rs`); a `SolArray<u8>` packs its elements into lanes its codec reads and writes. -/
+
+def review2Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review2.json"
+  let arm := fun (sig : String) (args : List Nat) => call p (calldata (sel sig) args) {}
+  check "array elements are destroyed in order" (reverts (arm "array()" []) (assertData "one"))
+    (describe (arm "array()" []))
+  check "fields are destroyed in order" (reverts (arm "fields(uint256)" [1]) (assertData "one"))
+  check "the second field" (reverts (arm "fields(uint256)" [0]) (assertData "two"))
+  check "a forgotten field is not destroyed" (stopsWith (arm "forgotten()" []) (word 0))
+    (describe (arm "forgotten()" []))
+  check "a payload is destroyed in its variant" (reverts (arm "option(bool)" [1]) (assertData "two"))
+  check "no payload, nothing destroyed" (stopsWith (arm "option(bool)" [0]) (word 0))
+  check "packed elements" (stopsWith (arm "push(uint8)" [7]) (word 2008))
+    (describe (arm "push(uint8)" [7]))
+  check "a mut borrow of a packed element" (stopsWith (arm "bump()" []) (word 6))
+    (describe (arm "bump()" []))
+  check "pop clears an element" (stopsWith (arm "pop()" []) (word 1001))
+    (describe (arm "pop()" []))
+
+/-! ## The third code review's scenarios (`tests/fixtures/ir/review3.fe`)
+
+By hand from the source.  `pds`'s elements lie in slot `0x1002`, `hs`'s in `0x1003`, `small` in
+slot 4 (`a` its low byte); `e`'s tag in slot 0 and its payload in slot 1. -/
+
+def review3Tests : TestM Unit := do
+  let p ← loadProgram "fixtures/review3.json"
+  let arm := fun (sig : String) (args : List Nat) (w : Reference.World) =>
+    call p (calldata (sel sig) args) w
+  let slot := fun (o : Outcome Empty) (n : Nat) => (stopWorld o).map (Reference.lookup ·.storage n)
+  let put := fun (old v : Nat) => arm "put(uint256,uint8)" [0, v] { storage := [(0x1002, old)] }
+  -- D1: the element a write replaces is read with the codec's `get` and destroyed.
+  check "a written element is stored" (slot (put 0 1) 0x1002 == some 1) (describe (put 0 1))
+  check "the element a write replaces is destroyed" (reverts (put 1 2) (assertData "one"))
+    (describe (put 1 2))
+  check "a destroyed element that does not revert" (slot (put 3 2) 0x1002 == some 2)
+  -- D2: the callee's halt stores back the caller's copies, the element's first; its `set`
+  -- halts again, and that halt ends the run: `small.a` is not stored back.
+  let both := arm "both(uint8)" [7] {}
+  check "a halt in a store-back of a halt" (stopsWith both (word 32 ++ word 32 ++ word 7)) (describe both)
+  check "the copies after it are not stored back" (slot both 4 == some 0 && slot both 0x1003 == some 0)
+  -- D3: the destruction of the value a write replaces reads its tag alone.
+  let replace := fun (tag payload : Nat) => arm "replace()" [] { storage := [(0, tag), (1, payload)] }
+  check "a destroyed variant without drop glue is not read" (stopsWith (replace 1 99) (word 0))
+    (describe (replace 1 99))
+  check "the variant written" (slot (replace 1 99) 0 == some 1 && slot (replace 1 99) 1 == some 0)
+  check "a destroyed variant with drop glue" (reverts (replace 0 1) (assertData "one"))
+  check "a destroyed tag out of range" (panics (replace 5 0) 0x21) (describe (replace 5 0))
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
@@ -678,10 +794,13 @@ def main : IO UInt32 := do
     loopsTests
     laneTests
     reviewTests
+    review2Tests
+    review3Tests
     immutablesTests
     callTests
     erc20Tests
     malformedTests
+    haltTests
     for (name, ok) in ← loadChecks do check name ok : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)
