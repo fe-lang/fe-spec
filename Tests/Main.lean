@@ -223,6 +223,22 @@ def codecProgram : Program := {
 def run' (m : InterpM Reference.Env Reference.World α) (world : Reference.World := {}) : Outcome α :=
   exec m {} world
 
+/-- A second effect argument at the place of a copy made for an earlier one is passed as the
+    earlier one was: into the copy, at the part of the packed element the place reaches (MIR's
+    `held` keeps the whole place). -/
+def heldCopyTests : TestM Unit := do
+  let place : Place := ⟨.root 0, #[.field 0], 0⟩
+  let arg : EffectArg := ⟨1, place, true, none, some .storage⟩
+  let passed : Ref := .cell 7 [.field 0]
+  let copy : LaneCopy := ⟨7, .entryLane .storage 3 0 0 0 1 [], 1⟩
+  let call : CallInProgress := ⟨0, 0, #[], arg, [], #[(0, passed)],
+    #[(place, passed, copy)]⟩
+  match run' (locateEffects codecProgram (default : Frame) call) with
+  | .ok ([.invoke _ _ _ effects _], _) _ =>
+    check "held copy keeps the part" ((repr effects).pretty == (repr #[(0, passed), (1, passed)]).pretty)
+      (repr effects |>.pretty)
+  | o => check "held copy keeps the part" false (describe o)
+
 def codecTests : TestM Unit := do
   let p := codecProgram
   let h := Reference.host
@@ -894,6 +910,7 @@ def main : IO UInt32 := do
     sha256Tests
     arithTests
     codecTests
+    heldCopyTests
     scalarStoreTests
     intsTests
     enumsTests

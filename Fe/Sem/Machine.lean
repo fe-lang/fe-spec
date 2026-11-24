@@ -77,9 +77,10 @@ structure CallInProgress where
   arg : EffectArg
   rest : List EffectArg
   /-- The effect arguments located so far, by provider, and the lane copies made for them, by
-      the place each copies. -/
+      the place each copies, with the reference passed for that place (into the copy, at the
+      part of a packed element the place reaches). -/
   effects : Array (Nat × Ref)
-  copies : Array (Place × LaneCopy)
+  copies : Array (Place × Ref × LaneCopy)
   deriving Repr, Inhabited
 
 /-- What a place is resolved for: the action of the statement that names it. -/
@@ -419,7 +420,7 @@ def packedLane? : Ref → Bool
 def workCopies (work : List Item) : Array LaneCopy :=
   work.foldl (init := #[]) fun acc item => acc ++ match item with
     | .walk _ _ _ (.effect call) | .located _ _ _ (.effect call) | .got _ (.effect call _) =>
-      call.copies.map (·.2)
+      call.copies.map (·.2.2)
     | .invoke _ _ _ _ copies => copies
     | .storeBacks copies => copies.toArray
     | .release copy => #[copy]
@@ -1059,16 +1060,17 @@ def wholeElement : Ref → InterpM ρ σ (Ref × TypeId)
   | r => malformed s!"no packed element: {repr r}"
 
 /-- The items that locate the effect arguments of `call` from `call.arg` on, then make the call.
-    The place of a copy made for an earlier argument is that copy again, located no more (MIR's
+    The place of a copy made for an earlier argument is passed as it was for that argument (into
+    the copy, at the part the place reaches), located no more (MIR's
     `held`, by place); any other place is located anew. -/
 def locateEffects (prog : Program) (fr : Frame) (call : CallInProgress) :
     InterpM ρ σ (List Item × Frame) := do
   match call.copies.find? (·.1 == call.arg.place) with
-  | some (_, copy) =>
-    let effects := call.effects.push (call.arg.bindingIdx, Ref.cell copy.cell [])
+  | some (_, passed, _) =>
+    let effects := call.effects.push (call.arg.bindingIdx, passed)
     match _h : call.rest with
     | next :: rest => locateEffects prog fr { call with effects, arg := next, rest }
-    | [] => pure ([.invoke call.result call.callee call.args effects (call.copies.map (·.2))], fr)
+    | [] => pure ([.invoke call.result call.callee call.args effects (call.copies.map (·.2.2))], fr)
   | none => do
     let (r, ty, steps, fr) ← placeBase prog fr call.arg.place
     pure ([.walk r ty steps (.effect call)], fr)
@@ -1081,11 +1083,11 @@ def nextEffect (prog : Program) (fr : Frame) (call : CallInProgress) (r : Ref)
   let call := { call with
     effects := call.effects.push (call.arg.bindingIdx, r),
     copies := match copy with
-      | some copy => call.copies.push (call.arg.place, copy)
+      | some copy => call.copies.push (call.arg.place, r, copy)
       | none => call.copies }
   match call.rest with
   | next :: rest => locateEffects prog fr { call with arg := next, rest }
-  | [] => pure ([.invoke call.result call.callee call.args call.effects (call.copies.map (·.2))], fr)
+  | [] => pure ([.invoke call.result call.callee call.args call.effects (call.copies.map (·.2.2))], fr)
 
 /-- The items after the place of a call's effect argument `call.arg` is located at `r`: a
     packed lane or element is passed as a copy (a `mut` one stored back when the call returns;
