@@ -285,3 +285,18 @@ namespace Fe.Sem
     (Except.error e >>= f) = Except.error e := rfl
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+/-- Cell numbers below the cells made after them. -/
+@[fe_sem] theorem lt_add_one_add_one (n : Nat) : n < n + 1 + 1 := by omega
+
+@[fe_sem] theorem lt_add_one_add_one_add_one (n : Nat) : n < n + 1 + 1 + 1 := by omega
+
+@[fe_sem] theorem add_one_lt_add_one_add_one_add_one (n : Nat) : n + 1 < n + 1 + 1 + 1 := by omega
+
+@[fe_sem] theorem add_one_ne_self (n : Nat) : (n + 1 = n) = False := by simp
+
+@[fe_sem] theorem self_ne_add_one (n : Nat) : (n = n + 1) = False := by simp
+
+end Fe.Sem

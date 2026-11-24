@@ -8,3 +8,4 @@ import Proofs.Ints.Narrow
 import Fe.Sem.Partial
 import Proofs.Enums
 import Proofs.ScalarStore
+import Proofs.Loops

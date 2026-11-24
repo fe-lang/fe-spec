@@ -90,7 +90,7 @@ macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, 
   fe_prog, fe_sem, pure_bind, bind_assoc, Option.bind_eq_bind, Option.bind_some,
   Bool.false_eq_true, Bool.true_and, Bool.and_true, Bool.and_false, Bool.false_and, Bool.not_true,
   Bool.not_false, and_self, and_true, true_and, and_false, false_and, not_true_eq_false,
-  not_false_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, beq_self_eq_true, decide_true, decide_false, ite_true, ite_false, dite_true, dite_false,
+  not_false_eq_true, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, bne_iff_ne, ne_eq, beq_self_eq_true, decide_true, decide_false, ite_true, ite_false, dite_true, dite_false,
   -- arrays and lists of literals
   Array.getElem?_setIfInBounds, Array.size_setIfInBounds, Array.getElem?_set, Array.size_set, Array.size_replicate, Array.getElem?_replicate,
   Array.size_push, Array.getElem?_push, Array.getElem_set, List.getElem?_toArray,
