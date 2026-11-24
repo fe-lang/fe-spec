@@ -1,12 +1,15 @@
 import Lean.Data.Json
-import Fe.IR.Program
+import Fe.IR.Library
 
 /-!
 # Reading a program from JSON
 
-The serializer (`crates/lean-export/src/ir.rs`) writes each constructor as Lean's derived
+The serializer (`crates/spec-ir/src/ir.rs`) writes each constructor as Lean's derived
 `FromJson` reads it: `{"ctor": {"arg": …}}`, or `"ctor"` for one without arguments.  An integer
-literal is a decimal string.
+literal is a decimal string.  Each type and function is an entry with a `key`, and a reference to
+one is `{"$ty": key}` or `{"$fn": key}`.  A contract's file holds its own entries, its library's
+file the others; `Program.link` lays out the two as one program and replaces each reference by
+the index of the entry it names, before the derived `FromJson` reads the result.
 -/
 
 namespace Fe.IR
@@ -35,14 +38,116 @@ deriving instance FromJson for Builtin, SaturatingOp, NumericOp, MetadataKind, I
   Contract, Target, Program
 
 /-- The version of the serialized format this reader reads (`IR_VERSION` of the serializer). -/
-def irVersion : Nat := 1
+def irVersion : Nat := 2
 
-/-- Parse a serialized program. -/
-def Program.ofJson (text : String) : Except String Program := do
-  let json ← Json.parse text
-  let program : Program ← fromJson? json
-  if program.version != irVersion then
-    throw s!"IR version {program.version}, this reader reads {irVersion}"
-  pure program
+namespace Link
+
+/-- `json` with each reference `{"$ty": key}` or `{"$fn": key}` replaced by the index `types` or
+    `funcs` gives `key`. -/
+partial def resolve (types funcs : Std.HashMap String Nat) : Json → Except String Json
+  | .arr elems => .arr <$> elems.mapM (resolve types funcs)
+  | .obj fields =>
+    match fields.toList with
+    | [("$ty", .str key)] => match types[key]? with
+      | some i => pure (.num i)
+      | none => throw s!"no type `{key}`"
+    | [("$fn", .str key)] => match funcs[key]? with
+      | some i => pure (.num i)
+      | none => throw s!"no function `{key}`"
+    | fields => Json.mkObj <$> fields.mapM fun (field, value) =>
+      return (field, ← resolve types funcs value)
+  | json => pure json
+
+/-- The entries of the table `table` of the file `file`. -/
+def table (file : Json) (table : String) : Except String (Array Json) :=
+  file.getObjValAs? (Array Json) table
+
+/-- The key of each entry, and the index of each key. -/
+def index (entries : Array Json) : Except String (Array String × Std.HashMap String Nat) := do
+  let keys ← entries.mapM (·.getObjValAs? String "key")
+  let mut ids : Std.HashMap String Nat := {}
+  for h : i in [0:keys.size] do
+    if ids.contains keys[i] then throw s!"two entries under the key `{keys[i]}`"
+    ids := ids.insert keys[i] i
+  pure (keys, ids)
+
+def checkVersion (what : String) (file : Json) : Except String Unit := do
+  let version ← file.getObjValAs? Nat "version"
+  if version != irVersion then
+    throw s!"{what}: IR version {version}, this reader reads {irVersion}"
+
+end Link
+
+open Link
+
+/-- A library file read: its tables, the key of each entry, and its provenance (`null` if it
+    records none). -/
+structure LibraryFile where
+  library : Library
+  typeKeys : Array String
+  funcKeys : Array String
+  provenance : Json
+
+/-- Read a library file: its references resolve to its own entries. -/
+def Library.ofJson (text : String) : Except String LibraryFile := do
+  let file ← Json.parse text
+  checkVersion "library" file
+  let (typeKeys, types) ← index (← table file "types")
+  let (funcKeys, funcs) ← index (← table file "funcs")
+  let tys ← (← table file "types").mapM (resolve types funcs)
+  let fns ← (← table file "funcs").mapM (resolve types funcs)
+  let library : Library := { types := ← tys.mapM fromJson?, funcs := ← fns.mapM fromJson? }
+  pure { library, typeKeys, funcKeys, provenance := file.getObjValD "provenance" }
+
+/-- A contract file linked against its library: the program, the key of each of its types and
+    functions by index (the library's first), and the contract file's provenance (`null` if it
+    records none). -/
+structure Linked where
+  program : Program
+  typeKeys : Array String
+  funcKeys : Array String
+  /-- The number of the library's types and functions, which come first. -/
+  libraryTypes : Nat
+  libraryFuncs : Nat
+  provenance : Json
+
+/-- Link the contract file `contract` against the library file `library`: the program's tables
+    are the library's entries, in the library file's order, followed by the contract's, and each
+    reference by key is the index of the entry with that key.  The two must be of this version
+    and for one target, and the contract file must record the library's provenance as the
+    provenance of its library. -/
+def Program.link (library contract : String) : Except String Linked := do
+  let lib ← Json.parse library
+  let file ← Json.parse contract
+  checkVersion "library" lib
+  checkVersion "contract" file
+  unless lib.getObjValD "target" == file.getObjValD "target" do
+    throw "the contract and the library are for different targets"
+  let libProvenance := lib.getObjValD "provenance"
+  let recorded := (file.getObjValD "provenance").getObjValD "library"
+  unless recorded == libProvenance do
+    throw s!"the contract was serialized with another library: it records {recorded.compress}, \
+      the library {libProvenance.compress}"
+  let (libTypes, libFuncs) := (← table lib "types", ← table lib "funcs")
+  let types := libTypes ++ (← table file "types")
+  let funcs := libFuncs ++ (← table file "funcs")
+  let (typeKeys, typeIds) ← index types
+  let (funcKeys, funcIds) ← index funcs
+  let resolved := Json.mkObj [
+    ("version", file.getObjValD "version"),
+    ("target", file.getObjValD "target"),
+    ("types", .arr (← types.mapM (resolve typeIds funcIds))),
+    ("funcs", .arr (← funcs.mapM (resolve typeIds funcIds))),
+    ("contract", ← resolve typeIds funcIds (← file.getObjVal? "contract"))]
+  let program : Program ← fromJson? resolved
+  pure {
+    program, typeKeys, funcKeys, libraryTypes := libTypes.size, libraryFuncs := libFuncs.size,
+    provenance := file.getObjValD "provenance" }
+
+/-- Read a serialized program: the contract file `contract` linked against the library file
+    `library` (`Program.link`). -/
+def Program.ofJson (library contract : String) : Except String Program :=
+  (·.program) <$> Program.link library contract
+
 
 end Fe.IR

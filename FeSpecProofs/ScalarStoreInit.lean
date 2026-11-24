@@ -36,11 +36,11 @@ variable {ρ σ : Type}
 /-- The constructor arguments' span (`MemSlice<u8>`, type 1): its pointer and length.
     `spanValue` matches on an array literal, so it is reduced by `dsimp` and evaluation. -/
 theorem spanValue_memSlice (addr len : Nat) :
-    (spanValue scalarStore 1 addr len : InterpM ρ σ Value) = pure (.agg #[.ptr addr, .int len]) := by
+    (spanValue scalarStore lib.ty.«core::ptr::MemSlice<u8>».id addr len : InterpM ρ σ Value) = pure (.agg #[.ptr addr, .int len]) := by
   delta spanValue
   dsimp only [typeInfo, fieldTys]
-  rw [show scalarStore.types[1]? = some scalarStore.ty_1 from rfl, expectSome_some, pure_bind]
-  dsimp only [scalarStore.ty_1]
+  rw [show scalarStore.types[lib.ty.«core::ptr::MemSlice<u8>».id]? = some lib.ty.«core::ptr::MemSlice<u8>» from by simp only [fe_prog], expectSome_some, pure_bind]
+  dsimp only [lib.ty.«core::ptr::MemSlice<u8>»]
   rw [List.map_toArray, List.map_cons, List.map_cons, List.map_nil]
   dsimp only
   exact rfl
@@ -98,7 +98,7 @@ theorem init_entry_spec (host : Host ρ σ) (s : InterpState) :
         simp only [map_bind]
         apply bind_congr; intro word
         fe_run [hl, hl', hz, hmin, Nat.add_zero, fieldRef, List.filterMap_toArray', List.filterMap_cons,
-          List.filterMap_nil, storeState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false _
+          List.filterMap_nil, storeState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false _
             (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
         simp only [map_eq_pure_bind, bind_assoc, pure_bind, Except.map]
   · fe_simp [hcv]

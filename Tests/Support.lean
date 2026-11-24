@@ -44,10 +44,15 @@ def exec {α : Type} (m : InterpM Reference.Env Reference.World α) (env : Refer
     (world : Reference.World) : Outcome α :=
   execWith {} m env world
 
-def loadProgram (path : System.FilePath) : IO Program := do
-  match Program.ofJson (← IO.FS.readFile path) with
+/-- The contract file `path` linked against the library file `library`. -/
+def loadProgram (library path : System.FilePath) : IO Program := do
+  match Program.ofJson (← IO.FS.readFile library) (← IO.FS.readFile path) with
   | .ok program => pure program
   | .error e => throw (IO.userError s!"{path}: {e}")
+
+/-- The fixture `fixtures/<name>.json`, linked against `fixtures/library.json`. -/
+def loadFixture (name : String) : IO Program :=
+  loadProgram "fixtures/library.json" s!"fixtures/{name}.json"
 
 /-- The 32-byte big-endian word of `n`. -/
 def word (n : Nat) : ByteArray := natBytes n 32

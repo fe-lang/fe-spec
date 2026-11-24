@@ -4,7 +4,8 @@ import Fe.IR.Check
 /-!
 # The coverage probe
 
-`lake exe fe-spec-probe FILE.json…` runs each serialized contract on the reference host: `init`
+`lake exe fe-spec-probe LIBRARY.json FILE.json…` runs each serialized contract, linked against
+the library file `LIBRARY.json`, on the reference host: `init`
 with zero-filled arguments, then each recv arm with zero-filled arguments of its ABI head's
 shape, each call bounded in steps (`runBounded`; a call that does not finish counts as diverging), and prints the outcome class of each:
 `returned`, `reverted`, `panicked(code)`, `static`, `trap`, `oob`, `unsupported(what)`,
@@ -52,9 +53,12 @@ def main (args : List String) : IO UInt32 := do
   let (patterns, args) := match args with
     | "--patterns" :: rest => ([1, 32, 255, 2 ^ 256 - 1], rest)
     | rest => ([], rest)
+  let (library, args) ← match args with
+    | library :: rest => pure (library, rest)
+    | [] => throw (IO.userError "usage: fe-spec-probe [--checked] [--patterns] LIBRARY.json FILE.json…")
   let mut counts : Std.HashMap String Nat := {}
   for path in args do
-    let prog ← loadProgram path
+    let prog ← loadProgram library path
     if let .error what := prog.check then
       IO.println s!"{path} check: {what}"
       counts := counts.insert "check failed" (counts.getD "check failed" 0 + 1)

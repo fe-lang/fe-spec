@@ -17,13 +17,18 @@ namespace Tests
 
 open Fe.IR
 
-/-- For each fixture, whether the loaded constant equals the runtime reader's program. -/
+/-- For each fixture, whether the loaded constant equals the runtime reader's program, and
+    whether the loaded library equals the library reader's. -/
 def loadChecks : IO (List (String × Bool)) := do
   let loaded : List (String × Program) := [
-    ("fixtures/scalar_store.json", Fe.Proofs.scalarStore), ("fixtures/ints.json", Fe.Proofs.ints),
-    ("fixtures/enums.json", Fe.Proofs.enums), ("fixtures/loops.json", Fe.Proofs.loops),
-    ("fixtures/lane_holds.json", Fe.Proofs.laneHolds), ("fixtures/erc20.json", Fe.Proofs.erc20)]
-  loaded.mapM fun (path, prog) => do
-    pure (s!"fe_program {path}", (← loadProgram path) == prog)
+    ("scalar_store", Fe.Proofs.scalarStore), ("ints", Fe.Proofs.ints),
+    ("enums", Fe.Proofs.enums), ("loops", Fe.Proofs.loops),
+    ("lane_holds", Fe.Proofs.laneHolds), ("erc20", Fe.Proofs.erc20)]
+  let programs ← loaded.mapM fun (name, prog) => do
+    pure (s!"fe_program fixtures/{name}.json", (← loadFixture name) == prog)
+  let library ← match Library.ofJson (← IO.FS.readFile "fixtures/library.json") with
+    | .ok file => pure file.library
+    | .error e => throw (IO.userError s!"fixtures/library.json: {e}")
+  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: programs)
 
 end Tests

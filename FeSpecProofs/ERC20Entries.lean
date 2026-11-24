@@ -26,15 +26,19 @@ variable {ρ σ : Type}
 def totalSupplyPlan : ArmPlan := erc20.contract.runtime.arms[5]!
 
 theorem totalSupplyPlan_eq : totalSupplyPlan =
-    { name := "recv_TotalSupply", func := 15, payable := false, fallback := false,
-      selector := some 404098525, signature := some "totalSupply()", argsTy := 18,
-      argFields := #[], decode := some 16, retTy := some 3, returnValue := some 12,
-      effects := #[{ provider := 0, ty := 0, source := ProviderSource.contractField 0 }] } := rfl
+    { name := "recv_TotalSupply", func := erc20.fn.«erc20::FeERC20::recv0::arm5».id,
+      payable := false, fallback := false, selector := some 404098525,
+      signature := some "totalSupply()", argsTy := erc20.ty.«erc20::Erc20Msg::TotalSupply».id,
+      argFields := #[], decode := some erc20.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, erc20::Erc20Msg::TotalSupply>».id,
+      retTy := some lib.ty.«u256».id, returnValue := some lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>».id,
+      effects := #[{
+        provider := 0, ty := erc20.ty.«erc20::TokenStore».id,
+        source := ProviderSource.contractField 0 }] } := rfl
 
 set_option maxRecDepth 100000 in
-/-- The root object `Evm` (type 9): a struct of the empty `Private` seal. -/
+/-- The root object `Evm`: a struct of the empty `Private` seal. -/
 theorem emptyValue_evm :
-    (emptyValue erc20 67 9 : InterpM ρ σ Value) = pure (.agg #[.agg #[]]) := by
+    (emptyValue erc20 118 lib.ty.«std::evm::effects::Evm».id : InterpM ρ σ Value) = pure (.agg #[.agg #[]]) := by
   simp only [emptyValue, typeInfo, fe_prog, expectSome_some, pure_bind, List.mapM_toArray,
     List.mapM_cons, List.mapM_nil, map_pure, bind_pure_comp]
 
@@ -68,15 +72,15 @@ theorem totalSupply_entry_spec (host : Host ρ σ) (s : InterpState) :
     apply bind_congr; intro size
     fe_run
     fe_simp [entryEffects, fieldRef, callFunc]
-    fe_run [placementLane, loadState_int erc20 host _ .storage 2 3 erc20.ty_3 256 false
+    fe_run [placementLane, loadState_int erc20 host _ .storage 2 lib.ty.«u256».id lib.ty.«u256» 256 false
       (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
     apply bind_congr; intro w
     fe_run [Nat.mod_mod]
     apply bind_congr; intro p
     fe_run [Nat.mod_mod]
     apply bind_congr; intro u
-    fe_run [Nat.mod_mod, storeBytes_int erc20 host _ 3 erc20.ty_3 256 false ⟨32, none⟩
-      erc20.types_get_3 rfl rfl]
+    fe_run [Nat.mod_mod, storeBytes_int erc20 host _ lib.ty.«u256».id lib.ty.«u256» 256 false ⟨32, none⟩
+      (by simp only [fe_prog]) rfl rfl]
     have e1 : ∀ p : Nat, (p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 + 0) % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
       intro p; omega
     simp only [e1]

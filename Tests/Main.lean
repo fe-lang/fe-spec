@@ -326,7 +326,7 @@ calldata shorter than a selector or an unknown selector, and `nonPayable` revert
 under call value; `sstore` in a static call fails with `Exit.static` (`Fe/EVM/World.lean`). -/
 
 def scalarStoreTests : TestM Unit := do
-  let p ← loadProgram "fixtures/scalar_store.json"
+  let p ← loadFixture "scalar_store"
   let get := calldata (selectorOf p "recv_Get") []
   let setTo := fun v => calldata (selectorOf p "recv_Set") [v]
   check "selectors" (selectorOf p "recv_Get" == 0x6d4ce63c && selectorOf p "recv_Set" == 0x60fe47b1)
@@ -359,7 +359,7 @@ def scalarStoreTests : TestM Unit := do
 /-! ## Integer arms (`tests/fixtures/ints.fe`), by hand from the source -/
 
 def intsTests : TestM Unit := do
-  let p ← loadProgram "fixtures/ints.json"
+  let p ← loadFixture "ints"
   let armIn := fun (env : Reference.Env) (name : String) (args : List Nat) =>
     call p (calldata (selectorOf p name) args) {} env
   let arm := armIn {}
@@ -384,7 +384,7 @@ def intsTests : TestM Unit := do
 /-! ## Enums (`tests/fixtures/enums.fe`), by hand from the source -/
 
 def enumsTests : TestM Unit := do
-  let p ← loadProgram "fixtures/enums.json"
+  let p ← loadFixture "enums"
   let arm := fun (name : String) (args : List Nat) =>
     call p (calldata (selectorOf p name) args) {}
   check "area of an empty shape" (stopsWith (arm "recv_Area" [0, 5]) (word 0))
@@ -400,7 +400,7 @@ def enumsTests : TestM Unit := do
 /-! ## Loops (`tests/fixtures/loops.fe`), by hand from the source -/
 
 def loopsTests : TestM Unit := do
-  let p ← loadProgram "fixtures/loops.json"
+  let p ← loadFixture "loops"
   let arm := fun (name : String) (args : List Nat) =>
     call p (calldata (selectorOf p name) args) {}
   check "triangle 10" (stopsWith (arm "recv_Triangle" [10]) (word 55))
@@ -420,7 +420,7 @@ MIR's `lower_call` and `halts.rs`); `halt()` returns the 32 bytes after the sele
 values by hand from the source and those rules. -/
 
 def laneTests : TestM Unit := do
-  let p ← loadProgram "fixtures/lane_holds.json"
+  let p ← loadFixture "lane_holds"
   -- Slot 0: `a`, `b`, `c` (bytes 0, 1, 2–3); slot 1: `small` (`a` byte 0, `b` byte 1);
   -- slot 2: `tagged.tag`, a `Bytes4` in 4 bytes; slot 3: `tagged.big`.
   let slot0 := fun (a b c : Nat) => a + b * 2 ^ 8 + c * 2 ^ 16
@@ -490,7 +490,7 @@ temporary holds each iteration's value; a borrow of a bool alone at the low end 
 reads the whole word. -/
 
 def reviewTests : TestM Unit := do
-  let p ← loadProgram "fixtures/review.json"
+  let p ← loadFixture "review"
   -- `init(_ unused, value)` takes the second word: `b` (slot 0, byte 1) = 7.
   match deploy p [99, 7] with
   | .ok _ w =>
@@ -528,7 +528,7 @@ def mapSlot (key root : Nat) : Nat := Reference.bigEndian (Keccak.keccak256 (wor
 def eventTopic (signature : String) : Nat := Reference.bigEndian (Keccak.keccak256 signature.toUTF8)
 
 def erc20Tests : TestM Unit := do
-  let p ← loadProgram "fixtures/erc20.json"
+  let p ← loadFixture "erc20"
   let (a, b, c, spender) := (0xaaaa, 0xbbbb, 0xcccc, 0x5555)
   let transferTopic := eventTopic "Transfer(address,address,uint256)"
   let approvalTopic := eventTopic "Approval(address,address,uint256)"
@@ -798,7 +798,7 @@ def haltTests : TestM Unit := do
 deployed code's tail and `count = 1` in storage; by hand from the source. -/
 
 def immutablesTests : TestM Unit := do
-  let p ← loadProgram "fixtures/immutables.json"
+  let p ← loadFixture "immutables"
   match deploy p [100] with
   | .ok immutables w =>
     check "immutables are words of the deployed code" (immutables.size == 32 * p.contract.codeSlotCount)
@@ -819,7 +819,7 @@ def immutablesTests : TestM Unit := do
 answers; the reference host answers from its table of callees. -/
 
 def callTests : TestM Unit := do
-  let p ← loadProgram "fixtures/trust.json"
+  let p ← loadFixture "trust"
   match deploy p [] with
   | .ok _ w =>
     let target := 0x7777
@@ -841,7 +841,7 @@ By hand from the source: destructors run in order, each part read right before i
 (`drops.rs`); a `SolArray<u8>` packs its elements into lanes its codec reads and writes. -/
 
 def review2Tests : TestM Unit := do
-  let p ← loadProgram "fixtures/review2.json"
+  let p ← loadFixture "review2"
   let arm := fun (sig : String) (args : List Nat) => call p (calldata (sel sig) args) {}
   check "array elements are destroyed in order" (reverts (arm "array()" []) (assertData "one"))
     (describe (arm "array()" []))
@@ -864,7 +864,7 @@ By hand from the source.  `pds`'s elements lie in slot `0x1002`, `hs`'s in `0x10
 slot 4 (`a` its low byte); `e`'s tag in slot 0 and its payload in slot 1. -/
 
 def review3Tests : TestM Unit := do
-  let p ← loadProgram "fixtures/review3.json"
+  let p ← loadFixture "review3"
   let arm := fun (sig : String) (args : List Nat) (w : Reference.World) =>
     call p (calldata (sel sig) args) w
   let slot := fun (o : Outcome Empty) (n : Nat) => (stopWorld o).map (Reference.lookup ·.storage n)
@@ -908,7 +908,7 @@ enum no longer is; the checked runner finds the machine well-typed after every s
 `second(x)` calls a function with an unbound `_` parameter. -/
 
 def review4Tests : TestM Unit := do
-  let p ← loadProgram "fixtures/review4.json"
+  let p ← loadFixture "review4"
   check "review4 passes the checker" (p.check matches .ok ()) (match p.check with
     | .error e => e
     | .ok _ => "")
@@ -926,7 +926,7 @@ def review4Tests : TestM Unit := do
 the two words after the creation code.  By hand: `init(3, 4)` stores 34. -/
 
 def initPatternTests : TestM Unit := do
-  let p ← loadProgram "fixtures/init_pattern.json"
+  let p ← loadFixture "init_pattern"
   match deploy p [3, 4] with
   | .ok immutables w =>
     let o := callDeployed p immutables (calldata (sel "x()") []) w
@@ -1000,7 +1000,7 @@ def cornerTests : TestM Unit := do
 def layoutTests : TestM Unit := do
   for file in ["enums", "erc20", "immutables", "init_pattern", "ints", "lane_holds", "loops",
       "review", "review2", "review3", "review4", "scalar_store", "trust"] do
-    let p ← loadProgram s!"fixtures/{file}.json"
+    let p ← loadFixture file
     check s!"{file}: memory layouts have MemWF" (memWF? p)
 
 def main : IO UInt32 := do

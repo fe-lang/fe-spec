@@ -3,7 +3,8 @@
 # checkout's `ir_corpus` test, then runs `fe-spec-probe` over every contract that serialized.
 #
 # Usage: scripts/probe-corpus.sh <fe checkout> [<proofs checkout>]
-#   CARGO_TARGET_DIR is passed through to cargo. Output goes to .lake/probe/: the JSON files,
+#   CARGO_TARGET_DIR is passed through to cargo. Output goes to .lake/probe/: the JSON files
+#   (each contract's, and library.json, the library of all of them),
 #   blockers.txt (what stopped the serializer) and probe.txt (each outcome, then a summary).
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -24,5 +25,6 @@ files=$( {
 grep "^contracts:" "$out/blockers.txt"
 cd "$root"
 lake build fe-spec-probe >/dev/null
-lake exe fe-spec-probe "$out"/json/*.json >"$out/probe.txt"
+lake exe fe-spec-probe "$out/json/library.json" $(ls "$out"/json/*.json | grep -v '/library\.json$') \
+  >"$out/probe.txt"
 grep "^summary" "$out/probe.txt"

@@ -45,15 +45,15 @@ variable {ρ σ : Type}
 /-- Where the entry code puts the contract field `stored`: slot 0 of storage. -/
 def storedRef : Ref := .host .storage 0 none
 
-example : scalarStore.fn_3.name = "recv arm 0 of recv block 0 of contract `FeScalarStore`" := rfl
+example : scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».name = "recv arm 0 of recv block 0 of contract `FeScalarStore`" := rfl
 
 set_option maxHeartbeats 4000000 in
-/-- `Get -> u256 uses (stored)` (function 3): one `sload` of the field's slot, read as a `u256`. -/
+/-- `Get -> u256 uses (stored)` (`recv0::arm0`): one `sload` of the field's slot, read as a `u256`. -/
 theorem get_spec (host : Host ρ σ) (s : InterpState) :
-    (callFunc scalarStore host 3 #[] #[(0, storedRef)]).result s =
+    (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».id #[] #[(0, storedRef)]).result s =
       (fun w => .ok (Value.int ((w % 2 ^ 256 : Nat) : Int))) <$> host.sload 0 := by
   fe_simp [InterpM.result, callFunc, storedRef]
-  fe_run [loadState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false
+  fe_run [loadState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
   rw [map_bind, map_eq_pure_bind]
   apply bind_congr; intro w
@@ -61,12 +61,12 @@ theorem get_spec (host : Host ρ σ) (s : InterpState) :
   simp only [map_pure, Except.map]
 
 set_option maxHeartbeats 4000000 in
-/-- `Set { value } uses (mut stored)` (function 6): one `sstore` of the value's bit pattern. -/
+/-- `Set { value } uses (mut stored)` (`recv0::arm1`): one `sstore` of the value's bit pattern. -/
 theorem set_spec (host : Host ρ σ) (s : InterpState) (v : Int) :
-    (callFunc scalarStore host 6 #[.int v] #[(0, storedRef)]).result s =
+    (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm1».id #[.int v] #[(0, storedRef)]).result s =
       (fun _ => .ok (Value.agg #[])) <$> host.sstore 0 (v % 2 ^ 256).toNat := by
   fe_simp [InterpM.result, callFunc, storedRef]
-  fe_run [storeState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false v
+  fe_run [storeState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false v
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
   simp only [map_eq_pure_bind, bind_assoc, pure_bind, Except.map]
 
@@ -75,8 +75,8 @@ theorem set_spec (host : Host ρ σ) (s : InterpState) (v : Int) :
 theorem set_then_get (host : Host ρ σ) {valid : ρ → σ → Prop} (hl : StorageLaws host valid)
     (st st' : InterpState) (v : Int) (r : ρ) (s s' : σ) (hv : valid r s)
     (hset : runM (host.sstore 0 (v % 2 ^ 256).toNat) r s = some (.ok ((), s'))) :
-    runM ((callFunc scalarStore host 6 #[.int v] #[(0, storedRef)]).result st >>= fun _ =>
-      (callFunc scalarStore host 3 #[] #[(0, storedRef)]).result st') r s =
+    runM ((callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm1».id #[.int v] #[(0, storedRef)]).result st >>= fun _ =>
+      (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».id #[] #[(0, storedRef)]).result st') r s =
       some (.ok (.ok (Value.int ((v % 2 ^ 256).toNat % 2 ^ 256 : Nat)), s')) := by
   have hget := hl.sload_sstore 0 _ r s s' hv hset
   rw [set_spec, get_spec]
@@ -141,15 +141,17 @@ def getEntry (host : Host ρ σ) {α : Type} : Fe.M ρ σ α := do
 end Shallow
 
 theorem getPlan_eq : getPlan =
-    { name := "recv_Get", func := 3, payable := false, fallback := false,
-      selector := some 1833756220, signature := some "get()", argsTy := 8, argFields := #[],
-      decode := some 4, retTy := some 0, returnValue := some 5,
-      effects := #[{ provider := 0, ty := 0, source := ProviderSource.contractField 0 }] } := rfl
+    { name := "recv_Get", func := scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».id,
+      payable := false, fallback := false, selector := some 1833756220,
+      signature := some "get()", argsTy := scalarStore.ty.«scalar_store::FeScalarStoreMsg::Get».id,
+      argFields := #[], decode := some scalarStore.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, scalar_store::FeScalarStoreMsg::Get>».id,
+      retTy := some lib.ty.«u256».id, returnValue := some lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>».id,
+      effects := #[{ provider := 0, ty := lib.ty.«u256».id, source := ProviderSource.contractField 0 }] } := rfl
 
 set_option maxRecDepth 100000 in
-/-- The root object `Evm` (type 6): a struct of the empty `Private` seal. -/
+/-- The root object `Evm`: a struct of the empty `Private` seal. -/
 theorem emptyValue_evm :
-    (emptyValue scalarStore 37 6 : InterpM ρ σ Value) = pure (.agg #[.agg #[]]) := by
+    (emptyValue scalarStore 111 lib.ty.«std::evm::effects::Evm».id : InterpM ρ σ Value) = pure (.agg #[.agg #[]]) := by
   simp only [emptyValue, typeInfo, fe_prog, expectSome_some, pure_bind, List.mapM_toArray,
     List.mapM_cons, List.mapM_nil, map_pure, bind_pure_comp]
 
@@ -167,15 +169,15 @@ theorem get_entry_spec (host : Host ρ σ) (s : InterpState) :
     apply bind_congr; intro size
     fe_run
     fe_simp [entryEffects, fieldRef, callFunc]
-    fe_run [loadState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false
+    fe_run [loadState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false
       (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
     apply bind_congr; intro w
     fe_run [Nat.mod_mod]
     apply bind_congr; intro p
     fe_run [Nat.mod_mod]
     apply bind_congr; intro u
-    fe_run [Nat.mod_mod, storeBytes_int scalarStore host _ 0 scalarStore.ty_0 256 false ⟨32, none⟩
-      scalarStore.types_get_0 rfl rfl]
+    fe_run [Nat.mod_mod, storeBytes_int scalarStore host _ lib.ty.«u256».id lib.ty.«u256» 256 false ⟨32, none⟩
+      (by simp only [fe_prog]) rfl rfl]
     have e1 : ∀ p : Nat, (p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 + 0) % 115792089237316195423570985008687907853269984665640564039457584007913129639936 = p % 115792089237316195423570985008687907853269984665640564039457584007913129639936 := by
       intro p; omega
     simp only [e1]
@@ -216,10 +218,13 @@ def setEntry (host : Host ρ σ) {α : Type} : Fe.M ρ σ α := do
 end Shallow
 
 theorem setPlan_eq : setPlan =
-    { name := "recv_Set", func := 6, payable := false, fallback := false,
-      selector := some 1627277233, signature := some "set(uint256)", argsTy := 9,
-      argFields := #[0], decode := some 7, retTy := none, returnValue := none,
-      effects := #[{ provider := 0, ty := 0, source := ProviderSource.contractField 0 }] } := rfl
+    { name := "recv_Set", func := scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm1».id,
+      payable := false, fallback := false, selector := some 1627277233,
+      signature := some "set(uint256)",
+      argsTy := scalarStore.ty.«scalar_store::FeScalarStoreMsg::Set».id, argFields := #[0],
+      decode := some scalarStore.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, scalar_store::FeScalarStoreMsg::Set>».id, retTy := none,
+      returnValue := none,
+      effects := #[{ provider := 0, ty := lib.ty.«u256».id, source := ProviderSource.contractField 0 }] } := rfl
 
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 100000 in
@@ -241,7 +246,7 @@ theorem set_entry_spec (host : Host ρ σ) (s : InterpState) :
       fe_run
       apply bind_congr; intro word
       fe_simp [entryEffects, fieldRef, callFunc]
-      fe_run [storeState_int scalarStore host _ .storage 0 0 scalarStore.ty_0 256 false _
+      fe_run [storeState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false _
         (by simp only [fe_prog]) (by simp only [fe_prog]), stateWrite]
   · fe_simp [hcv]
 
