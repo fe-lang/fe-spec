@@ -30,6 +30,7 @@ import Fe.Sem.Theory.Progress.Step
 import Fe.Sem.Theory.Progress.Terminator
 import Fe.Sem.Theory.Progress.Work
 import Fe.Sem.Theory.Run
+import Fe.Sem.Theory.Shaped
 import Fe.Sem.Theory.StateCodec
 import Fe.Sem.Theory.StmtPreservation.Args
 import Fe.Sem.Theory.StmtPreservation.Basic
