@@ -1,4 +1,5 @@
 import Tests.Support
+import Fe.IR.Check
 
 /-!
 # The coverage probe
@@ -40,13 +41,22 @@ def classify {α : Type} : Outcome α → String
 def fuel : Nat := 1000000
 
 def main (args : List String) : IO UInt32 := do
+  -- `--checked`: check after every step that every value is of its type.
+  let (checked, args) := match args with
+    | "--checked" :: rest => (true, rest)
+    | rest => (false, rest)
   let mut counts : Std.HashMap String Nat := {}
   for path in args do
     let prog ← loadProgram path
+    if let .error what := prog.check then
+      IO.println s!"{path} check: {what}"
+      counts := counts.insert "check failed" (counts.getD "check failed" 0 + 1)
+    let runner : Runner Reference.Env Reference.World :=
+      if checked then runChecked prog Reference.host fuel else runBounded fuel prog Reference.host
     let initWords := headWords prog 64 prog.contract.init.argsTy
     let creation : ByteArray := ⟨#[0xfe, 0xfe, 0xfe, 0xfe]⟩
     let code := creation ++ ⟨Array.replicate (32 * initWords) 0⟩
-    let init := classify (exec (initEntry prog Reference.host (runBounded fuel prog Reference.host))
+    let init := classify (exec (initEntry prog Reference.host runner)
       { code, codeRegionLen := creation.size } {})
     IO.println s!"{path} init: {init}"
     let initKey := (init.takeWhile (· != '(')).toString
@@ -54,7 +64,7 @@ def main (args : List String) : IO UInt32 := do
     for arm in prog.contract.runtime.arms do
       let words := headWords prog 64 arm.argsTy
       let data := calldata (arm.selector.getD 0) (List.replicate words 0)
-      let o := classify (exec (runtime prog Reference.host (runBounded fuel prog Reference.host))
+      let o := classify (exec (runtime prog Reference.host runner)
         { calldata := data } {})
       IO.println s!"{path} {arm.name}: {o}"
       let key := (o.takeWhile (· != '(')).toString
