@@ -521,7 +521,11 @@ Costs (this machine, Lean 4.35.0, `lake env lean` of one module): loading a fixt
 `.olean` 8.6–17 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `FeSpecProofs/Ints/Narrow`
 (5 branches × 13 statements) 9 s; `FeSpecProofs/Enums` (two arms, 7 branches) 28 s; `FeSpecProofs/Loops`
 (both loops, their arms) 48 s; `FeSpecProofs/ScalarStore` (dispatcher, the `get` entry's ~300 steps)
-100 s.  Writing a proof is mostly finding, at each stop, the fact or lemma the next step needs;
+100 s.  After merging `main` (`f61c6d0`;
+`lake build` of one module, its imports built, machine shared): `FeSpecProofs/Loops` 250 s,
+`FeSpecProofs/ScalarStore` (dispatcher, both entries, `set_then_get`) 190 s,
+`FeSpecProofs/ScalarStoreInit` 135 s; the whole library and proofs from scratch 6.5 min.
+Writing a proof is mostly finding, at each stop, the fact or lemma the next step needs;
 an exploration of the `get` entry took 3–8 minutes per iteration.
 
 ### What the kernel evaluates
