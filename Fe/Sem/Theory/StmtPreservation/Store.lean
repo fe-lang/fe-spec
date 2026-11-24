@@ -82,7 +82,7 @@ theorem keepsCells_readCell (id : Nat) (path : List CellStep) :
   simp only [Option.some.injEq, Except.ok.injEq, Prod.mk.injEq] at h₁
   obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h₁
   split at h₂
-  · exact (runI_expect _ _ _ _ _ _ _ h₂).2.1
+  · exact (runI_expect_ok _ _ _ _ _ _ _ h₂).2.1
   · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
   · exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
 

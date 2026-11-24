@@ -47,7 +47,7 @@ theorem runI_expectSome {α : Type} (w : String) (o : Option α) (st : InterpSta
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     exact ⟨rfl, rfl, rfl⟩
 
-theorem runI_expect {α : Type} (e : Except String α) (st : InterpState) (r : ρ) (s : σ)
+theorem runI_expect_ok {α : Type} (e : Except String α) (st : InterpState) (r : ρ) (s : σ)
     (a : α) (st' : InterpState) (s' : σ)
     (h : RunsTo (expect e : InterpM ρ σ α) st r s a st' s') :
     e = .ok a ∧ st' = st ∧ s' = s := by

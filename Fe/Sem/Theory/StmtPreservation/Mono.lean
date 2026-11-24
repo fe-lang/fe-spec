@@ -97,12 +97,12 @@ theorem hasType_mono_both (prog : Program) {c c' : Array (Option Value)} (hc : E
       · exact h
       · exact h
 
-theorem hasType_mono (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c')
+theorem hasType_extends (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c')
     {fuel fuel' : Nat} (hf : fuel ≤ fuel') {ty : TypeId} {v : Value}
     (h : hasType prog c fuel ty v = true) : hasType prog c' fuel' ty v = true :=
   (hasType_mono_both prog hc fuel fuel' hf).1 ty v h
 
-theorem refHasType_mono (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c')
+theorem refHasType_extends (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c')
     {fuel fuel' : Nat} (hf : fuel ≤ fuel') {ty : TypeId} {r : Ref}
     (h : refHasType prog c fuel ty r = true) : refHasType prog c' fuel' ty r = true :=
   (hasType_mono_both prog hc fuel fuel' hf).2 ty r h
@@ -111,12 +111,12 @@ theorem refHasType_mono (prog : Program) {c c' : Array (Option Value)} (hc : Ext
 theorem hasType_typeFuel (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c')
     {ty : TypeId} {v : Value} (h : hasType prog c (typeFuel prog c) ty v = true) :
     hasType prog c' (typeFuel prog c') ty v = true :=
-  hasType_mono prog hc (typeFuel_mono prog hc) h
+  hasType_extends prog hc (typeFuel_mono prog hc) h
 
 theorem refHasType_typeFuel (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c')
     {ty : TypeId} {r : Ref} (h : refHasType prog c (typeFuel prog c) ty r = true) :
     refHasType prog c' (typeFuel prog c') ty r = true :=
-  refHasType_mono prog hc (typeFuel_mono prog hc) h
+  refHasType_extends prog hc (typeFuel_mono prog hc) h
 
 theorem frameViolation_extends (prog : Program) {c c' : Array (Option Value)} (hc : Extends c c') :
     ∀ fuel fr, frameViolation prog c fuel fr = none → frameViolation prog c' fuel fr = none
