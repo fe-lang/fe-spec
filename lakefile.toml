@@ -3,8 +3,13 @@ version = "0.1.0"
 defaultTargets = ["Fe"]
 testDriver = "FeSpecTests"
 
+# The library is exactly these modules, with no root: a package that depends on this one (the
+# proofs repository) has modules of its own under `Fe` (`Fe.EVM.*`), and a root `Fe` would claim
+# them all.
 [[lean_lib]]
 name = "Fe"
+roots = []
+globs = ["Fe", "Fe.Core", "Fe.Partial", "Fe.Embed", "Fe.IR.+", "Fe.Sem.+", "Fe.Host.+"]
 
 [[lean_lib]]
 name = "Tests"
