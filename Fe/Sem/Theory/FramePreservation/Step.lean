@@ -38,7 +38,9 @@ theorem step_at_terminator (prog : Program) (host : Host ρ σ) (m : Machine) (f
     (hs : block.statements[fr.stmt]? = none) (st : InterpState) (r : ρ) (s : σ)
     (x : Machine ⊕ Value) (st' : InterpState) (s' : σ)
     (h : runI (step prog host m) st r s = some (.ok (.ok (x, st'), s'))) :
-    ∃ flags, runI (execTerminator prog host m { fr with flags } rest block.terminator) st r s =
+    ∃ flags, runI (fr.applyFlags (.beforeTerminator fr.block)) st r s =
+      some (.ok (.ok ({ fr with flags }, st), s)) ∧
+      runI (execTerminator prog host m { fr with flags } rest block.terminator) st r s =
       some (.ok (.ok (x, st'), s')) := by
   unfold step at h
   simp only [hm] at h
@@ -49,6 +51,6 @@ theorem step_at_terminator (prog : Program) (host : Host ρ σ) (m : Machine) (f
   simp only [hw, hs] at h₂
   obtain ⟨fr₁, st₂, s₂, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨flags, rfl, rfl, rfl⟩ := applyFlags_run _ _ _ _ _ _ _ _ h₃
-  exact ⟨flags, h₄⟩
+  exact ⟨flags, h₃, h₄⟩
 
 end Fe.Sem.Frames
