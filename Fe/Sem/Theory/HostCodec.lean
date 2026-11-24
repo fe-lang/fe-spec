@@ -22,6 +22,10 @@ def runM {α : Type} (m : Fe.M ρ σ α) (r : ρ) (s : σ) := ((m.run r).run s).
 structure StorageLaws (host : Host ρ σ) : Prop where
   sload_sstore : ∀ slot w r s s', runM (host.sstore slot w) r s = some (.ok ((), s')) →
     runM (host.sload slot) r s' = some (.ok (w, s'))
+  /-- A store leaves every other slot as it was. -/
+  sload_sstore_ne : ∀ slot slot' w r s s' x, slot' ≠ slot →
+    runM (host.sstore slot w) r s = some (.ok ((), s')) →
+    runM (host.sload slot') r s = some (.ok (x, s)) → runM (host.sload slot') r s' = some (.ok (x, s'))
 
 theorem runI_liftHost {α : Type} (m : Fe.M ρ σ α) (st : InterpState) (r : ρ) (s : σ) :
     runI (liftHost m : InterpM ρ σ α) st r s =
@@ -50,6 +54,21 @@ theorem Reference.lookup_insert (map : List (Nat × Nat)) (k v : Nat) :
     Reference.lookup (Reference.insert map k v) k = v := by
   simp [Reference.lookup, Reference.insert]
 
+theorem Reference.lookup_insert_ne (map : List (Nat × Nat)) (k k' v : Nat) (h : k' ≠ k) :
+    Reference.lookup (Reference.insert map k v) k' = Reference.lookup map k' := by
+  simp only [Reference.lookup, Reference.insert, List.find?_cons]
+  have : (k == k') = false := by simp; omega
+  simp only [this]
+  congr 2
+  induction map with
+  | nil => rfl
+  | cons p rest ih =>
+    by_cases hp : p.1 = k
+    · simp [List.filter_cons, hp, List.find?_cons, ih]
+      have : (k == k') = false := by simp; omega
+      simp [this]
+    · simp [List.filter_cons, hp, List.find?_cons, ih]
+
 /-- The reference host's storage reads give back what was written. -/
 theorem Reference.storageLaws : StorageLaws Reference.host where
   sload_sstore slot w r s s' h := by
@@ -63,6 +82,18 @@ theorem Reference.storageLaws : StorageLaws Reference.host where
         Option.bind, Fe.M.fail, throw, throwThe, MonadExceptOf.throw] at h ⊢
     subst h
     exact Reference.lookup_insert _ _ _
+  sload_sstore_ne slot slot' w r s s' x hne h hx := by
+    by_cases hs : r.static <;>
+      simp [hs, bind, ReaderT.bind, read, readThe, MonadReaderOf.read, ReaderT.read, pure,
+        ReaderT.pure, ReaderT.run, StateT.run, ExceptT.run, StateT.bind, ExceptT.bind, ExceptT.mk,
+        ExceptT.bindCont, modify, modifyGet, MonadStateOf.modifyGet, StateT.modifyGet,
+        MonadState.modifyGet, get, getThe, MonadStateOf.get, StateT.get, MonadState.get, liftM,
+        monadLift, MonadLift.monadLift, StateT.lift, ExceptT.lift, ExceptT.pure, StateT.pure,
+        Option.bind, Fe.M.fail, throw, throwThe, MonadExceptOf.throw, runM, Reference.host,
+        Reference.changing] at h hx ⊢
+    subst h
+    rw [Reference.lookup_insert_ne _ _ _ _ hne]
+    exact hx
 
 /-- Memory read back where it was written is the bytes written. -/
 theorem Reference.readPadded_write (bytes : ByteArray) (arr : Array UInt8) (offset : Nat) :
@@ -417,5 +448,29 @@ theorem storeBytes_loadBytes_string (prog : Program) (host : Host ρ σ) (laws :
         rw [runI_bind_ok _ _ _ _ _ _ st s₁ (by rw [runI_liftHost, hread]; rfl)]; rfl
       rw [runI_bind_ok _ _ _ _ _ _ st s₁ hscalar, bytesNat_natBytes]
       rw [Nat.mod_eq_of_lt hw']; rfl
+
+/-- The frame rule of an unpacked storage scalar: storing an integer at `slot` leaves what every
+    other slot reads as it was. -/
+theorem storeState_int_frame (prog : Program) (host : Host ρ σ) (laws : StorageLaws host)
+    (fuel slot slot' : Nat) (hne : slot' ≠ slot) (ty : TypeId) (info : TypeInfo) (bits : Nat)
+    (signed : Bool) (hty : prog.types[ty]? = some info) (hk : info.kind = .int bits signed)
+    (n : Int) (st st' : InterpState) (r : ρ) (s s' : σ) (x : Nat)
+    (h : runI (storeState prog host (fuel + 1) .storage slot none ty (.int n)) st r s =
+      some (.ok (.ok ((), st'), s')))
+    (hx : runM (host.sload slot') r s = some (.ok (x, s))) :
+    runM (host.sload slot') r s' = some (.ok (x, s')) := by
+  unfold storeState at h
+  simp only [typeInfo, expectSome, hty, pure_bind, hk, stateWrite] at h
+  rw [runI_liftHost] at h
+  cases hw : runM (host.sstore slot ((⟨bits, signed⟩ : IntTy).pattern n)) r s with
+  | none => simp [hw] at h
+  | some res =>
+    cases res with
+    | error e => simp [hw] at h
+    | ok p =>
+      obtain ⟨u, s₁⟩ := p
+      simp [hw] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact laws.sload_sstore_ne _ _ _ _ _ _ _ hne hw hx
 
 end Fe.Sem
