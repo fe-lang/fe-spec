@@ -18,7 +18,7 @@ open Fe.IR Fe.Host
 
 variable {ρ σ : Type}
 
-theorem frameViolation_withFlags (prog : Program) (cells : Array (Option Value)) (n : Nat)
+theorem frameViolation_withFlags (prog : Program) (cells : InterpState) (n : Nat)
     (fr : Frame) (flags : Array Bool) (h : frameViolation prog cells n fr = none) :
     frameViolation prog cells n { fr with flags } = none := by
   cases n with
@@ -27,7 +27,7 @@ theorem frameViolation_withFlags (prog : Program) (cells : Array (Option Value))
     rw [frameViolation_succ_none_iff] at h ⊢
     exact h.withFlags flags
 
-theorem violation_withFlags (prog : Program) (cells : Array (Option Value)) (fr : Frame)
+theorem violation_withFlags (prog : Program) (cells : InterpState) (fr : Frame)
     (rest : List Frame) (flags : Array Bool)
     (h : Machine.violation prog cells { frames := fr :: rest } = none) :
     Machine.violation prog cells { frames := { fr with flags } :: rest } = none := by

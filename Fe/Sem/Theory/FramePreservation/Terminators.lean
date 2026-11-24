@@ -155,7 +155,7 @@ theorem runI_expectSome {α : Type} (w : String) (o : Option α) (st st' : Inter
     exact ⟨rfl, rfl, rfl⟩
 
 /-- A frame without a violation on a stack without one. -/
-theorem violation_of_frameOk {prog : Program} {cells : Array (Option Value)} {fr : Frame}
+theorem violation_of_frameOk {prog : Program} {cells : InterpState} {fr : Frame}
     {rest : List Frame} (hfr : FrameOk prog cells 1023 fr)
     (hrest : Machine.violation prog cells { frames := rest } = none) :
     Machine.violation prog cells { frames := fr :: rest } = none :=
@@ -164,23 +164,23 @@ theorem violation_of_frameOk {prog : Program} {cells : Array (Option Value)} {fr
 /-- The machine after a jump of the innermost frame. -/
 theorem jump_violation (prog : Program) (fr : Frame) (rest : List Frame) (target : Successor)
     (st : InterpState) (r : ρ) (s : σ) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: rest } = none)
     (hsucc : SuccessorTyped fr.body target)
     (h : runI (jump fr target) st r s = some (.ok (.ok (fr', st'), s'))) :
-    Machine.violation prog st'.cells { frames := fr' :: rest } = none := by
+    Machine.violation prog st' { frames := fr' :: rest } = none := by
   obtain ⟨hfr, hrest⟩ := (violation_cons _ _ _ _).mp hv
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr
-  obtain ⟨hok, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog _ fr target st r s fr' st' s' hfr hsucc h
+  obtain ⟨hok, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog _ fr target st r s fr' st' s' st hfr hsucc h
   exact violation_of_frameOk hok hrest
 
 theorem execTerminator_goto (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (target : Successor) (st : InterpState) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: rest } = none)
     (hsucc : SuccessorTyped fr.body target)
     (h : runI (execTerminator prog host m fr rest (.goto target)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [execTerminator] at h
   obtain ⟨fr', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
@@ -190,11 +190,11 @@ theorem execTerminator_goto (prog : Program) (host : Host ρ σ) (m : Machine) (
 theorem execTerminator_branch (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (cond : Operand) (t e : Successor) (st : InterpState) (r : ρ) (s : σ)
     (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: rest } = none)
     (ht : SuccessorTyped fr.body t) (he : SuccessorTyped fr.body e)
     (h : runI (execTerminator prog host m fr rest (.branch cond t e)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [execTerminator] at h
   obtain ⟨c, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain ⟨-, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h₁
@@ -210,12 +210,12 @@ theorem execTerminator_matchEnum (prog : Program) (host : Host ρ σ) (m : Machi
     (rest : List Frame) (value : Operand) (enumTy : TypeId) (cases : Array MatchCase)
     (dflt : Option Successor) (st : InterpState) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: rest } = none)
     (hcases : ∀ c ∈ cases, SuccessorTyped fr.body c.target)
     (hdefault : ∀ d, dflt = some d → SuccessorTyped fr.body d)
     (h : runI (execTerminator prog host m fr rest (.matchEnum value enumTy cases dflt)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [execTerminator] at h
   obtain ⟨tag, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain rfl := enumTag_keepsCells prog host fr value _ _ _ _ _ _ h₁

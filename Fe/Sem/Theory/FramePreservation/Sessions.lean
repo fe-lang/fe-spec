@@ -7,7 +7,7 @@ import Fe.Sem.Theory.FramePreservation.Return
   caller, which defines the call's value as the yielded value and goes past the call
   (`execTerminator_yield`).  The suspended frame sits one level deeper in the caller's sessions
   than it was on the stack, so it must be typed at one fuel less: the hypothesis
-  `frameViolation prog st.cells 1023 fr = none` (the yielding frame's sessions nest at most 1022
+  `frameViolation prog st 1023 fr = none` (the yielding frame's sessions nest at most 1022
   deep).  `Machine.violation`'s fixed fuel of 1024 makes the invariant fail for a machine whose
   sessions nest 1024 deep, which a chain of projections can reach (see the report).  As for
   `Return`, the yielded value must be of the type of the value the caller defines
@@ -36,7 +36,7 @@ theorem next_run (fr : Frame) (st : InterpState) (r : ρ) (s : σ) (fr' : Frame)
   exact ⟨flags, rfl, rfl, rfl⟩
 
 /-- A frame without its work, at another statement, with other flags. -/
-theorem FrameOk.clearWork {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
+theorem FrameOk.clearWork {prog : Program} {cells : InterpState} {fuel : Nat}
     {fr : Frame} (h : FrameOk prog cells fuel fr) (flags : Array Bool) (stmt : Nat) :
     FrameOk prog cells fuel { fr with flags, stmt, work := [] } := by
   refine h.of_le rfl h.env (fun _ _ h => h) ?_ (by simp) (fun _ h => h)
@@ -44,7 +44,7 @@ theorem FrameOk.clearWork {prog : Program} {cells : Array (Option Value)} {fuel 
   simp only [checkedCopies, workCopies, List.foldl_nil, Array.append_empty] at hc
   exact Array.mem_append_left _ hc
 
-theorem next_frameOk {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {fr : Frame}
+theorem next_frameOk {prog : Program} {cells : InterpState} {fuel : Nat} {fr : Frame}
     (h : FrameOk prog cells fuel fr) (st : InterpState) (r : ρ) (s : σ) (fr' : Frame)
     (st' : InterpState) (s' : σ) (hr : runI (fr.next) st r s = some (.ok (.ok (fr', st'), s'))) :
     FrameOk prog cells fuel fr' ∧ st' = st ∧ s' = s := by
@@ -53,7 +53,7 @@ theorem next_frameOk {prog : Program} {cells : Array (Option Value)} {fuel : Nat
 
 /-- The caller after a yield: its pending call becomes a session holding the suspended frame and
     the call's copies. -/
-theorem FrameOk.yielded {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
+theorem FrameOk.yielded {prog : Program} {cells : InterpState} {fuel : Nat}
     {caller : Frame} {pending : Pending} (h : FrameOk prog cells fuel caller)
     (hp : caller.pending = some pending) (result : ValueId) (suspended : Frame)
     (hs : frameViolation prog cells fuel suspended = none) :
@@ -86,15 +86,15 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
     (fr caller : Frame) (rest : List Frame) (value : Operand) (resume : Successor)
     (result : ValueId) (copies : Array LaneCopy) (st : InterpState) (r : ρ) (s : σ)
     (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: caller :: rest } = none)
-    (hdeep : frameViolation prog st.cells 1023 fr = none)
+    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
+    (hdeep : frameViolation prog st 1023 fr = none)
     (hpending : caller.pending = some ⟨.define result, copies⟩)
     (hsucc : SuccessorTyped fr.body resume)
     (hty : ∀ info, caller.body.values[result]? = some info →
       ∃ oinfo, fr.body.values[value.value]? = some oinfo ∧ oinfo.ty = info.ty)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.yield value resume)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   obtain ⟨hfr, hv'⟩ := (violation_cons _ _ _ _).mp hv
   obtain ⟨hcaller, hrest⟩ := (violation_cons _ _ _ _).mp hv'
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr hcaller
@@ -107,7 +107,7 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
   · exact absurd h₂ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
   obtain ⟨suspended, st₂, s₂, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨hsus, -, -, -, -, -, rfl, rfl⟩ :=
-    jump_frameOk prog 1022 fr resume _ r _ suspended _ _ hdeep hsucc h₃
+    jump_frameOk prog 1022 fr resume _ r _ suspended _ _ _ hdeep hsucc h₃
   obtain ⟨fr₁, st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₄
   obtain ⟨hdef, rfl, rfl, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₅
   obtain ⟨fr₂, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
@@ -127,12 +127,12 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
 theorem statementWork_end_session (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (statement : Statement) (access : ValueId) (e : ValueId × Frame × Array LaneCopy)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: rest } = none)
     (hkind : statement.kind = .end access)
     (hfind : fr.sessions.find? (·.1 == access) = some e)
     (h : runI (statementWork prog host m fr rest statement) st r s =
       some (.ok (.ok (m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   obtain ⟨id, suspended, copies⟩ := e
   simp only [statementWork, hkind, hfind] at h
   obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h

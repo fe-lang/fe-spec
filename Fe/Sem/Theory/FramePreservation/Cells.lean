@@ -2,18 +2,14 @@ import Fe.Sem.Typing
 import Fe.Sem.Theory.Preservation
 
 /-!
-# Typing under a growing cell store
+# Typing under a growing store
 
-`CellsExtend cells cells'`: every cell of `cells` is in `cells'` with the same content.  New
-cells (`newCell`) and writes into cells made since (the fresh cells `enter` and `materialize`
-fill) extend the store.  Typing is monotone under extension and under more fuel: whatever is of
-its type in `cells` is of it in `cells'` (`hasType_extend`), so a frame and a machine without a
-violation keep none (`frameViolation_extend`, `violation_extend`).
-
-Writes into cells that exist before do not extend the store, and typing is not monotone under
-them in general, even when the value written is of the cell's type: a reference is typed by what
-it reaches, at the type the reference claims, which the invariant does not tie to the type of the
-place (see the report of `preserve-frames`).
+With the store typing, a value's typing reads only the cells' types (`InterpState.tys`), and a
+frame's reads besides only whether a lane copy's cell holds a value.  `StoreExtend st st'`: every
+cell's type stays, and every cell that holds a value still holds one.  New cells (`newCell`) and
+writes into cells extend the store; typing is monotone under extension (`hasType_extend`,
+`frameViolation_extend`).  What a write must keep besides is the store's own check,
+`cellViolation`: every cell holds nothing or a value of its type (`CellsOk`).
 -/
 
 set_option linter.unusedSimpArgs false
@@ -22,52 +18,47 @@ namespace Fe.Sem.Frames
 
 open Fe.IR
 
-/-- Every cell of `cells` is in `cells'`, with the same content. -/
-def CellsExtend (cells cells' : Array (Option Value)) : Prop :=
-  ∀ (i : Nat) (c : Option Value), cells[i]? = some c → cells'[i]? = some c
+/-- Every cell type of `tys` is in `tys'`. -/
+def TysExtend (tys tys' : Array TypeId) : Prop :=
+  ∀ (i : Nat) (ty : TypeId), tys[i]? = some ty → tys'[i]? = some ty
 
-namespace CellsExtend
+/-- Cell types stay, and cells holding a value still hold one. -/
+def StoreExtend (st st' : InterpState) : Prop :=
+  TysExtend st.tys st'.tys ∧
+    ∀ (i : Nat) (x : Value), st.cells[i]? = some (some x) → ∃ y, st'.cells[i]? = some (some y)
 
-theorem refl (cells : Array (Option Value)) : CellsExtend cells cells := fun _ _ h => h
+theorem TysExtend.refl (tys : Array TypeId) : TysExtend tys tys := fun _ _ h => h
 
-theorem trans {a b c : Array (Option Value)} (h₁ : CellsExtend a b) (h₂ : CellsExtend b c) :
-    CellsExtend a c := fun i x h => h₂ i x (h₁ i x h)
+theorem TysExtend.trans {a b c : Array TypeId} (h₁ : TysExtend a b) (h₂ : TysExtend b c) :
+    TysExtend a c := fun i x h => h₂ i x (h₁ i x h)
 
-theorem push (cells : Array (Option Value)) (c : Option Value) :
-    CellsExtend cells (cells.push c) := by
+theorem TysExtend.push (tys : Array TypeId) (ty : TypeId) : TysExtend tys (tys.push ty) := by
   intro i x h
-  have hi : i < cells.size := by
-    rcases Nat.lt_or_ge i cells.size with hi | hi
-    · exact hi
-    · simp [Array.getElem?_eq_none hi] at h
+  have hi : i < tys.size := (Array.getElem?_eq_some_iff.mp h).1
   rw [Array.getElem?_push_lt hi]; simpa [Array.getElem?_eq_getElem hi] using h
 
-/-- Setting a cell past `cells`. -/
-theorem set_ge {cells cells' : Array (Option Value)} (h : CellsExtend cells cells') (id : Nat)
-    (hid : cells.size ≤ id) (x : Option Value) (hlt : id < cells'.size) :
-    CellsExtend cells (cells'.set id x hlt) := by
-  intro i c hc
-  have hi : i < cells.size := by
-    rcases Nat.lt_or_ge i cells.size with hi | hi
-    · exact hi
-    · simp [Array.getElem?_eq_none hi] at hc
-  rw [Array.getElem?_set_ne hlt (by omega : id ≠ i)]
-  exact h i c hc
+theorem StoreExtend.refl (st : InterpState) : StoreExtend st st :=
+  ⟨TysExtend.refl _, fun _ x h => ⟨x, h⟩⟩
 
-theorem size_le {cells cells' : Array (Option Value)} (h : CellsExtend cells cells') :
-    cells.size ≤ cells'.size := by
-  rcases Nat.eq_zero_or_pos cells.size with h0 | hpos
-  · omega
-  · have := h (cells.size - 1) cells[cells.size - 1] (Array.getElem?_eq_getElem (by omega))
-    have := (Array.getElem?_eq_some_iff.mp this).1
-    omega
+theorem StoreExtend.trans {a b c : InterpState} (h₁ : StoreExtend a b) (h₂ : StoreExtend b c) :
+    StoreExtend a c :=
+  ⟨h₁.1.trans h₂.1, fun i x h => by
+    obtain ⟨y, hy⟩ := h₁.2 i x h
+    exact h₂.2 i y hy⟩
 
-end CellsExtend
+/-! ## Monotonicity of typing -/
 
-theorem typeFuel_mono (prog : Program) {cells cells' : Array (Option Value)}
-    (h : CellsExtend cells cells') : typeFuel prog cells ≤ typeFuel prog cells' := by
-  unfold typeFuel
-  exact Nat.mul_le_mul_left _ (Nat.succ_le_succ h.size_le)
+theorem refHasType_extend (prog : Program) {tys tys' : Array TypeId} (h : TysExtend tys tys')
+    (ty : TypeId) (r : Ref) (hr : refHasType prog tys ty r = true) :
+    refHasType prog tys' ty r = true := by
+  cases r with
+  | cell id path =>
+    simp only [refHasType] at hr ⊢
+    cases ht : tys[id]? with
+    | none => simp [ht] at hr
+    | some t => simp only [ht] at hr; rw [h id t ht]; exact hr
+  | host => exact hr
+  | entryLane => exact hr
 
 /-- `Array.all` of a weaker predicate. -/
 theorem array_all_mono {α : Type} {xs : Array α} {p q : α → Bool} (h : ∀ x, p x = true → q x = true)
@@ -76,18 +67,12 @@ theorem array_all_mono {α : Type} {xs : Array α} {p q : α → Bool} (h : ∀ 
   intro i hi
   exact h _ (hp i hi)
 
-mutual
-
-theorem hasType_extend (prog : Program) {cells cells' : Array (Option Value)}
-    (hc : CellsExtend cells cells') :
-    ∀ (fuel fuel' : Nat) (ty : TypeId) (v : Value), fuel ≤ fuel' →
-      hasType prog cells fuel ty v = true → hasType prog cells' fuel' ty v = true
-  | 0, _, _, _, _, h => by simp [hasType] at h
-  | fuel + 1, 0, _, _, hle, _ => by omega
-  | fuel + 1, fuel' + 1, ty, v, hle, h => by
-    have hle' : fuel ≤ fuel' := by omega
-    have ih := hasType_extend prog hc fuel fuel'
-    have ihr := refHasType_extend prog hc fuel fuel'
+theorem hasType_extend (prog : Program) {tys tys' : Array TypeId} (htys : TysExtend tys tys') :
+    ∀ (fuel : Nat) (ty : TypeId) (v : Value),
+      hasType prog tys fuel ty v = true → hasType prog tys' fuel ty v = true
+  | 0, _, _, h => by simp [hasType] at h
+  | fuel + 1, ty, v, h => by
+    have ih := hasType_extend prog htys fuel
     unfold hasType at h ⊢
     cases hT : prog.types[ty]? with
     | none => simp [hT] at h
@@ -96,90 +81,65 @@ theorem hasType_extend (prog : Program) {cells cells' : Array (Option Value)}
       cases kind <;> cases v <;> simp only [hT] at h ⊢ <;>
         (try simp only [Bool.and_eq_true] at h ⊢) <;> first
         | exact h
-        | exact ihr _ _ hle' h
-        | exact ⟨h.1, array_all_mono (fun _ hx => ih _ _ hle' hx) h.2⟩
+        | exact refHasType_extend prog htys _ _ h
+        | exact ⟨h.1, array_all_mono (fun _ hx => ih _ _ hx) h.2⟩
         | (simp at h; done)
         | (split at h
            · simp only [Bool.and_eq_true] at h ⊢
-             exact ⟨h.1, array_all_mono (fun _ hx => ih _ _ hle' hx) h.2⟩
+             exact ⟨h.1, array_all_mono (fun _ hx => ih _ _ hx) h.2⟩
            · simp at h)
-
-theorem refHasType_extend (prog : Program) {cells cells' : Array (Option Value)}
-    (hc : CellsExtend cells cells') :
-    ∀ (fuel fuel' : Nat) (ty : TypeId) (r : Ref), fuel ≤ fuel' →
-      refHasType prog cells fuel ty r = true → refHasType prog cells' fuel' ty r = true
-  | 0, _, _, _, _, h => by simp [refHasType] at h
-  | fuel + 1, 0, _, _, hle, _ => by omega
-  | fuel + 1, fuel' + 1, ty, r, hle, h => by
-    have hle' : fuel ≤ fuel' := by omega
-    unfold refHasType at h ⊢
-    cases r with
-    | cell id path =>
-      simp only at h ⊢
-      cases hid : cells[id]? with
-      | none => simp [hid] at h
-      | some c =>
-        rw [hc id c hid]
-        rw [hid] at h
-        cases c with
-        | none => simp
-        | some x =>
-          simp only at h ⊢
-          split at h <;> simp_all
-          exact hasType_extend prog hc fuel fuel' _ _ hle' h
-    | host => exact h
-    | entryLane => exact h
-
-end
 
 /-! ## The violation of a frame, as propositions -/
 
-/-- `v` is of type `ty` at the fuel of the store. -/
-abbrev Typed (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (v : Value) : Prop :=
-  hasType prog cells (typeFuel prog cells) ty v = true
+/-- `v` is of type `ty` in the store typing `tys`. -/
+abbrev Typed (prog : Program) (tys : Array TypeId) (ty : TypeId) (v : Value) : Prop :=
+  hasType prog tys (typeFuel prog) ty v = true
 
-/-- `r` is a reference of type `ty` at the fuel of the store. -/
-abbrev RefTyped (prog : Program) (cells : Array (Option Value)) (ty : TypeId) (r : Ref) : Prop :=
-  refHasType prog cells (typeFuel prog cells) ty r = true
+/-- `r` is a reference of type `ty` in the store typing `tys`. -/
+abbrev RefTyped (prog : Program) (tys : Array TypeId) (ty : TypeId) (r : Ref) : Prop :=
+  refHasType prog tys ty r = true
 
-/-- Every value the frame defines is of its type (`EnvTyped` of `Preservation.lean`, restated
-    here so that this file imports only `Typing`). -/
-def EnvOk (prog : Program) (cells : Array (Option Value)) (fr : Frame) : Prop :=
+theorem Typed.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExtend tys tys')
+    {ty : TypeId} {v : Value} (hv : Typed prog tys ty v) : Typed prog tys' ty v :=
+  hasType_extend prog h _ _ _ hv
+
+theorem RefTyped.extend {prog : Program} {tys tys' : Array TypeId} (h : TysExtend tys tys')
+    {ty : TypeId} {r : Ref} (hr : RefTyped prog tys ty r) : RefTyped prog tys' ty r :=
+  refHasType_extend prog h _ _ hr
+
+/-- Every value the frame defines is of its type. -/
+def EnvOk (prog : Program) (tys : Array TypeId) (fr : Frame) : Prop :=
   ∀ (i : Nat) x (info : ValueInfo), fr.env[i]? = some (some x) → fr.body.values[i]? = some info →
-    Typed prog cells info.ty x
+    Typed prog tys info.ty x
 
-/-- Cell `id` exists and, if it holds a value, one of type `ty`. -/
-def CellOk (prog : Program) (cells : Array (Option Value)) (id : Nat) (ty : TypeId) : Prop :=
-  ∃ c, cells[id]? = some c ∧ ∀ x, c = some x → Typed prog cells ty x
-
-/-- Every root of the frame that is a whole cell is a cell of the root's type. -/
-def RootsOk (prog : Program) (cells : Array (Option Value)) (fr : Frame) : Prop :=
-  ∀ (i id : Nat) (info : RootInfo), fr.roots[i]? = some (some (.cell id [])) →
-    fr.body.roots[i]? = some info → CellOk prog cells id info.ty
+/-- Every root of the frame is a reference of the root's type. -/
+def RootsOk (prog : Program) (tys : Array TypeId) (fr : Frame) : Prop :=
+  ∀ (i : Nat) (r : Ref) (info : RootInfo), fr.roots[i]? = some (some r) →
+    fr.body.roots[i]? = some info → RefTyped prog tys info.ty r
 
 /-- The lane copies `frameViolation` checks of a frame. -/
 def checkedCopies (fr : Frame) : Array LaneCopy :=
   fr.borrows.map (·.2) ++ ((fr.pending.map (·.copies)).getD #[]) ++
     fr.sessions.flatMap (·.2.2) ++ workCopies fr.work
 
-/-- A lane copy: its cell holds a value of its type, and its location is a reference of it. -/
-def CopyOk (prog : Program) (cells : Array (Option Value)) (copy : LaneCopy) : Prop :=
-  ∃ x, cells[copy.cell]? = some (some x) ∧ Typed prog cells copy.ty x ∧
-    RefTyped prog cells copy.ty copy.loc
+/-- A lane copy: its cell is of its type and holds a value, and its location is a reference of
+    its type. -/
+def CopyOk (prog : Program) (st : InterpState) (copy : LaneCopy) : Prop :=
+  st.tys[copy.cell]? = some copy.ty ∧ (∃ x, st.cells[copy.cell]? = some (some x)) ∧
+    RefTyped prog st.tys copy.ty copy.loc
 
 /-- The values and references a work item holds are of their types. -/
-def ItemOk (prog : Program) (cells : Array (Option Value)) (fr : Frame) (item : Item) : Prop :=
-  (∀ p ∈ itemValues prog fr item, Typed prog cells p.1 p.2) ∧
-    ∀ p ∈ itemRefs item, RefTyped prog cells p.1 p.2
+def ItemOk (prog : Program) (tys : Array TypeId) (fr : Frame) (item : Item) : Prop :=
+  (∀ p ∈ itemValues prog fr item, Typed prog tys p.1 p.2) ∧
+    ∀ p ∈ itemRefs prog item, RefTyped prog tys p.1 p.2
 
 /-- The parts of `frameViolation` for one frame, its sessions' frames at `fuel`. -/
-structure FrameOk (prog : Program) (cells : Array (Option Value)) (fuel : Nat) (fr : Frame) :
-    Prop where
-  env : EnvOk prog cells fr
-  roots : RootsOk prog cells fr
-  copies : ∀ copy ∈ checkedCopies fr, CopyOk prog cells copy
-  work : ∀ item ∈ fr.work, ItemOk prog cells fr item
-  sessions : ∀ e ∈ fr.sessions, frameViolation prog cells fuel e.2.1 = none
+structure FrameOk (prog : Program) (st : InterpState) (fuel : Nat) (fr : Frame) : Prop where
+  env : EnvOk prog st.tys fr
+  roots : RootsOk prog st.tys fr
+  copies : ∀ copy ∈ checkedCopies fr, CopyOk prog st copy
+  work : ∀ item ∈ fr.work, ItemOk prog st.tys fr item
+  sessions : ∀ e ∈ fr.sessions, frameViolation prog st fuel e.2.1 = none
 
 theorem zipIdx_forall {α β : Type} (xs : Array α) (p : α × Nat → Option β) :
     (∀ x ∈ xs.zipIdx, p x = none) ↔ ∀ (i : Nat) a, xs[i]? = some a → p (a, i) = none := by
@@ -189,24 +149,8 @@ theorem zipIdx_forall {α β : Type} (xs : Array α) (p : α × Nat → Option �
   · intro h x hx
     exact h x.2 x.1 (Array.mem_zipIdx_iff_getElem?.mp hx)
 
-theorem cell_none_iff (prog : Program) (cells : Array (Option Value)) (fr : Frame) (what : String)
-    (id : Nat) (ty : TypeId) :
-    (match cells[id]? with
-      | some (some x) =>
-        if hasType prog cells (typeFuel prog cells) ty x = true then none
-        else some s!"f{fr.func}: {what} holds {repr x}, no {ty}"
-      | some none => none
-      | none => some s!"f{fr.func}: {what} is no cell") = none ↔ CellOk prog cells id ty := by
-  unfold CellOk
-  cases h : cells[id]? with
-  | none => simp
-  | some c =>
-    cases c with
-    | none => simp
-    | some x => by_cases hx : hasType prog cells (typeFuel prog cells) ty x = true <;> simp [hx, Typed]
-
-theorem frameViolation_succ_none_iff (prog : Program) (cells : Array (Option Value)) (fuel : Nat)
-    (fr : Frame) : frameViolation prog cells (fuel + 1) fr = none ↔ FrameOk prog cells fuel fr := by
+theorem frameViolation_succ_none_iff (prog : Program) (st : InterpState) (fuel : Nat)
+    (fr : Frame) : frameViolation prog st (fuel + 1) fr = none ↔ FrameOk prog st fuel fr := by
   unfold frameViolation
   simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_none_iff,
     Array.findSome?_eq_none_iff, List.findSome?_eq_none_iff, zipIdx_forall]
@@ -216,24 +160,26 @@ theorem frameViolation_succ_none_iff (prog : Program) (cells : Array (Option Val
     · intro i x info he hv
       have := h1 i (some x, info) (Array.getElem?_zip_eq_some.mpr ⟨he, hv⟩)
       simpa using this
-    · intro i id info hr hi
-      have := h2 i (some (.cell id []), info) (Array.getElem?_zip_eq_some.mpr ⟨hr, hi⟩)
-      cases hc : cells[id]? with
-      | none => simp [hc] at this
-      | some c =>
-        refine ⟨c, hc, ?_⟩
-        rintro x rfl
-        simpa [hc] using this
+    · intro i r info hr hi
+      have := h2 i (some r, info) (Array.getElem?_zip_eq_some.mpr ⟨hr, hi⟩)
+      simpa using this
     · intro copy hm
       have := h3 copy hm
-      cases hc : cells[copy.cell]? with
-      | none => simp [hc] at this
-      | some c =>
-        cases c with
-        | none => simp [hc] at this
-        | some x =>
-          simp [hc] at this
-          exact ⟨x, hc, this.1, this.2⟩
+      cases ht : st.tys[copy.cell]? with
+      | none => simp [ht] at this
+      | some ty =>
+        cases hc : st.cells[copy.cell]? with
+        | none => simp [ht, hc] at this
+        | some c =>
+          cases c with
+          | none => simp [ht, hc] at this
+          | some x =>
+            simp only [ht, hc] at this
+            by_cases hty : ty = copy.ty
+            · subst hty
+              refine ⟨ht, ⟨x, hc⟩, ?_⟩
+              simpa using this
+            · simp [hty] at this
     · intro item hm
       have := h4 item hm
       exact ⟨fun p hp => by simpa using this.1 p hp, fun p hp => by simpa using this.2 p hp⟩
@@ -248,115 +194,162 @@ theorem frameViolation_succ_none_iff (prog : Program) (cells : Array (Option Val
       obtain ⟨hr, hi⟩ := Array.getElem?_zip_eq_some.mp ha
       rcases o with _ | r
       · simp
-      · cases r with
-        | cell id path =>
-          cases path with
-          | nil =>
-            obtain ⟨c, hc, hx⟩ := hok.roots i id info hr hi
-            cases c with
-            | none => simp [hc]
-            | some x => simp [hc, hx x rfl]
-          | cons => simp
-        | host => simp
-        | entryLane => simp
+      · simp [hok.roots i r info hr hi]
     · intro copy hm
-      obtain ⟨x, hc, h1, h2⟩ := hok.copies copy hm
-      simp [hc, h1, h2]
+      obtain ⟨ht, ⟨x, hc⟩, hr⟩ := hok.copies copy hm
+      simp [ht, hc, hr]
     · intro item hm
       have := hok.work item hm
       exact ⟨fun p hp => by simp [this.1 p hp], fun p hp => by simp [this.2 p hp]⟩
 
-theorem frameViolation_zero (prog : Program) (cells : Array (Option Value)) (fr : Frame) :
-    frameViolation prog cells 0 fr ≠ none := by
+theorem frameViolation_zero (prog : Program) (st : InterpState) (fr : Frame) :
+    frameViolation prog st 0 fr ≠ none := by
   simp [frameViolation]
 
 /-! ## Monotonicity under extension -/
 
 section
-variable {prog : Program} {cells cells' : Array (Option Value)}
+variable {prog : Program} {st st' : InterpState}
 
-theorem Typed.extend (hc : CellsExtend cells cells') {ty : TypeId} {v : Value}
-    (h : Typed prog cells ty v) : Typed prog cells' ty v :=
-  hasType_extend prog hc _ _ _ _ (typeFuel_mono prog hc) h
+theorem EnvOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} (h : EnvOk prog st.tys fr) :
+    EnvOk prog st'.tys fr := fun i x info he hv => (h i x info he hv).extend hc
 
-theorem RefTyped.extend (hc : CellsExtend cells cells') {ty : TypeId} {r : Ref}
-    (h : RefTyped prog cells ty r) : RefTyped prog cells' ty r :=
-  refHasType_extend prog hc _ _ _ _ (typeFuel_mono prog hc) h
+theorem RootsOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} (h : RootsOk prog st.tys fr) :
+    RootsOk prog st'.tys fr := fun i r info hr hi => (h i r info hr hi).extend hc
 
-theorem EnvOk.extend (hc : CellsExtend cells cells') {fr : Frame} (h : EnvOk prog cells fr) :
-    EnvOk prog cells' fr := fun i x info he hv => (h i x info he hv).extend hc
+theorem CopyOk.extend (hc : StoreExtend st st') {copy : LaneCopy}
+    (h : CopyOk prog st copy) : CopyOk prog st' copy := by
+  obtain ⟨h1, ⟨x, h2⟩, h3⟩ := h
+  exact ⟨hc.1 _ _ h1, hc.2 _ _ h2, h3.extend hc.1⟩
 
-theorem CellOk.extend (hc : CellsExtend cells cells') {id : Nat} {ty : TypeId}
-    (h : CellOk prog cells id ty) : CellOk prog cells' id ty := by
-  obtain ⟨c, hcell, hx⟩ := h
-  exact ⟨c, hc _ _ hcell, fun x hx' => (hx x hx').extend hc⟩
-
-theorem RootsOk.extend (hc : CellsExtend cells cells') {fr : Frame} (h : RootsOk prog cells fr) :
-    RootsOk prog cells' fr := fun i id info hr hi => (h i id info hr hi).extend hc
-
-theorem CopyOk.extend (hc : CellsExtend cells cells') {copy : LaneCopy}
-    (h : CopyOk prog cells copy) : CopyOk prog cells' copy := by
-  obtain ⟨x, hcell, h1, h2⟩ := h
-  exact ⟨x, hc _ _ hcell, h1.extend hc, h2.extend hc⟩
-
-theorem ItemOk.extend (hc : CellsExtend cells cells') {fr : Frame} {item : Item}
-    (h : ItemOk prog cells fr item) : ItemOk prog cells' fr item :=
+theorem ItemOk.extend (hc : TysExtend st.tys st'.tys) {fr : Frame} {item : Item}
+    (h : ItemOk prog st.tys fr item) : ItemOk prog st'.tys fr item :=
   ⟨fun p hp => (h.1 p hp).extend hc, fun p hp => (h.2 p hp).extend hc⟩
 
 end
 
 /-- A frame without a violation keeps none when the store is extended. -/
-theorem frameViolation_extend (prog : Program) {cells cells' : Array (Option Value)}
-    (hc : CellsExtend cells cells') :
-    ∀ (fuel : Nat) (fr : Frame), frameViolation prog cells fuel fr = none →
-      frameViolation prog cells' fuel fr = none
+theorem frameViolation_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st') :
+    ∀ (fuel : Nat) (fr : Frame), frameViolation prog st fuel fr = none →
+      frameViolation prog st' fuel fr = none
   | 0, fr, h => absurd h (frameViolation_zero _ _ _)
   | fuel + 1, fr, h => by
     rw [frameViolation_succ_none_iff] at h ⊢
-    exact ⟨h.env.extend hc, h.roots.extend hc, fun c hm => (h.copies c hm).extend hc,
-      fun i hm => (h.work i hm).extend hc,
+    exact ⟨h.env.extend hc.1, h.roots.extend hc.1, fun c hm => (h.copies c hm).extend hc,
+      fun i hm => (h.work i hm).extend hc.1,
       fun e hm => frameViolation_extend prog hc fuel e.2.1 (h.sessions e hm)⟩
 
-theorem violation_none_iff (prog : Program) (cells : Array (Option Value)) (m : Machine) :
-    Machine.violation prog cells m = none ↔
-      ∀ fr ∈ m.frames, frameViolation prog cells 1024 fr = none := by
-  simp [Machine.violation, List.findSome?_eq_none_iff]
+/-- More fuel keeps a frame without a violation: the fuel bounds only how deep sessions nest. -/
+theorem frameViolation_fuel_succ (prog : Program) (st : InterpState) :
+    ∀ (fuel : Nat) (fr : Frame), frameViolation prog st fuel fr = none →
+      frameViolation prog st (fuel + 1) fr = none
+  | 0, fr, h => absurd h (frameViolation_zero _ _ _)
+  | fuel + 1, fr, h => by
+    rw [frameViolation_succ_none_iff] at h ⊢
+    exact { h with
+      sessions := fun e he => frameViolation_fuel_succ prog st fuel e.2.1 (h.sessions e he) }
 
-/-- A machine without a violation keeps none when the store is extended. -/
-theorem violation_extend (prog : Program) {cells cells' : Array (Option Value)}
-    (hc : CellsExtend cells cells') (m : Machine) (h : Machine.violation prog cells m = none) :
-    Machine.violation prog cells' m = none := by
+/-! ## The store's own check -/
+
+/-- The cells and their types are in step, and every cell holding a value holds one of its
+    type: `cellViolation`'s check. -/
+def CellsOk (prog : Program) (st : InterpState) : Prop :=
+  st.tys.size = st.cells.size ∧
+    ∀ (i : Nat) (x : Value) (ty : TypeId), st.cells[i]? = some (some x) → st.tys[i]? = some ty →
+      Typed prog st.tys ty x
+
+theorem cellViolation_none_iff (prog : Program) (st : InterpState) :
+    cellViolation prog st = none ↔ CellsOk prog st := by
+  unfold cellViolation CellsOk
+  by_cases hs : st.tys.size = st.cells.size
+  · simp only [hs, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, true_and,
+      Array.findSome?_eq_none_iff, zipIdx_forall]
+    constructor
+    · intro h i x ty hx ht
+      have := h i (some x, ty) (Array.getElem?_zip_eq_some.mpr ⟨hx, ht⟩)
+      simpa using this
+    · rintro h i ⟨o, ty⟩ ha
+      obtain ⟨hx, ht⟩ := Array.getElem?_zip_eq_some.mp ha
+      rcases o with _ | x
+      · simp
+      · simp [h i x ty hx ht]
+  · have : (st.tys.size != st.cells.size) = true := by simpa using hs
+    simp [this, hs]
+
+/-- `Machine.violation` as propositions. -/
+theorem violation_none_iff (prog : Program) (st : InterpState) (m : Machine) :
+    Machine.violation prog st m = none ↔
+      CellsOk prog st ∧ ∀ fr ∈ m.frames, frameViolation prog st 1024 fr = none := by
+  simp [Machine.violation, List.findSome?_eq_none_iff, ← cellViolation_none_iff]
+
+theorem violation_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : List Frame) :
+    Machine.violation prog st { frames := fr :: rest } = none ↔
+      frameViolation prog st 1024 fr = none ∧ Machine.violation prog st { frames := rest } = none := by
+  simp only [violation_none_iff, List.mem_cons, forall_eq_or_imp]
+  exact ⟨fun ⟨a, b, c⟩ => ⟨b, a, c⟩, fun ⟨b, a, c⟩ => ⟨a, b, c⟩⟩
+
+/-- A machine's frames stay without a violation when the store is extended; the store's own
+    check is the caller's. -/
+theorem violation_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
+    (hcells : CellsOk prog st') (m : Machine) (h : Machine.violation prog st m = none) :
+    Machine.violation prog st' m = none := by
   rw [violation_none_iff] at h ⊢
-  exact fun fr hm => frameViolation_extend prog hc _ fr (h fr hm)
-
-/-- `Machine.violation` of a stack. -/
-theorem violation_cons (prog : Program) (cells : Array (Option Value)) (fr : Frame)
-    (rest : List Frame) :
-    Machine.violation prog cells { frames := fr :: rest } = none ↔
-      frameViolation prog cells 1024 fr = none ∧ Machine.violation prog cells { frames := rest } = none := by
-  simp [violation_none_iff]
+  exact ⟨hcells, fun fr hm => frameViolation_extend prog hc _ fr (h.2 fr hm)⟩
 
 /-! ## The cell operations -/
 
 section
 variable {ρ σ : Type}
 
-/-- `newCell` pushes its content and returns the new cell's number. -/
-theorem newCell_run (c : Option Value) (st : InterpState) (r : ρ) (s : σ) (id : Nat)
-    (st' : InterpState) (s' : σ) (h : runI (newCell c) st r s = some (.ok (.ok (id, st'), s'))) :
-    id = st.cells.size ∧ st'.cells = st.cells.push c ∧ s' = s := by
+/-- `newCell` pushes its content and type and returns the new cell's number. -/
+theorem newCell_run (ty : TypeId) (c : Option Value) (st : InterpState) (r : ρ) (s : σ) (id : Nat)
+    (st' : InterpState) (s' : σ) (h : runI (newCell ty c) st r s = some (.ok (.ok (id, st'), s'))) :
+    id = st.cells.size ∧ st'.cells = st.cells.push c ∧ st'.tys = st.tys.push ty ∧ s' = s := by
   simp [runI, newCell, getThe, MonadStateOf.get, MonadStateOf.set, StateT.get, StateT.set,
     bind, StateT.bind, pure, StateT.pure, ExceptT.pure, ExceptT.mk, StateT.run, ExceptT.run,
-    ReaderT.run, ExceptT.bind, ExceptT.bindCont, ReaderT.bind, ReaderT.pure, Option.bind,
-    liftM, monadLift, MonadLift.monadLift, StateT.lift, ExceptT.lift] at h
+    ReaderT.run, ExceptT.bind, ExceptT.bindCont, ReaderT.bind, ReaderT.pure, Option.bind] at h
   obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
-  exact ⟨rfl, rfl, rfl⟩
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
-/-- A write of a whole value sets the cell, which exists. -/
+theorem newCell_extend (ty : TypeId) (c : Option Value) (st : InterpState) (r : ρ) (s : σ)
+    (id : Nat) (st' : InterpState) (s' : σ)
+    (h : runI (newCell ty c) st r s = some (.ok (.ok (id, st'), s'))) : StoreExtend st st' := by
+  obtain ⟨-, hc, ht, -⟩ := newCell_run ty c st r s id st' s' h
+  refine ⟨by rw [ht]; exact TysExtend.push _ _, fun i x hx => ⟨x, ?_⟩⟩
+  have hi : i < st.cells.size := (Array.getElem?_eq_some_iff.mp hx).1
+  rw [hc, Array.getElem?_push_lt hi]; simpa [Array.getElem?_eq_getElem hi] using hx
+
+/-- A new cell of a value of its type (or of nothing) keeps the store's check. -/
+theorem newCell_cellsOk (prog : Program) (ty : TypeId) (c : Option Value) (st : InterpState)
+    (r : ρ) (s : σ) (id : Nat) (st' : InterpState) (s' : σ) (hok : CellsOk prog st)
+    (hc : ∀ x, c = some x → Typed prog st.tys ty x)
+    (h : runI (newCell ty c) st r s = some (.ok (.ok (id, st'), s'))) : CellsOk prog st' := by
+  obtain ⟨-, hcells, htys, -⟩ := newCell_run ty c st r s id st' s' h
+  have hext : TysExtend st.tys st'.tys := by rw [htys]; exact TysExtend.push _ _
+  refine ⟨by rw [hcells, htys]; simp [hok.1], fun i x t hx ht => ?_⟩
+  rw [hcells] at hx
+  rw [htys] at ht
+  by_cases hi : i < st.cells.size
+  · rw [Array.getElem?_push_lt hi] at hx
+    rw [Array.getElem?_push_lt (by rw [hok.1]; exact hi)] at ht
+    exact (hok.2 i x t (by simpa [Array.getElem?_eq_getElem hi] using hx)
+      (by simpa [Array.getElem?_eq_getElem (by rw [hok.1]; exact hi : i < st.tys.size)] using ht)).extend
+      hext
+  · have hie : i = st.cells.size := by
+      have := (Array.getElem?_eq_some_iff.mp hx).1; simp at this; omega
+    subst hie
+    simp at hx
+    rw [← hok.1] at ht
+    simp at ht
+    subst hx; subst ht
+    exact (hc x rfl).extend hext
+
+/-- A write of a whole value sets the cell, which exists; the types stay. -/
 theorem writeCell_whole_run (id : Nat) (x : Value) (st : InterpState) (r : ρ) (s : σ)
     (st' : InterpState) (s' : σ) (u : Unit)
     (h : runI (writeCell id [] x) st r s = some (.ok (.ok (u, st'), s'))) :
-    ∃ hid : id < st.cells.size, st'.cells = st.cells.set id (some x) hid ∧ s' = s := by
+    ∃ hid : id < st.cells.size, st'.cells = st.cells.set id (some x) hid ∧ st'.tys = st.tys ∧
+      s' = s := by
   unfold writeCell at h
   by_cases hid : id < st.cells.size
   · refine ⟨hid, ?_⟩
@@ -366,39 +359,42 @@ theorem writeCell_whole_run (id : Nat) (x : Value) (st : InterpState) (r : ρ) (
         bind, StateT.bind, pure, StateT.pure, ExceptT.pure, ExceptT.mk, StateT.run, ExceptT.run,
         ReaderT.run, ExceptT.bind, ExceptT.bindCont, ReaderT.bind, ReaderT.pure, Option.bind] at h
       obtain ⟨⟨-, rfl⟩, rfl⟩ := h
-      exact ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl⟩
     | some v =>
       simp [runI, hid, hc, getThe, MonadStateOf.get, MonadStateOf.set, StateT.get, StateT.set,
         bind, StateT.bind, pure, StateT.pure, ExceptT.pure, ExceptT.mk, StateT.run, ExceptT.run,
         ReaderT.run, ExceptT.bind, ExceptT.bindCont, ReaderT.bind, ReaderT.pure, Option.bind,
         Value.set, expect] at h
       obtain ⟨⟨-, rfl⟩, rfl⟩ := h
-      exact ⟨rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl⟩
   · simp [runI, hid, getThe, MonadStateOf.get, MonadStateOf.set, StateT.get, StateT.set,
       bind, StateT.bind, pure, StateT.pure, ExceptT.pure, ExceptT.mk, StateT.run, ExceptT.run,
       ReaderT.run, ExceptT.bind, ExceptT.bindCont, ReaderT.bind, ReaderT.pure, Option.bind,
       malformed, throwThe, MonadExceptOf.throw, throw, StateT.lift, ExceptT.lift] at h
 
-theorem newCell_extend (c : Option Value) (st : InterpState) (r : ρ) (s : σ) (id : Nat)
-    (st' : InterpState) (s' : σ) (h : runI (newCell c) st r s = some (.ok (.ok (id, st'), s'))) :
-    CellsExtend st.cells st'.cells := by
-  obtain ⟨-, h, -⟩ := newCell_run c st r s id st' s' h
-  rw [h]; exact CellsExtend.push _ _
+/-- A whole write of a value of the cell's type extends the store and keeps its check. -/
+theorem writeCell_whole_ok (prog : Program) (id : Nat) (x : Value) (st : InterpState) (r : ρ)
+    (s : σ) (st' : InterpState) (s' : σ) (u : Unit) (hok : CellsOk prog st)
+    (hx : ∀ ty, st.tys[id]? = some ty → Typed prog st.tys ty x)
+    (h : runI (writeCell id [] x) st r s = some (.ok (.ok (u, st'), s'))) :
+    StoreExtend st st' ∧ CellsOk prog st' := by
+  obtain ⟨hid, hcells, htys, -⟩ := writeCell_whole_run id x st r s st' s' u h
+  refine ⟨⟨by rw [htys]; exact TysExtend.refl _, fun i y hy => ?_⟩, ?_, ?_⟩
+  · rw [hcells, Array.getElem?_set]
+    split
+    · exact ⟨x, rfl⟩
+    · exact ⟨y, hy⟩
+  · rw [hcells, htys, Array.size_set]; exact hok.1
+  · intro i y ty hy ht
+    rw [htys] at ht ⊢
+    rw [hcells, Array.getElem?_set] at hy
+    split at hy
+    · rename_i hi; subst hi
+      simp only [Option.some.injEq] at hy
+      subst hy
+      exact hx ty ht
+    · exact hok.2 i y ty hy ht
 
 end
 
-/-- More fuel keeps a frame without a violation: the fuel bounds only how deep sessions nest. -/
-theorem frameViolation_fuel_succ (prog : Program) (cells : Array (Option Value)) :
-    ∀ (fuel : Nat) (fr : Frame), frameViolation prog cells fuel fr = none →
-      frameViolation prog cells (fuel + 1) fr = none
-  | 0, fr, h => absurd h (frameViolation_zero _ _ _)
-  | fuel + 1, fr, h => by
-    rw [frameViolation_succ_none_iff] at h ⊢
-    exact { h with sessions := fun e he => frameViolation_fuel_succ prog cells fuel e.2.1 (h.sessions e he) }
-
-theorem frameViolation_fuel_mono (prog : Program) (cells : Array (Option Value)) {fuel fuel' : Nat}
-    (hle : fuel ≤ fuel') (fr : Frame) (h : frameViolation prog cells fuel fr = none) :
-    frameViolation prog cells fuel' fr = none := by
-  induction hle with
-  | refl => exact h
-  | step _ ih => exact frameViolation_fuel_succ prog cells _ fr ih
+end Fe.Sem.Frames

@@ -33,11 +33,11 @@ variable {ρ σ : Type}
 
 /-- The value `Return value` of `fr` gives is of type `ty`: the operand's type is `ty`, or there
     is no operand and unit is of `ty`. -/
-def ReturnTyped (prog : Program) (cells : Array (Option Value)) (fr : Frame)
+def ReturnTyped (prog : Program) (cells : InterpState) (fr : Frame)
     (value : Option Operand) (ty : TypeId) : Prop :=
   match value with
   | some op => ∃ info, fr.body.values[op.value]? = some info ∧ info.ty = ty
-  | none => Typed prog cells ty unitValue
+  | none => Typed prog cells.tys ty unitValue
 
 /-- `v` is the value `Return value` of `fr` returns. -/
 def ReturnedValue (fr : Frame) (value : Option Operand) (v : Value) : Prop :=
@@ -60,10 +60,10 @@ theorem return_value_run (fr : Frame) (value : Option Operand) (st : InterpState
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
     exact ⟨rfl, rfl, rfl⟩
 
-theorem returnTyped_value {prog : Program} {cells : Array (Option Value)} {fr : Frame}
-    {value : Option Operand} {ty : TypeId} {v : Value} (henv : EnvOk prog cells fr)
+theorem returnTyped_value {prog : Program} {cells : InterpState} {fr : Frame}
+    {value : Option Operand} {ty : TypeId} {v : Value} (henv : EnvOk prog cells.tys fr)
     (ht : ReturnTyped prog cells fr value ty)
-    (hv : ReturnedValue fr value v) : Typed prog cells ty v := by
+    (hv : ReturnedValue fr value v) : Typed prog cells.tys ty v := by
   cases value with
   | some op =>
     obtain ⟨info, hinfo, rfl⟩ := ht
@@ -129,11 +129,11 @@ theorem return_prefix (prog : Program) (host : Host ρ σ) (m : Machine) (fr : F
     unit. -/
 theorem execTerminator_return_outer (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (value : Option Operand) (st : InterpState) (r : ρ) (s : σ) (v : Value) (st' : InterpState)
-    (s' : σ) (hfr : EnvOk prog st.cells fr)
+    (s' : σ) (hfr : EnvOk prog st.tys fr)
     (h : runI (execTerminator prog host m fr [] (.return value)) st r s =
       some (.ok (.ok (.inr v, st'), s'))) :
     st' = st ∧ s' = s ∧ match value with
-      | some op => ∀ info, fr.body.values[op.value]? = some info → Typed prog st.cells info.ty v
+      | some op => ∀ info, fr.body.values[op.value]? = some info → Typed prog st.tys info.ty v
       | none => v = unitValue := by
   obtain ⟨w, hw, h'⟩ := return_prefix prog host m fr [] value st r s _ st' s' h
   simp only [returnTo] at h'
@@ -169,9 +169,9 @@ theorem workCopies_storeBacks (l : List LaneCopy) : workCopies [.storeBacks l] =
   simp [workCopies]
 
 /-- The caller with its pending call replaced by the store-back of its copies and `item`. -/
-theorem FrameOk.resume {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
+theorem FrameOk.resume {prog : Program} {cells : InterpState} {fuel : Nat}
     {caller : Frame} {pending : Pending} (h : FrameOk prog cells fuel caller)
-    (hp : caller.pending = some pending) (item : Item) (hitem : ItemOk prog cells caller item)
+    (hp : caller.pending = some pending) (item : Item) (hitem : ItemOk prog cells.tys caller item)
     (hcopies : workCopies [item] = #[]) :
     FrameOk prog cells fuel
       { caller with pending := none, work := [.storeBacks pending.copies.toList, item] } where
@@ -204,13 +204,13 @@ theorem execTerminator_return_define (prog : Program) (host : Host ρ σ) (m : M
     (fr caller : Frame) (rest : List Frame) (value : Option Operand) (result : ValueId)
     (copies : Array LaneCopy) (st : InterpState) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: caller :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
     (hpending : caller.pending = some ⟨.define result, copies⟩)
     (hret : ∀ info, caller.body.values[result]? = some info →
-      ReturnTyped prog st.cells fr value info.ty)
+      ReturnTyped prog st fr value info.ty)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.return value)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   obtain ⟨hfr, hv'⟩ := (violation_cons _ _ _ _).mp hv
   obtain ⟨hcaller, hrest⟩ := (violation_cons _ _ _ _).mp hv'
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr hcaller
@@ -232,11 +232,11 @@ theorem execTerminator_return_define (prog : Program) (host : Host ρ σ) (m : M
 theorem execTerminator_return_slide (prog : Program) (host : Host ρ σ) (m : Machine)
     (fr caller : Frame) (rest : List Frame) (value : Option Operand) (copies : Array LaneCopy)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: caller :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
     (hpending : caller.pending = some ⟨.slide, copies⟩)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.return value)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   obtain ⟨-, hv'⟩ := (violation_cons _ _ _ _).mp hv
   obtain ⟨hcaller, hrest⟩ := (violation_cons _ _ _ _).mp hv'
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hcaller
@@ -255,20 +255,20 @@ def DeliverKeeps (prog : Program) (host : Host ρ σ) (caller : Frame) (item : I
     (items : List Item) (v : Value) (st : InterpState) (r : ρ) (s : σ) : Prop :=
   ∀ work caller' st' s', runI (deliver prog host caller v item) st r s =
     some (.ok (.ok ((work, caller'), st'), s')) →
-    CellsExtend st.cells st'.cells ∧
-      FrameOk prog st'.cells 1023 { caller' with work := work ++ items }
+    StoreExtend st st' ∧ CellsOk prog st' ∧
+      FrameOk prog st' 1023 { caller' with work := work ++ items }
 
 /-- `Return` to a caller whose next work item waits for the call's value. -/
 theorem execTerminator_return_item (prog : Program) (host : Host ρ σ) (m : Machine)
     (fr caller : Frame) (rest : List Frame) (value : Option Operand) (copies : Array LaneCopy)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st.cells { frames := fr :: caller :: rest } = none)
+    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
     (hpending : caller.pending = some ⟨.item, copies⟩)
     (hdeliver : ∀ v item items, caller.work = item :: items →
       DeliverKeeps prog host { caller with pending := none } item items v st r s)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.return value)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   obtain ⟨-, hv'⟩ := (violation_cons _ _ _ _).mp hv
   obtain ⟨-, hrest⟩ := (violation_cons _ _ _ _).mp hv'
   obtain ⟨w, -, h'⟩ := return_prefix prog host m fr _ value st r s _ st' s' h
@@ -279,8 +279,8 @@ theorem execTerminator_return_item (prog : Program) (host : Host ρ σ) (m : Mac
     obtain ⟨work, caller'⟩ := p
     obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
     cases he
-    obtain ⟨hext, hok⟩ := hdeliver w item items hwork _ _ _ _ h₁
-    exact violation_of_frameOk hok (violation_extend prog hext _ hrest)
+    obtain ⟨hext, hcells, hok⟩ := hdeliver w item items hwork _ _ _ _ h₁
+    exact violation_of_frameOk hok (violation_extend prog hext hcells _ hrest)
   · exact absurd h' (runI_malformed_ne _ _ _ _ _ _ _)
 
 end Fe.Sem.Frames

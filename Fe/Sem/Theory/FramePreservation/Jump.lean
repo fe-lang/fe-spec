@@ -149,13 +149,13 @@ theorem itemValues_body (prog : Program) {fr fr' : Frame} (h : fr'.body = fr.bod
 
 /-- A frame with the same body, cells and lane copies, and fewer roots and work items, has no
     violation if the frame has none. -/
-theorem FrameOk.of_le {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {fr fr' : Frame}
-    (h : FrameOk prog cells fuel fr) (hbody : fr'.body = fr.body)
-    (henv : EnvOk prog cells fr')
+theorem FrameOk.of_le {prog : Program} {st₀ : InterpState} {fuel : Nat} {fr fr' : Frame}
+    (h : FrameOk prog st₀ fuel fr) (hbody : fr'.body = fr.body)
+    (henv : EnvOk prog st₀.tys fr')
     (hroots : ∀ (i : Nat) (ref : Ref), fr'.roots[i]? = some (some ref) → fr.roots[i]? = some (some ref))
     (hcopies : ∀ c ∈ checkedCopies fr', c ∈ checkedCopies fr)
     (hwork : ∀ item ∈ fr'.work, item ∈ fr.work)
-    (hsessions : ∀ e ∈ fr'.sessions, e ∈ fr.sessions) : FrameOk prog cells fuel fr' where
+    (hsessions : ∀ e ∈ fr'.sessions, e ∈ fr.sessions) : FrameOk prog st₀ fuel fr' where
   env := henv
   roots := fun i id info hr hi => h.roots i id info (hroots i _ hr) (hbody ▸ hi)
   copies := fun c hc => h.copies c (hcopies c hc)
@@ -164,10 +164,10 @@ theorem FrameOk.of_le {prog : Program} {cells : Array (Option Value)} {fuel : Na
     exact ⟨fun p hp => this.1 p (by rwa [itemValues_body prog hbody] at hp), this.2⟩
   sessions := fun e he => h.sessions e (hsessions e he)
 
-theorem FrameOk.defined {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog cells fuel fr) (v : ValueId) (x : Value) (hv : v < fr.env.size)
-    (hx : ∀ info, fr.body.values[v]? = some info → Typed prog cells info.ty x) :
-    FrameOk prog cells fuel (fr.defined v x hv) := by
+theorem FrameOk.defined {prog : Program} {st₀ : InterpState} {fuel : Nat} {fr : Frame}
+    (h : FrameOk prog st₀ fuel fr) (v : ValueId) (x : Value) (hv : v < fr.env.size)
+    (hx : ∀ info, fr.body.values[v]? = some info → Typed prog st₀.tys info.ty x) :
+    FrameOk prog st₀ fuel (fr.defined v x hv) := by
   refine h.of_le rfl ?_ (defined_roots fr v x hv) (fun c hc => hc) (fun i hi => hi) (fun e he => he)
   intro i y info he hi
   simp only [Frame.defined, Array.getElem?_set] at he
@@ -198,9 +198,9 @@ theorem applyFlags_run (fr : Frame) (point : DropPoint) (st : InterpState) (r : 
       · exact StateFree.pure' _) _ _ _ _ _ _ _ _ h₁
     exact ⟨flags, rfl, rfl, rfl⟩
 
-theorem FrameOk.withFlags {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog cells fuel fr) (flags : Array Bool) :
-    FrameOk prog cells fuel { fr with flags } :=
+theorem FrameOk.withFlags {prog : Program} {st₀ : InterpState} {fuel : Nat} {fr : Frame}
+    (h : FrameOk prog st₀ fuel fr) (flags : Array Bool) :
+    FrameOk prog st₀ fuel { fr with flags } :=
   h.of_le rfl h.env (fun _ _ h => h) (fun _ h => h) (fun _ h => h) (fun _ h => h)
 
 /-! ## `jump` -/
@@ -233,14 +233,14 @@ theorem mapM_value_run (fr : Frame) : ∀ (ops : List Operand) (st : InterpState
     · simp at ho hv'; exact hall.2 i o' v' ho hv'
 
 /-- The defines of the parameters: each value defined is of its type. -/
-theorem foldl_define_ok (prog : Program) (cells : Array (Option Value)) (fuel : Nat) :
+theorem foldl_define_ok (prog : Program) (st₀ : InterpState) (fuel : Nat) :
     ∀ (pairs : List (ValueId × Value)) (fr : Frame) (st : InterpState) (r : ρ) (s : σ)
       (fr' : Frame) (st' : InterpState) (s' : σ),
-    FrameOk prog cells fuel fr →
-    (∀ p ∈ pairs, ∀ info, fr.body.values[p.1]? = some info → Typed prog cells info.ty p.2) →
+    FrameOk prog st₀ fuel fr →
+    (∀ p ∈ pairs, ∀ info, fr.body.values[p.1]? = some info → Typed prog st₀.tys info.ty p.2) →
     runI (pairs.foldlM (fun fr (param, arg) => fr.define param arg) fr) st r s =
       some (.ok (.ok (fr', st'), s')) →
-    FrameOk prog cells fuel fr' ∧ fr'.body = fr.body ∧ fr'.sessions = fr.sessions ∧
+    FrameOk prog st₀ fuel fr' ∧ fr'.body = fr.body ∧ fr'.sessions = fr.sessions ∧
       fr'.borrows = fr.borrows ∧ fr'.pending = fr.pending ∧ st' = st ∧ s' = s
   | [], fr, st, r, s, fr', st', s', hok, _, h => by
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
@@ -250,7 +250,7 @@ theorem foldl_define_ok (prog : Program) (cells : Array (Option Value)) (fuel : 
     obtain ⟨fr₁, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
     obtain ⟨hv, rfl, rfl, rfl⟩ := define_run _ _ _ _ _ _ _ _ _ h₁
     have hok₁ := hok.defined param arg hv (hty _ (List.mem_cons_self ..))
-    obtain ⟨hok', hb, hse, hbo, hpe, rfl, rfl⟩ := foldl_define_ok prog cells fuel pairs _ _ _ _ _ _ _
+    obtain ⟨hok', hb, hse, hbo, hpe, rfl, rfl⟩ := foldl_define_ok prog st₀ fuel pairs _ _ _ _ _ _ _
       hok₁ (fun p hp => hty p (List.mem_cons_of_mem _ hp)) h₂
     exact ⟨hok', hb, hse, hbo, hpe, rfl, rfl⟩
 
@@ -258,14 +258,11 @@ theorem foldl_define_ok (prog : Program) (cells : Array (Option Value)) (fuel : 
     parameters' types; the cells and the host are as they were. -/
 theorem jump_frameOk (prog : Program) (fuel : Nat) (fr : Frame) (target : Successor)
     (st : InterpState) (r : ρ) (s : σ) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (hok : FrameOk prog st.cells fuel fr) (hsucc : SuccessorTyped fr.body target)
+    (st₀ : InterpState) (hok : FrameOk prog st₀ fuel fr) (hsucc : SuccessorTyped fr.body target)
     (h : runI (jump fr target) st r s = some (.ok (.ok (fr', st'), s'))) :
-    FrameOk prog st.cells fuel fr' ∧ fr'.body = fr.body ∧ fr'.sessions = fr.sessions ∧
+    FrameOk prog st₀ fuel fr' ∧ fr'.body = fr.body ∧ fr'.sessions = fr.sessions ∧
       fr'.borrows = fr.borrows ∧ fr'.pending = fr.pending ∧ fr'.work = [] ∧
       st' = st ∧ s' = s := by
-  revert hok
-  generalize st.cells = cells
-  intro hok
   unfold jump at h
   obtain ⟨block, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   have hblock : fr.body.blocks[target.block]? = some block := by
@@ -300,7 +297,7 @@ theorem jump_frameOk (prog : Program) (fuel : Nat) (fr : Frame) (target : Succes
   obtain ⟨fr₁, st₅, s₅, h₉, h₁₀⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
   rw [← Array.foldlM_toList, Array.toList_zip] at h₉
   have htyped : ∀ p ∈ block.params.toList.zip argList, ∀ info, fr.body.values[p.1]? = some info →
-      Typed prog cells info.ty p.2 := by
+      Typed prog st₀.tys info.ty p.2 := by
     rintro ⟨param, x⟩ hp info hinfo
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hp
     rw [List.getElem?_zip_eq_some] at hi
@@ -315,7 +312,7 @@ theorem jump_frameOk (prog : Program) (fuel : Nat) (fr : Frame) (target : Succes
     rw [heq]
     exact hok.env _ _ _ hopx hainfo
   obtain ⟨hok₁, hb₁, hse₁, hbo₁, hpe₁, rfl, rfl⟩ :=
-    foldl_define_ok prog cells fuel _ _ _ _ _ _ _ _ hok htyped h₉
+    foldl_define_ok prog st₀ fuel _ _ _ _ _ _ _ _ hok htyped h₉
   obtain ⟨flags, rfl, rfl, rfl⟩ := applyFlags_run _ _ _ _ _ _ _ _ h₁₀
   refine ⟨(FrameOk.withFlags (fr := { fr₁ with block := target.block, stmt := 0, work := [] })
     (hok₁.of_le (fr' := { fr₁ with block := target.block, stmt := 0, work := [] }) rfl hok₁.env (fun _ _ h => h) ?_ (by simp) (fun _ h => h)) flags),
