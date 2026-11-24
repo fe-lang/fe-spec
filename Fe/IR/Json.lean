@@ -31,7 +31,7 @@ deriving instance FromJson for Overflow, CompOp, BinOp, UnOp, ReadMode, Index, S
   StatementDrops, DropPoint, FlagUpdate, Drops, Codec, EntryLocate, Body
 
 deriving instance FromJson for Builtin, SaturatingOp, NumericOp, MetadataKind, IntrinsicKind,
-  Owner, FuncKind, Func, FieldLane, ContractField, InitDecode, InitPlan, ArmPlan, RuntimePlan,
+  Owner, FuncKind, Func, FieldLane, ContractField, EntryEffect, InitDecode, InitPlan, ArmPlan, RuntimePlan,
   Contract, Target, Program
 
 /-- The version of the serialized format this reader reads (`IR_VERSION` of the serializer). -/

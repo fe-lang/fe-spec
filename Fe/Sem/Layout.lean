@@ -170,7 +170,7 @@ def loadState (prog : Program) (host : Host ρ σ) :
         | none => w != 0
         | some l => l.get w != 0))
     | .ptr .. => pure (.ptr (← stateRead host space slot))
-    | .string => pure (.word (← stateRead host space slot))
+    | .string _ => pure (.word (← stateRead host space slot))
     | .item => pure .item
     | .array elem len => do
       let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
@@ -233,7 +233,7 @@ def storeState (prog : Program) (host : Host ρ σ) :
       | none => stateWrite host space slot (if b then 1 else 0)
       | some _ => storeInt ⟨8, false⟩ (if b then 1 else 0)
     | .ptr .., .ptr addr => stateWrite host space slot addr
-    | .string, .word w => stateWrite host space slot w
+    | .string _, .word w => stateWrite host space slot w
     | .item, _ => pure ()
     | .array elem _, .agg elems => do
       let stride ← (·.slots) <$> expectSome s!"storage layout of {info.name}"
@@ -303,7 +303,7 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
     | .int bits signed => pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern (← scalar)))
     | .bool => pure (.bool ((← scalar) != 0))
     | .ptr .. => pure (.ptr (← scalar))
-    | .string => pure (.word (← scalar))
+    | .string _ => pure (.word (← scalar))
     | .item => pure .item
     | .array elem len => do
       let stride := (← memLayout (← typeInfo prog elem)).size
@@ -347,7 +347,7 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
     | .int bits signed, .int n => scalar ((⟨bits, signed⟩ : IntTy).pattern n)
     | .bool, .bool b => scalar (if b then 1 else 0)
     | .ptr .., .ptr p => scalar p
-    | .string, .word w => scalar w
+    | .string _, .word w => scalar w
     | .item, _ => pure ()
     | .array elem _, .agg elems => do
       let stride := (← memLayout (← typeInfo prog elem)).size

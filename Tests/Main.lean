@@ -55,9 +55,31 @@ def stopWorld : Outcome Empty → Option Reference.World
 
 def describe (o : Outcome α) : String := o.describe fun _ => ""
 
-/-- The selector of the arm named `name`. -/
-def selectorOf (prog : Program) (name : String) : Nat :=
-  ((prog.contract.runtime.arms.find? (·.name == name)).bind (·.selector)).getD 0
+/-- The Solidity selector of `signature`: the first four bytes of its Keccak-256. -/
+def sel (signature : String) : Nat := bytesNat ((Keccak.keccak256 signature.toUTF8).extract 0 4)
+
+/-- The signature of each arm the tests call, as the fixtures' sources write it. -/
+def signatures : List (String × String) := [
+  ("recv_Get", "get()"), ("recv_Set", "set(uint256)"),
+  ("recv_Narrow", "narrow(uint8,uint8)"), ("recv_Signed", "signed(int32,int32)"),
+  ("recv_Mixed", "mixed(int256,uint16)"), ("recv_Context", "context()"),
+  ("recv_Area", "area(uint256,uint256)"), ("recv_Half", "half(uint256)"),
+  ("recv_Grow", "grow(uint256)"), ("recv_Triangle", "triangle(uint256)"),
+  ("recv_Collatz", "collatz(uint256,uint256)"), ("recv_Arg", "arg()"),
+  ("recv_Effect", "effect()"), ("recv_Field", "field()"), ("recv_Maybe", "maybe(bool)"),
+  ("recv_Pair", "pair()"), ("recv_Forward", "forward()"), ("recv_Session", "session()"),
+  ("recv_PickThenWrite", "pickThenWrite(bool)"), ("recv_MaybeThenWrite", "maybeThenWrite(bool)"),
+  ("recv_DirectThenWrite", "directThenWrite()"), ("recv_Tag", "tag()"), ("recv_TagVal", "tagVal()"),
+  ("recv_Transfer", "transfer(address,uint256)"), ("recv_Approve", "approve(address,uint256)"),
+  ("recv_TransferFrom", "transferFrom(address,address,uint256)"),
+  ("recv_BalanceOf", "balanceOf(address)"), ("recv_Allowance", "allowance(address,address)"),
+  ("recv_TotalSupply", "totalSupply()"), ("recv_MaybeWrite", "maybeWrite(bool)"),
+  ("recv_Bad", "bad()"), ("recv_Check", "check()"), ("recv_Sum3", "sum3()"),
+  ("recv_Flag", "flag()")]
+
+/-- The selector of the arm named `name`, from its signature (not from the program). -/
+def selectorOf (_ : Program) (name : String) : Nat :=
+  sel (((signatures.find? (·.1 == name)).map (·.2)).getD name)
 
 /-- A word of a signed integer: its two's complement. -/
 def signed (n : Int) : Nat := (n % (2 ^ 256 : Int)).toNat
@@ -340,36 +362,99 @@ values by hand from the source and those rules. -/
 
 def laneTests : TestM Unit := do
   let p ← loadProgram "fixtures/lane_holds.json"
+  -- Slot 0: `a`, `b`, `c` (bytes 0, 1, 2–3); slot 1: `small` (`a` byte 0, `b` byte 1);
+  -- slot 2: `tagged.tag`, a `Bytes4` in 4 bytes; slot 3: `tagged.big`.
   let slot0 := fun (a b c : Nat) => a + b * 2 ^ 8 + c * 2 ^ 16
-  let world : Reference.World := { storage := [(0, slot0 3 4 0x0102)] }
+  let slot1 := fun (a b : Nat) => a + b * 2 ^ 8
+  let world : Reference.World :=
+    { storage := [(0, slot0 3 4 0x0102), (1, slot1 0x11 0x22), (2, 5)] }
   let payload := 0xabcdef
   let returned := fun (w : Nat) => word 32 ++ word 32 ++ word w
   let armIn := fun (env : Reference.Env) (name : String) (args : List Nat) =>
     call p (calldata (selectorOf p name) args) world env
   let arm := armIn {}
-  let storageAfter := fun (o : Outcome Empty) => (stopWorld o).map (Reference.lookup ·.storage 0)
-  -- `bump_halt(mut a)` bumps the copy and halts: the copy is stored back first.
+  let slot := fun (o : Outcome Empty) (n : Nat) => (stopWorld o).map (Reference.lookup ·.storage n)
+  -- `bump_halt(mut a)` bumps the copy of `a` and halts: the copy is stored back first.
   let o := arm "recv_Arg" [payload]
   check "lane copy stored back at a halt"
-    (stopsWith o (returned payload) && storageAfter o == some (slot0 4 4 0x0102)) (describe o)
-  -- The copy is stored back when the call returns; then `a += 10` writes the lane itself.
+    (stopsWith o (returned payload) && slot o 0 == some (slot0 4 4 0x0102)) (describe o)
+  -- The copy `bump_maybe_halt` bumps is stored back when the call returns; `a += 10` then
+  -- writes the lane itself.
   let o := arm "recv_Maybe" [0]
   check "lane copy stored back at return"
-    (stopsWith o ByteArray.empty && storageAfter o == some (slot0 14 4 0x0102)) (describe o)
+    (stopsWith o ByteArray.empty && slot o 0 == some (slot0 14 4 0x0102)) (describe o)
   let o := arm "recv_Maybe" [1]
   check "lane copy stored back at a callee's halt"
-    (stopsWith o (returned 1) && storageAfter o == some (slot0 4 4 0x0102)) (describe o)
-  -- The copy is stored back whether or not the callee wrote it, so under a static call the
-  -- store fails.
-  check "lane copy stored back under a static call"
-    (match armIn { static := true } "recv_Maybe" [0] with
-      | .exit .static => true
-      | _ => false)
+    (stopsWith o (returned 1) && slot o 0 == some (slot0 4 4 0x0102)) (describe o)
+  -- Both paths of `Maybe` write `a`, so under a static call the first store fails.
+  check "a written lane under a static call" (match armIn { static := true } "recv_Maybe" [0] with
+    | .exit .static => true
+    | _ => false)
   -- `a` provides both effects of `pair<u8, u8>`: one copy, bumped three times; then `a` and
   -- `c` provide `pair<u8, u16>`: `a` bumped twice and `c` by 10.
   let o := arm "recv_Pair" []
-  check "one copy for every effect a field provides"
-    (storageAfter o == some (slot0 8 4 0x010c)) s!"{describe o} {storageAfter o}"
+  check "one copy for every effect a field provides" (slot o 0 == some (slot0 8 4 0x010c))
+    s!"{describe o} {slot o 0}"
+  -- `mut small.b` as an effect: its copy is bumped and stored back at the halt.
+  let o := arm "recv_Effect" [payload]
+  check "copy of a nested field's lane" (slot o 1 == some (slot1 0x11 0x23)) (describe o)
+  let o := arm "recv_Field" [payload]
+  check "copy of a field's lane given to an effect" (slot o 0 == some (slot0 4 4 0x0102))
+  -- `forward` bumps the copy and passes the same copy on to `bump_effect_halt`.
+  let o := arm "recv_Forward" [payload]
+  check "a forwarded copy" (slot o 0 == some (slot0 3 6 0x0102)) (describe o)
+  -- A projection's session holds the copy of `small.a` its grant reaches; the halt inside
+  -- the session stores it back without running the slide.
+  let o := arm "recv_Session" [payload]
+  check "a copy held by a session is stored back at a halt"
+    (stopsWith o (returned payload) && slot o 1 == some (slot1 5 0x22)) (describe o)
+  -- A write to a lane after the access to it has ended is not undone at the halt.
+  for c in [0, 1] do
+    let o := arm "recv_PickThenWrite" [c]
+    check s!"pick then write {c}" (slot o 1 == some (slot1 7 8)) (describe o)
+    let o := arm "recv_MaybeThenWrite" [c]
+    check s!"maybe then write {c}" (slot o 1 == some (slot1 0x11 9)) (describe o)
+  let o := arm "recv_DirectThenWrite" []
+  check "direct then write" (slot o 1 == some (slot1 7 0x22)) (describe o)
+  -- `Bytes4` lies in its 4-byte lane: the copy `set_tag` writes is stored back at return.
+  let o := arm "recv_Tag" []
+  check "tag" (slot o 2 == some 0x01ffc9a7) (describe o)
+  -- `mut tagged.tag.val` is the field of the narrowed newtype, in the same lane.
+  let o := arm "recv_TagVal" [payload]
+  check "tag value" (slot o 2 == some 6) (describe o)
+
+/-! ## The first code review's scenarios (`tests/fixtures/ir/review.fe`)
+
+Expected values by hand from the source and runtime lowering: a packed field an arm writes is
+written at the store (`synthetic.rs` passes it as a reference, `body.rs` writes the lane); a
+temporary holds each iteration's value; a borrow of a bool alone at the low end of its slot
+reads the whole word. -/
+
+def reviewTests : TestM Unit := do
+  let p ← loadProgram "fixtures/review.json"
+  -- `init(_ unused, value)` takes the second word: `b` (slot 0, byte 1) = 7.
+  match deploy p [99, 7] with
+  | .ok _ w =>
+    check "init with an unused argument" (Reference.lookup w.storage 0 == 7 * 2 ^ 8)
+      s!"{w.storage}"
+    let armIn := fun (env : Reference.Env) (name : String) (args : List Nat) =>
+      call p (calldata (selectorOf p name) args) w env
+    let arm := armIn {}
+    check "an unwritten packed field under a static call"
+      (stopsWith (armIn { static := true } "recv_MaybeWrite" [0]) ByteArray.empty)
+    check "a written packed field under a static call"
+      (match armIn { static := true } "recv_MaybeWrite" [1] with
+        | .exit .static => true
+        | _ => false)
+    check "a lane store reverts before a later overflow"
+      (reverts (arm "recv_Bad" []) ByteArray.empty) (describe (arm "recv_Bad" []))
+    check "storage holds a store at once" (stopsWith (arm "recv_Check" []) (word (1 + 7 * 2 ^ 8)))
+      (describe (arm "recv_Check" []))
+    check "a temporary in a loop" (stopsWith (arm "recv_Sum3" []) (word 3))
+      (describe (arm "recv_Sum3" []))
+    check "a borrowed bool reads its whole word" (stopsWith (arm "recv_Flag" []) (word 1))
+      (describe (arm "recv_Flag" []))
+  | o => check "review init" false (describe o)
 
 /-! ## ERC20 (`tests/fixtures/erc20.fe`)
 
@@ -457,7 +542,7 @@ def u256Info : TypeInfo where
   needsDrop := false
   dropImpl := none
 
-def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string }
+def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string 3 }
 
 def miniValue : ValueInfo where
   ty := 0
@@ -467,6 +552,7 @@ def miniValue : ValueInfo where
 
 def miniBody (blocks : Array Block) (values : Nat) (inputs : Array Input)
     (roots : Array RootInfo) : Body where
+  paramCount := (inputs.filter (·.input matches .param ..)).size
   inputs := inputs
   values := Array.replicate values miniValue
   roots := roots
@@ -529,6 +615,7 @@ def main : IO UInt32 := do
     enumsTests
     loopsTests
     laneTests
+    reviewTests
     erc20Tests
     malformedTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"

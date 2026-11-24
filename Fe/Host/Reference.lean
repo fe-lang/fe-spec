@@ -29,6 +29,25 @@ structure Env where
   /-- Whether the call is a static call, under which no state changes. -/
   static : Bool := false
   returnData : ByteArray := ByteArray.empty
+  gasPrice : Nat := 0
+  coinBase : Nat := 0
+  timestamp : Nat := 0
+  number : Nat := 0
+  prevRandao : Nat := 0
+  gasLimit : Nat := 0
+  chainId : Nat := 1
+  baseFee : Nat := 0
+  blobBaseFee : Nat := 0
+  /-- What `gas()` reads. -/
+  gas : Nat := 0
+  /-- The balance of each account, zero for one not listed. -/
+  balances : List (Nat × Nat) := []
+  /-- The hash of each recent block, by number; zero for one not listed. -/
+  blockHashes : List (Nat × Nat) := []
+  blobHashes : List (Nat × Nat) := []
+  /-- The code size and code hash of each account, zero for one not listed. -/
+  extCodeSizes : List (Nat × Nat) := []
+  extCodeHashes : List (Nat × Nat) := []
   deriving Inhabited
 
 /-- What the run changes. -/
@@ -54,6 +73,8 @@ def readPadded (bytes : ByteArray) (offset len : Nat) : ByteArray :=
 
 /-- `bytes` with `data` written at `offset`, grown with zeros as needed. -/
 def write (bytes : ByteArray) (offset : Nat) (data : ByteArray) : ByteArray := Id.run do
+  -- A write of no bytes touches no memory: the EVM does not grow memory for it.
+  if data.isEmpty then return bytes
   let mut out := bytes
   if out.size < offset + data.size then
     out := out ++ ⟨Array.replicate (offset + data.size - out.size) 0⟩
@@ -96,12 +117,22 @@ def host : Host Env World where
     | .returnDataSize => pure env.returnData.size
     | .msize => pure (← get).memory.size
     | .currentCodeRegionLen => pure env.codeRegionLen
-    | _ => pure 0
-  balance _ := pure 0
-  blockHash _ := pure 0
-  blobHash _ := pure 0
-  extCodeSize _ := pure 0
-  extCodeHash _ := pure 0
+    | .gasPrice => pure env.gasPrice
+    | .coinBase => pure env.coinBase
+    | .timestamp => pure env.timestamp
+    | .number => pure env.number
+    | .prevRandao => pure env.prevRandao
+    | .gasLimit => pure env.gasLimit
+    | .chainId => pure env.chainId
+    | .baseFee => pure env.baseFee
+    | .blobBaseFee => pure env.blobBaseFee
+    | .gas => pure env.gas
+    | .selfBalance => pure (lookup env.balances env.address)
+  balance addr := do pure (lookup (← read).balances addr)
+  blockHash n := do pure (lookup (← read).blockHashes n)
+  blobHash n := do pure (lookup (← read).blobHashes n)
+  extCodeSize addr := do pure (lookup (← read).extCodeSizes addr)
+  extCodeHash addr := do pure (lookup (← read).extCodeHashes addr)
   keccak256 bytes := pure (bigEndian (Keccak.keccak256 bytes))
   log topics data := changing fun w => { w with logs := w.logs.push (topics, data) }
   messageCall := none
