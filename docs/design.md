@@ -28,7 +28,9 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Sem/Contract.lean` | Entry semantics: `runtime`, the arm entries, `initEntry`. |
 | `Fe/Host/Host.lean` | The host interface. |
 | `Fe/Host/Reference.lean` | The reference host. |
-| `Fe/Host/Keccak.lean` | Keccak-256 in plain Lean. |
+| `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
+| `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
+| `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
 | `fixtures/*.json` | Serializer output, checked in (copies of `crates/lean-export/tests/golden/ir/*.json`). |
 
@@ -54,7 +56,8 @@ schema; the serializer emits exactly their field names. The golden files put eac
 function on a line of its own (`ir_text`).
 
 * `TypeInfo`: `name` (the compiler's pretty print; note that it prints a `view T` as `T`),
-  `kind` (`never`, `bool`, `string` (fixed `String<N>`), `item` (a zero-sized function or
+  `kind` (`never`, `bool`, `string {capacity}` (fixed `String<N>`, `N` where the compiler has
+  evaluated it), `item` (a zero-sized function or
   contract item), `constArg` (a type argument that is a value), `int {bits, signed}` (with
   `usize`/`isize` at the target's width), `capability {kind, target}`, `ptr {pointee, space}`,
   `array {elem, len}`, `tuple {fields}`, `closure {captures}`, `struct {fields: [{name, ty}]}`,
@@ -68,8 +71,9 @@ function on a line of its own (`ir_text`).
     `storage_field_placements` (each `{slot, lane {offset, width}, shared, narrowed, partial}`),
     `storage_lane_bytes` and `storage_field_lanes`.
   * `pinned`: `pinned_space`, at the contract `init` instance.
-  * `dynString`, `dropGlue` (`ty_has_drop_glue`), `dropImpl` (the `Drop::drop` instance if the
-    type implements `Drop`).
+  * `dynString`, `dropGlue` (`ty_has_drop_glue`), `needsDrop` (`runtime_needs_drop`, which
+    `core::mem::needs_drop` is), `dropImpl` (the `Drop::drop` instance if the type implements
+    `Drop`).
 * `Func`: `name` (as the exporter's doc comments name instances; `init`/recv arms by contract),
   `kind`:
   * `intrinsic {kind, params, result, tyArgs}`: `kind` is `builtin {name}` (a
@@ -77,12 +81,13 @@ function on a line of its own (`ir_text`).
     `BinOp`/`UnOp`/saturating op it is), `bitcast`, or `contractMetadata {kind, contract}`.
   * `body {owner, projection, dropImpl, result, body}`.
 * `Body`: `ir.rs`'s `NormalizedBody` plus
+  * `paramCount`: the arguments a caller passes (a recv arm: one for each of its bindings).
   * `inputs`: how the body receives what its caller passes, each
     `{input: param {index, space, sessionCopy} | effect {provider}, target: value {value} | root {root}}`.
     `index` is the argument's place among the call's arguments (for a recv arm, among the arm's
     bindings); `effect` is a `uses` effect taken by value (`LocalBinding::EffectParam`);
-    `space` is `param_space`; `sessionCopy` is `binding_is_session_copy`. The serializer checks
-    that the argument indices are exactly `0..n`.
+    `space` is `param_space`; `sessionCopy` is `binding_is_session_copy`. An argument the body
+    does not bind (`_`) has no input.
   * `drops`: `drop_elaboration` (parts per `Drop` statement, initial flags, flag updates).
   * `entries`: for each collection type a place takes an `Entry` of, `entry_locate`'s
     `locate` callee, key and entry types, space, and `LaneCodec` `get`/`set` callees.
@@ -90,11 +95,16 @@ function on a line of its own (`ir_text`).
   `mutable`, `source` = `usesParam {requirement}` | `contractField {field}` | `rootProvider`,
   `kind`, `space`, `target`), `capabilityRepresentation`, `temporary`.
 * `Contract`: `fields` (each `FieldStorageLayout`: name, type, space, mutability, first slot or
-  word, slot count, lane), `codeSlotCount`, `init {func, payable, argsTy, decode}` with
-  `decode {decoderNew, decodePayload, spanTy}`, `runtime {rootProvider, arms}` with each arm
-  `{name, func, payable, fallback, selector, signature, argsTy, argFields, decode, retTy,
-  returnValue}`. `argFields[p]` is the field of the decoded message the arm body's argument `p`
-  takes (`ArgBinding::tuple_index`).
+  word, slot count, lane), `codeSlotCount`, `init {func, payable, argsTy, argFields, decode,
+  effects}` with `decode {decoderNew, decodePayload, spanTy}`, `runtime {rootProvider, arms}`
+  with each arm `{name, func, payable, fallback, selector, signature, argsTy, argFields,
+  decode, retTy, returnValue, effects}`. `argFields[p]` is the field of the decoded message the
+  body's argument `p` takes (`ArgBinding::tuple_index`; for `init`, the parameter's place).
+  `effects` are the effects the entry code passes, `{provider, ty, source}` with `source` a
+  contract field or the root provider (`owner_effect_bindings` and
+  `resolved_provider_binding_for_instance_effect`, as MIR's entry plan).
+* Constants are reified for the type they define (`reify_runtime_const_for_ty`), so
+  `description` and `evidence` hold plain values; `invalid` holds none.
 
 The serializer checks, for every place and value path of every body, that the type table types
 each step as `place_prefix_ty` does, so the interpreter can type a part of a place from the table.
@@ -176,64 +186,94 @@ product casts as its field. `__bitcast` is the same rule.
 abbrev InterpM (ρ σ) := StateT InterpState (ExceptT SpecError (Fe.M ρ σ))
 ```
 
-`InterpState` holds the cells. `SpecError` is `unsupported (what)` (a construct not defined
-yet) or `malformed (what)` (a program breaking the IR's invariants, including reaching an
-`Unreachable` terminator). It is a layer outside `Fe.M`, so it can never be mistaken for a Fe
-`Exit`; `Exit.stop` carries only the host world. `(m.run {}).run` gives
-`Fe.M ρ σ (Except SpecError (α × InterpState))`. Host operations are lifted by `liftHost`.
+`InterpState` holds the cells, the count of calls the statement in progress has made, and an
+optional step bound for tools (`fuel`; `none` for the semantics). `SpecError` is
+`unsupported (what)` (a construct not defined yet), `malformed (what)` (a program breaking the
+IR's invariants, including reaching an `Unreachable` terminator, a mismatched arity or part
+count, a missing layout or drop elaboration), `outOfFuel` (a tool's bound reached), or
+`pendingCall` (internal to the machine; never a run's outcome). It is a layer outside `Fe.M`,
+so it can never be mistaken for a Fe `Exit`; `Exit.stop` carries only the host world.
 
 ### Machine
 
-`Fe/Sem/Machine.lean`. A `Machine` is a list of `Frame`s, innermost first, plus the lane copies
-the entry code holds (`held`). A `Frame` is `{func, body, block, stmt, env (SSA values), roots
-(the location each root names), borrows (open mut borrows of packed lanes), pending (the call it
-waits on: the value it defines, or none for a slide, and the lane copies that call holds),
-sessions (suspended projection frames, by the value the call defined, with their lane copies)}`.
+`Fe/Sem/Machine.lean`. A `Machine` is a list of `Frame`s, innermost first. A `Frame` is
+`{func, body, block, stmt, env (SSA values), roots (the location each root names), borrows
+(open mut borrows of packed lanes), pending (the call it waits on: what its result is for, and
+the lane copies that call holds), sessions (suspended projection frames, by the value the call
+defined, with their lane copies), callResults, flags (drop flags)}`.
 
 `step` is total and non-recursive: one statement, or one terminator. `run` is the single
 recursive definition (`partial_fixpoint`); divergence is `none`. `runFuel n` runs at most `n`
-steps and returns the machine where it stopped; `runFuel_run` proves that `runFuel n` followed by
-`run` from there is `run`. Everything structural (arithmetic, casts, codecs, constants, place
-arithmetic) is outside the fixpoint; codecs recurse over types with fuel `types.size + 1`.
+steps and returns the machine where it stopped; `runFuel_run` proves that `runFuel n` followed
+by `run` from there is `run`. Everything structural (arithmetic, casts, codecs, constants,
+place arithmetic) is outside the fixpoint; codecs recurse over types with fuel
+`types.size + 1`, and running out is `malformed`.
 
-* Call: an intrinsic is computed in place. A body: the caller's effect arguments are resolved
-  to references (a `mut` one on a packed lane becomes a copy, one per distinct place); the
-  callee frame is pushed (`enter`): local slots and owned parameters are fresh cells, provider
-  roots are the caller's effect arguments by provider (whatever the provider's source), the
-  root object is a fresh cell, and inputs are bound.
-* Return: pop, store back the call's lane copies, define the result in the caller.
-* Projections: `Yield` suspends the projection's frame, set to resume at its slide with the
+* **Calls in the middle of a statement.** Locating a collection's entry (`StateIndex::locate`),
+  reading or writing an element a collection packs into a lane (`LaneCodec::get`/`set`), and
+  destroying a value (`Drop::drop`) are calls a statement makes in the middle of its work.
+  `callFor` returns the result of the statement's k-th call if the frame holds it; otherwise it
+  raises `pendingCall`, which `execStatement` catches: the interpreter state rolls back, the
+  machine makes the call (a frame whose pending result is `inner`), and when it returns the
+  statement is done again from its start with one more result. Everything a statement does
+  before its last call is a read, so doing it again changes nothing.
+* **Places.** A place resolves step by step (`walkPlace`): a cell reference extends its path; a
+  storage reference moves by field placement, enum field slots and array strides, re-rooting in
+  the space a part's type is pinned to after each step; a byte reference adds the memory
+  offsets; an `Entry(key)` step calls the collection's `locate` with the collection, its slot and
+  the key, and lands at the location's slot in the collection's space, or at an `entryLane` of
+  the word there when the collection packs its elements (a further step reaches a part of the
+  element). A `capabilityTarget` base whose carrier holds several accesses selects one by the
+  first steps.
+* **Roots.** Local slots and owned parameters are fresh cells. A provider root is the place the
+  caller's effect argument of its provider names, whatever the provider's source (MIR passes
+  every effect as a reference: `lower_call` lowers `effect_args` into the call's inputs); a
+  root provider with no effect argument is a fresh root object (it holds no data). A temporary
+  or capability representation is a cell made from its value where its place is first named
+  after each definition of that value (MIR writes the root's slot at every definition).
+* **Calls.** An intrinsic is computed in place. A body: the caller's effect arguments are
+  resolved first; a `mut` one on a packed lane becomes a copy, one per resolved reference; the
+  callee frame is pushed (`enter`, which checks the arity against `paramCount`).
+* **Borrows and views** hand out the place; a lane read with the rest of its slot (not partial)
+  is the whole slot (`lower_runtime.rs`'s `AddrOf` keeps only a partial lane). A `mut` borrow of
+  a packed lane is a copy stored back at its `End`.
+* **Projections.** `Yield` suspends the projection's frame, set to resume at its slide with the
   resume arguments bound, as a session of the caller keyed by the call's result; the caller gets
-  the granted value. `End` of a session pushes the suspended frame with the caller waiting
-  (no result); the slide's `Return` stores back the session's lane copies. A loop re-opening a
-  session for the same value replaces it.
-* `End` of a `mut` borrow of a packed lane stores the copy back.
-* Halts (`ReturnData`, `Stop`): the data is read first, then every lane copy on the stack is
-  stored back, innermost frame first, then sessions' frames, then the entry's (`halts.rs`), then
-  `Fe.M.stop`. Revert, panic and trap abort with nothing stored back. Slides do not run on a halt.
+  the granted value. A session opened while one for the same value is open is `malformed`. `End`
+  of a session pushes the suspended frame; the slide's `Return` stores back the session's lane
+  copies. A frame that returns with a session or borrow open is `malformed`.
+* **Drops.** A drop destroys the parts its elaboration lists whose flags are set and whose types
+  have drop glue: a call of the type's `Drop::drop`, except for the destruction of a `Drop`
+  impl's own `self` whole (field-wise), or each field of a struct or tuple, or of the variant an
+  enum value is. Flags start as the elaboration says and are updated at block starts, after
+  statements and before terminators. A drop needing nothing reads nothing.
+* **Halts** (`ReturnData`, `Stop`, `SelfDestruct`): the data is read first, then every lane
+  copy on the stack is stored back, innermost frame first and within a frame in creation order,
+  then `Fe.M.stop`. Revert, panic and trap abort with nothing stored back. Slides do not run on a
+  halt.
 * `Fail(Assert)`: with a message, revert with Solidity `Error(string)`; without, `Panic(0x01)`.
-* `CheckIndex`: `Panic(0x32)` unless the index is below the array length.
-* `Drop`: a drop whose parts have no drop glue destroys nothing; one with drop glue is
-  `unsupported` (phase 1).
-* Constants: a `const` reference is the value the compiler evaluates it to (a compiler fact);
-  one the compiler does not evaluate is `unsupported`.
+  `CheckIndex`: `Panic(0x32)` unless the index is below the array length.
+* Constants: the compiler's reified value; a `DynString` literal is fresh memory holding its
+  length word and bytes (`lower_dyn_string_literal`); a byte array constant is its bytes.
 
 ### Packed lanes
 
 `docs/language/effects.md` ("A packed storage lane provided to `mut` effects is a memory copy
-stored back when the call returns, one copy for every effect it provides") and MIR
-(`crates/mir/src/runtime/lower/body.rs` `lower_call` around lines 2964–3020; `end_lane_extent`
-and `store_lane_copy` around 5322–5365; `crates/mir/src/runtime/lower/halts.rs`):
+stored back when the call returns") and MIR (`crates/mir/src/runtime/lower/body.rs` `lower_call`
+around lines 2964–3020; `end_lane_extent`/`store_lane_copy` around 5322–5365;
+`crates/mir/src/runtime/lower/halts.rs`):
 
-* A direct `Store` to a packed lane updates storage at that statement.
+* A direct `Store` to a packed lane writes storage at that statement (`body.rs` 820–835
+  resolves it to `ResolvedPlace::Lane` and writes the lane).
+* The entry code passes an arm's or `init`'s contract fields as references (`synthetic.rs`
+  `emit_entry_effect_args`, `MakeContractFieldRef`): no copy at the entry.
 * A `mut` effect argument whose place is a packed lane passes a fresh cell holding the lane's
-  value, one per distinct place; it is stored back unconditionally when the call returns (for a
-  projection, when its session ends), or before a successful halt. The entry code does the same
-  for the fields it passes an arm or `init` (`synthetic.rs` passes each field as a reference).
+  value, one per resolved reference; it is stored back unconditionally when the call returns
+  (for a projection, when its session ends), or before a successful halt.
 * A `mut` borrow of a packed lane is a copy stored back at the borrow's `End`.
 
-Consequences that are intended: the store-back happens under a static call even when nothing
-was written (it fails with `Exit.static`); a narrowed newtype's range revert happens at
+Intended consequences: a store-back happens under a static call even when nothing was
+written (it fails with `Exit.static`), and a narrowed newtype's range revert happens at
 store-back.
 
 ### Contract entry
@@ -244,98 +284,102 @@ store-back.
   `calldataload(0) >> 224`; an arm whose selector matches, else the fallback arm, else revert
   with no data (`build_dispatch_root`).
 * Arm entry: non-payable arms revert with no data on nonzero call value
-  (`emit_nonpayable_guard`); a fresh root object (the root provider type, which holds no data);
-  `decode_runtime_args(mut root)`; the arm body on `argFields` of the message, with the contract
-  fields as effect arguments; `ContractHost::return_value(mut root, result)` or a halt with no
-  data.
+  (`emit_nonpayable_guard`); `decode_runtime_args(mut root)`; the arm body on `argFields` of the
+  message, with the effects of the arm's plan; `ContractHost::return_value(mut root, result)` or
+  a halt with no data.
 * `initEntry`: non-payable check; if `init` takes arguments: revert with no data if
-  `codesize < current_code_region_len`; the bytes after the region are copied into fresh memory,
-  `decoder_new()`, `decode_payload(mut decoder, view span)`; `init` on the tuple's fields.
-  Returns the words of the immutable fields (empty; immutables are `unsupported` in phase 1).
+  `codesize < current_code_region_len`, copy the bytes after the region into fresh memory,
+  `decoder_new()`, `decode_payload(mut decoder, view span)`, and take `argFields` of the tuple.
+  Then a buffer for the immutable fields' words is allocated; while `init` runs each immutable
+  field is a cell starting at the zero of its type; afterwards each is written at its word of
+  the buffer as it lies in memory (`serialize_init_immutables_into_buffer`). `initEntry`
+  returns the buffer's bytes: the deployed code is the runtime region followed by them (the
+  region's bytes are the host's; the tests' `callDeployed` installs a stand-in for it).
 
 ## The host interface
 
 `Fe/Host/Host.lean`: `Host ρ σ` is a record of operations in `Fe.M ρ σ` on words (`Nat`s below
-`2^256`) and bytes, derived from `RuntimeBuiltinFuncKind` and what `synthetic.rs` uses: `alloc`,
-`memRead`, `memWrite`, `sload`/`sstore`, `tload`/`tstore`, `callDataRead`, `codeRead`,
-`returnDataRead` (`Exit.oob` past the end), `ctx` (address, caller, call value, origin, gas
-price, coinbase, timestamp, number, prevrandao, gas limit, chain id, base fee, self balance, blob
-base fee, gas, calldata size, code size, return data size, msize, current code region length),
-`balance`, `blockHash`, `blobHash`, `extCodeSize`, `extCodeHash`, `keccak256`, `log`, and
-`messageCall : Option …` (absent on the reference host). Halts and failures are `Fe.M`'s exits,
-not host operations. State changes under a static call fail with `Exit.static` in the host.
+`2^256`) and bytes, derived from `RuntimeBuiltinFuncKind` and what `synthetic.rs` uses:
+`alloc`, `memRead`, `memWrite`, `sload`/`sstore`, `tload`/`tstore`, `callDataRead`,
+`codeRead`, `returnDataRead` (`Exit.oob` past the end), `ctx` (address, caller, call value,
+origin, gas price, coinbase, timestamp, number, prevrandao, gas limit, chain id, base fee, self
+balance, blob base fee, gas, calldata size, code size, return data size, msize, current code
+region length), `balance`, `blockHash`, `blobHash`, `extCodeSize`, `extCodeHash`,
+`extCodeRead`, `keccak256`, `log`, `messageCall` (the opcode's words; the host reads the
+input, writes the output and sets the return data), `createAccount`, `selfDestruct` and
+`initCodeRegion` (where a deployed contract's creation code lies in the running code). The last
+four are `Option`al results: `none` is the host not providing them, which the interpreter reports
+as unsupported. Halts and failures are `Fe.M`'s exits. State changes under a static call fail
+with `Exit.static` in the host.
 
 The reference host (`Fe/Host/Reference.lean`): memory grows as `World.lean`'s `alloc` does
-(next bytes at the end, divergence past `2^256`), storage and transient storage as association
-lists, logs, a static flag, and the call's context. Keccak-256 is implemented in plain Lean and
-tested against published vectors and Python's `sha3_256` (same sponge, other padding) around the
-rate boundary.
+(next bytes at the end, divergence past `2^256`; an empty write touches nothing), storage and
+transient storage as association lists, logs, return data, a static flag, and the call's
+context as explicit fields of its environment (block and transaction values, balances, block
+and blob hashes, code sizes and hashes). Message calls go through a table of callee behaviours
+by address (`returns data` / `reverts data`); an account it does not list behaves as one with
+no code (success, no return data); the identity (4) and SHA-256 (2) precompiles answer as the
+EVM's. It makes no creations and no self-destructs, and finds creation codes only where its
+environment lists them.
 
 ## Differences from the exporter's model and from bytecode
 
 | Category | Exporter (`lean-export`) | fe-spec | MIR / bytecode | Observable difference, and when |
 | --- | --- | --- | --- | --- |
-| Direct store to a packed lane | Deferred: a function given a lane holds a copy for its whole body and stores it back at calls, returns and halts (`LaneCopy`, `HeldCopy`) | Stored at the statement | Stored at the statement | Exporter vs MIR/fe-spec: order of the store relative to later failures, calls and logs (e.g. a revert-free path that observes storage through a raw `sload`, or a narrowed-newtype revert after a later panic). |
-| Lane copies of `mut` effect arguments and borrows | Copies by value through `Carrier::Value` and outs | Copy-in/copy-out cells, stored back unconditionally at call return / `End` / halt | Same | None intended. Store-back under a static call fails `.static` in all three. |
-| Halt unwinding | `Fe.M.unwind` of callees, store-back, halt as recorded | Store back all copies on the stack, then halt | Unwinding variant copies the return data to a fresh allocation (`Malloc`+`Mcopy`, `halts.rs` `record_halt`) before storing back | `msize()` after a halt is unobservable; the extra allocation is observable only to code that reads `msize`/raw memory, i.e. not after the halt. None in practice. |
-| `needs_drop::<T>()` | `ty_has_drop_glue` | `unsupported` (the per-target answer `runtime_needs_drop` is `pub(crate)` in `fe-mir`; not serialized yet) | `runtime_needs_drop`: false on EVM for types whose `drop` only frees memory (`MemBuffer`, `DynString`) | Exporter vs bytecode: any branch on `needs_drop` (`core::ptr`). To serialize the compiler's answer as a fact in phase 2. |
+| Direct store to a packed lane | Deferred: a function given a lane holds a copy for its whole body and stores it back at calls, returns and halts (`LaneCopy`, `HeldCopy`) | Stored at the statement | Stored at the statement | Exporter vs MIR/fe-spec: the order of the store against later failures, calls and logs (`review.fe`: `Bad` reverts with no data before its overflow; `Check` reads the stored word back). |
+| Lane copies of `mut` effect arguments and borrows | Values threaded through `Carrier::Value` and outs | Copy-in/copy-out cells, stored back unconditionally | Same as fe-spec | None intended. |
+| Halt store-back order | Unwinding, by frame | Innermost frame first, within a frame by creation | `halts.rs` `flush`: the copies held on every path first, by local, then those held on some paths only (by their flags) | When two copies held at a halt would fail differently on store-back and one is held on some paths only. |
+| Halt unwinding | `Fe.M.unwind` of callees | Store back, then halt | The unwinding variant copies the return data to a fresh allocation first (`record_halt`) | `msize` only; not observable after the halt. |
+| `needs_drop::<T>()` | `ty_has_drop_glue` | `runtime_needs_drop` (serialized) | `runtime_needs_drop` | Exporter vs bytecode: branches on `needs_drop` in `core::ptr`. |
+| Destructors | Called | Called | On EVM a part whose `drop` has no effect is not destroyed | None: such a `drop` does nothing observable. |
 | Dead-load elision | Executes the load | Executes every `Load` | Drops unused whole-root loads (`body.rs` 941–950, 4754–4775) | A dead load of an enum whose stored tag is out of range: `Panic(0x21)` in fe-spec, success in bytecode. |
 | Cells vs linear memory | Locals are Lean variables | Frame roots are abstract cells | Locals live in EVM memory/stack; scratch `0x00–0x40`, free-memory pointer | `msize()`, raw `mload` of unallocated memory, pointer values: allocation addresses differ (the reference host allocates from address 0 like `World.lean`). |
-| Init `codesize` check | Omitted (`init_entry` takes the arguments as a parameter) | `codesize < current_code_region_len` reverts with no data (`synthetic.rs` 471–492) | Same as fe-spec | Exporter vs bytecode on truncated creation code. |
-| Constructor arguments and deployed code | `init_entry (args : ByteArray)` returns the immutable words | Arguments are the running code after its region; returns the immutable words | Returns runtime code followed by the immutable words | fe-spec's `initEntry` result is the immutables part only; prepending the runtime region is the host's. |
+| Init `codesize` check | Omitted | `codesize < current_code_region_len` reverts with no data (`synthetic.rs` 471–492) | Same as fe-spec | Exporter vs bytecode on truncated creation code. |
+| Deployed code | `init_entry` returns the immutable words | Returns the immutable words | Returns the runtime code followed by them | Prepending the runtime region is the host's. |
 | Views of snapshot types | Loaded at the view | A reference, read at use | A reference or value per layout | None: the access checker forbids writes to a viewed place while the view lives. |
 | Integer representation | Canonical 256-bit words | Mathematical integers | Words | None (arithmetic agrees: `Fe/EVM/Int.lean`). |
-| Constants | Runs the constant's body (checked equal to the compiler's value), or folds it | The compiler's evaluated value | Folded | None for admitted constants. |
+| Constants | Runs the constant's body, or folds it | The compiler's reified value | Reified | None for admitted constants. |
 
 ## Coverage
 
-Construct → serialized (S) / interpreted (I). "–" means it fails loudly.
+Construct → serialized (S) / interpreted (I). "–" means it fails loudly; "unverified" means
+the semantics is my reading of MIR/codegen, for the differential run to confirm.
 
 | Construct | S | I |
 | --- | --- | --- |
-| `Forward`, `ProjectValue`, `Load`, `Borrow`, `MakeView` | yes | yes (path steps `Entry` –) |
-| `StructuralRepack` | yes | – |
-| `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only (deferred –) | – |
-| `Const` value: unit, bool, int, struct, tuple, array, enum | yes | yes |
-| `Const` value: bytes | yes | `String<N>` up to 32 bytes; `DynString` literal allocation – |
-| `Const` ref | yes (with the compiler's value) | yes when evaluated |
-| `Const` description / evidence / invalid | yes | – |
-| `Unary`, `Binary`, `ScalarCast`, `PointerCast` | yes | yes |
-| `ArrayRepeat`, `AggregateMake`, `EnumMake`, `GetEnumTag`, `IsEnumVariant` | yes | yes |
-| `Call` of a body, closure body, `init`, recv arm | yes | yes |
-| `Call` of a builtin | yes (by `RuntimeBuiltinFuncKind`) | memory, storage, transient, calldata, code, return data, context getters, keccak, logs, halts, reverts, panics, arithmetic builtins; `Call`/`StaticCall`/`StaticCallPrecompile`/`DelegateCall`/`Create`/`Create2`/`SelfDestruct`/`Sha256Compress`/`Realloc`/`NeedsDrop`/`PanicWithValue`/`IntrinsicKeccak256`/`IntrinsicKeccakWords`/`Clear`/`ExtCodeCopy` – |
-| `Call` of a numeric intrinsic, `__bitcast` | yes | yes |
-| `Call` of contract metadata | yes | – |
-| Extern function with no body | – (as the exporter) | – |
-| `Store`, `End` (borrows, sessions), `CheckIndex` | yes | yes |
-| `Drop` | yes (with drop elaboration) | no drop glue: yes; drop glue – |
-| `Goto`, `Branch`, `MatchEnum`, `Fail`, `Unreachable`, `Return` | yes | yes |
-| `Yield` (projections, sessions, slides) | yes | yes |
-| Roots: local slot, param place, provider (uses param, contract field in storage/transient/code, root provider), temporary, capability representation | yes | yes; contract field in memory during `init` (immutables) – |
-| Place bases: root, capability target (incl. products of accesses), deref (memory, storage, transient, calldata, code) | yes | yes |
-| Entry plan: runtime dispatch, arms, `init` | yes | yes; immutables – |
-| `PanicWithValue` callee resolution | – (not resolved yet) | – |
+| `Forward`, `ProjectValue`, `Load`, `Borrow`, `MakeView` | yes | yes |
+| Place steps: field, variant field, index, `Entry` (incl. maps of maps, packed elements and their parts, pinned spaces) | yes | yes |
+| `StructuralRepack` | yes | – (not reached in the corpus) |
+| `CodeRegionRef`, `CodeRegionOffset`, `CodeRegionLen` | resolved manual roots only | – (not reached in the corpus) |
+| `Const`: unit, bool, int, string, byte arrays, struct, tuple, array, enum, reified descriptions and evidence | yes | yes |
+| `Const`: `DynString` literal | yes | yes (unverified: the literal's memory layout) |
+| `Const` ref | yes (the compiler's value) | yes when evaluated |
+| `Unary`, `Binary`, `ScalarCast`, `PointerCast`, `ArrayRepeat`, `AggregateMake`, `EnumMake`, `GetEnumTag`, `IsEnumVariant` | yes | yes |
+| `Call` of a body, closure, `init`, recv arm, projection | yes | yes |
+| Builtins: memory, storage, transient, calldata, code, return data, context, keccak, keccak of words, logs, halts, reverts, panics, arithmetic builtins, `needs_drop`, `clear`, `realloc` (EVM), byte order (EVM) | yes | yes |
+| Builtins: message calls, precompile calls, creation, self-destruct, `extcodecopy` | yes | through the host; the reference host makes calls from its table, no creations |
+| Builtins: `Sha256Compress`, `PanicWithValue` | yes | – (not reached in the corpus) |
+| Numeric intrinsics, `__bitcast` | yes | yes |
+| Contract metadata (`init_code_offset`/`len`) | yes | through the host |
+| `Store`, `End` (borrows, sessions), `CheckIndex`, `Drop` (flags, `Drop::drop`, field-wise) | yes | yes |
+| Terminators, `Yield` (sessions, slides) | yes | yes |
+| Roots: all kinds; immutables during `init` | yes | yes |
+| Entry plan: runtime dispatch, arms, `init`, immutables | yes | yes |
 
-Interpreter probe over all fixtures (every arm called with six argument words, not a test):
-everything not listed runs to a Fe outcome; what stops arms is `StorageMap` entries
-(`Entry` projections: case44_bank, entries, erc20, helper_call, join, packed_store, trust,
-weth9), drops with drop glue (drops, deposit_contract, nested_loops `ThreeLevels`, precompiles
-identity/modexp/ecrecoverprecompile/ripemd160, weth9), `StaticCallPrecompile` and `Call`
-(deposit_contract, trust), contract metadata (trust `Deploy`), immutables in `init`
-(code_scalar, immutables), and `DynString` literals (weth9 `init`).
+Corpus (`scripts/probe-corpus.sh` over Fe's `crates/fe/tests/fixtures/fe_test` and the proofs
+repo's contracts): 260 of 260 contracts serialize. The probe (each `init` and arm with
+zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked, 13 trapped,
+0 malformed, and 4 unsupported, all creations: the reference host knows no creation code
+(`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
+`Deploy`).
 
 ## Open items for later phases
 
-1. `Entry` projections: a call of `StateIndex::locate` (and `LaneCodec::get`/`set`) in the middle
-   of place resolution. It needs a continuation frame: a statement whose place has an entry is
-   resolved in stages, each `locate` call a frame whose return continues the resolution.
-2. Drops with destructors (drop flags, `Drop::drop` calls as continuation frames, field-wise
-   destruction inside `Drop::drop` of its own `self` via the `dropImpl` flag), and
-   `needs_drop` as a serialized per-target fact.
-3. Immutables: contract fields in memory during `init` (cells), serialized after `init` at their
-   words.
-4. External calls and creation in the host; `PanicWithValue`'s callee in the serializer.
-5. `StructuralRepack`, code regions, `DynString` literals.
-6. A Lean-constant form of a program (an elaboration-time loader of the same JSON): the IR types
-   derive `Repr`, `BEq`, `Inhabited` and hold only `Array`s.
-7. Memory offsets for targets other than EVM need the compiler's alignment facts.
+1. Creation on the reference host (it needs the creation code of the contracts deployed, which
+   only bytecode gives).
+2. `StructuralRepack`, code regions, `Sha256Compress`, `PanicWithValue`'s callee.
+3. Memory offsets for targets other than EVM: the compiler's aligned layout
+   (`RuntimeMemoryLayout`) is not exposed; on EVM the serializer's packed offsets agree with it.
+4. Types, `pinned` and `drop_impl` are resolved in the contract `init` instance's scope with no
+   assumptions; a type whose drop impl or fields depend on other assumptions could resolve
+   differently (not seen in the corpus).

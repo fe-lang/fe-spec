@@ -99,6 +99,15 @@ structure ContractField where
   lane : Option FieldLane
   deriving Repr, BEq, Inhabited
 
+/-- An effect the entry code passes an arm or `init`, by provider: a contract field (where it
+    lies) or the root object. -/
+structure EntryEffect where
+  provider : Nat
+  /-- The provider's type. -/
+  ty : TypeId
+  source : ProviderSource
+  deriving Repr, BEq, Inhabited
+
 structure InitDecode where
   decoderNew : FuncId
   decodePayload : FuncId
@@ -109,7 +118,10 @@ structure InitPlan where
   func : FuncId
   payable : Bool
   argsTy : TypeId
+  /-- The field of the decoded tuple each of `init`'s arguments takes. -/
+  argFields : Array Nat
   decode : Option InitDecode
+  effects : Array EntryEffect
   deriving Repr, BEq, Inhabited
 
 /-- One recv arm: its body, its selector, the decoder of its arguments, and the field of the
@@ -126,6 +138,7 @@ structure ArmPlan where
   decode : Option FuncId
   retTy : Option TypeId
   returnValue : Option FuncId
+  effects : Array EntryEffect
   deriving Repr, BEq, Inhabited
 
 structure RuntimePlan where

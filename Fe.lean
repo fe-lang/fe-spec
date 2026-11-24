@@ -14,3 +14,5 @@ import Fe.Sem.Machine
 import Fe.Sem.Contract
 import Fe.Host.Keccak
 import Fe.Host.Reference
+import Fe.Host.Sha256
+import Fe.Sem.Bounded

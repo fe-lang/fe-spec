@@ -24,32 +24,26 @@ open Fe.IR Fe.Host
 inductive SpecError where
   | unsupported (what : String)
   | malformed (what : String)
-  /-- Internal to the machine, never the outcome of a run: the statement in progress needs the
-      result of a call of `func` on `args` (`Fe.Sem.callFor`); the machine makes the call and
-      does the statement again. -/
-  | pendingCall (func : Nat) (args : Array Value)
-  /-- A run bounded by `InterpState.fuel` did not finish: not an outcome of the program. -/
-  | outOfFuel
   deriving Repr, BEq, Inhabited
 
 /-- The interpreter's state: the cells that hold frame-local roots, by number.  A cell holds
     nothing before its root is initialized. -/
 structure InterpState where
   cells : Array (Option Value) := #[]
-  /-- The calls the statement in progress has made so far (`Fe.Sem.callFor`). -/
-  calls : Nat := 0
-  /-- A bound on the steps of each call the entry code makes, for tools that must finish; none
-      for the semantics proper. -/
-  fuel : Option Nat := none
   deriving Repr, Inhabited
 
 abbrev InterpM (ρ σ : Type) := StateT InterpState (ExceptT SpecError (Fe.M ρ σ))
 
 variable {ρ σ α : Type}
 
-/-- A host operation, in the interpreter. -/
-def liftHost (m : Fe.M ρ σ α) : InterpM ρ σ α :=
-  fun s => ExceptT.mk ((fun a => Except.ok (a, s)) <$> m)
+/-- A monad the interpreter's work runs in lifts the host's operations. -/
+class MonadHost (ρ σ : outParam Type) (M : Type → Type) where
+  liftHost {α : Type} : Fe.M ρ σ α → M α
+
+export MonadHost (liftHost)
+
+instance : MonadHost ρ σ (InterpM ρ σ) where
+  liftHost m := fun s => ExceptT.mk ((fun a => Except.ok (a, s)) <$> m)
 
 section
 variable {m : Type → Type} [Monad m] [MonadExceptOf SpecError m]
@@ -68,22 +62,31 @@ def expectSome (what : String) : Option α → m α
   | some a => pure a
   | none => malformed what
 
+/-- The pairs of `a` and `b`, which a well-formed program gives the same number of parts. -/
+def zipExact {β : Type} (what : String) (a : Array α) (b : Array β) : m (Array (α × β)) :=
+  if a.size == b.size then pure (a.zip b)
+  else malformed s!"{what}: {a.size} parts against {b.size}"
+
 end
 
+section
+variable {M : Type → Type} [Monad M] [MonadStateOf InterpState M] [MonadExceptOf SpecError M]
+  [MonadHost ρ σ M]
+
 /-- An arithmetic failure, as the exit it is. -/
-def liftOp (r : OpResult α) : InterpM ρ σ α :=
+def liftOp (r : OpResult α) : M α :=
   match r with
   | .ok a => pure a
   | .error (.panic code) => liftHost (Fe.M.panic code)
   | .error .revertEmpty => liftHost (Fe.M.revert ByteArray.empty)
 
-def newCell (v : Option Value) : InterpM ρ σ Nat := do
-  let s ← get
-  set { s with cells := s.cells.push v }
+def newCell (v : Option Value) : M Nat := do
+  let s ← getThe InterpState
+  MonadStateOf.set { s with cells := s.cells.push v }
   pure s.cells.size
 
-def readCell (id : Nat) (path : List CellStep) : InterpM ρ σ Value := do
-  match (← get).cells[id]? with
+def readCell (id : Nat) (path : List CellStep) : M Value := do
+  match (← getThe InterpState).cells[id]? with
   | some (some v) => expect (v.get path)
   | some none => malformed s!"read of cell {id} before it is initialized"
   | none => malformed s!"no cell {id}"
@@ -92,16 +95,18 @@ def readCell (id : Nat) (path : List CellStep) : InterpM ρ σ Value := do
     value: the verifier allows a store into an uninitialized place only to a whole local slot
     (`verify_mutation`'s `allow_local_initialization`), and definite assignment rejects a
     field-by-field initialization. -/
-def writeCell (id : Nat) (path : List CellStep) (x : Value) : InterpM ρ σ Unit := do
-  let s ← get
+def writeCell (id : Nat) (path : List CellStep) (x : Value) : M Unit := do
+  let s ← getThe InterpState
   if h : id < s.cells.size then
     match s.cells[id] with
     | some v =>
       let v ← expect (v.set path x)
-      set { s with cells := s.cells.set id (some v) h }
+      MonadStateOf.set { s with cells := s.cells.set id (some v) h }
     | none =>
-      if path.isEmpty then set { s with cells := s.cells.set id (some x) h }
+      if path.isEmpty then MonadStateOf.set { s with cells := s.cells.set id (some x) h }
       else malformed s!"write into a part of cell {id} before it is initialized"
   else malformed s!"no cell {id}"
+
+end
 
 end Fe.Sem
