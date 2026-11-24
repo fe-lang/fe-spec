@@ -172,7 +172,7 @@ theorem execTerminator_branch_noMal (cond : Operand) (thenT elseT : Successor) (
     exact NoMal.bind (jump_noMal fr _ block hb hs hd hp hf st r s) fun _ _ _ _ => NoMal.pure _ _ _ _
 
 /-- A typed condition of a `bool` type is a `bool`. -/
-theorem hasType_bool {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+theorem hasType_bool_shape {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
     {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) (hk : info.kind = .bool) : ∃ b, v = .bool b := by
   cases fuel with

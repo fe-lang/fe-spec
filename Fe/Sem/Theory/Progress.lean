@@ -369,7 +369,7 @@ theorem not_noMal_malformed {α : Type} (what : String) (st : InterpState) (r : 
     ¬ NoMal (malformed what : InterpM ρ σ α) st r s :=
   fun h => h what s (runI_malformed what st r s)
 
-theorem runI_liftHost {α : Type} (m : Fe.M ρ σ α) (st : InterpState) (r : ρ) (s : σ) :
+theorem runI_liftHost_eq {α : Type} (m : Fe.M ρ σ α) (st : InterpState) (r : ρ) (s : σ) :
     runI (Fe.Sem.liftHost m : InterpM ρ σ α) st r s =
       match m r s with
       | none => none
@@ -386,7 +386,7 @@ theorem runI_liftHost {α : Type} (m : Fe.M ρ σ α) (st : InterpState) (r : ρ
 theorem NoMal.liftHost {α : Type} (m : Fe.M ρ σ α) (st : InterpState) (r : ρ) (s : σ) :
     NoMal (Fe.Sem.liftHost m : InterpM ρ σ α) st r s := by
   intro w s' h
-  rw [runI_liftHost] at h
+  rw [runI_liftHost_eq] at h
   split at h <;> cases h
 
 theorem Returns.expectSome {α : Type} (what : String) (a : α) (st : InterpState) (r : ρ) (s : σ) :

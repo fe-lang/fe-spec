@@ -59,7 +59,7 @@ theorem valueTy_ok {c : BodyCtx} {v : ValueId} {ty : TypeId} (h : c.valueTy v = 
   · cases h
 
 /-- A typed value of an integer type is an integer. -/
-theorem hasType_int {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+theorem hasType_int_shape {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
     {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) {bits : Nat} {signed : Bool}
     (hk : info.kind = .int bits signed) : ∃ n, v = .int n ∧ (⟨bits, signed⟩ : IntTy).fits n := by
@@ -74,7 +74,7 @@ theorem hasType_int {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
     cases v <;> simp_all
 
 /-- A typed value of a pointer type is a pointer. -/
-theorem hasType_ptr {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+theorem hasType_ptr_shape {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
     {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) {pointee : TypeId} {space : AddressSpace}
     (hk : info.kind = .ptr pointee space) : ∃ a, v = .ptr a := by
@@ -89,7 +89,7 @@ theorem hasType_ptr {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
     cases v <;> simp_all
 
 /-- A typed value of an enum type is a variant of it. -/
-theorem hasType_enum {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+theorem hasType_enum_shape {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
     {v : Value} (h : hasType prog cells fuel ty v = true) {info : TypeInfo}
     (hinfo : prog.types[ty]? = some info) {variants : Array VariantInfo}
     (hk : info.kind = .enum variants) : ∃ i xs, v = .variant i xs ∧ i < variants.size := by
@@ -249,8 +249,8 @@ theorem evalExpr_pointerCast_noMal (name : String) (func : Func) (result : Value
         hk', isInt, checkThat, bind, Except.bind, pure, Except.pure, throw, throwThe,
         MonadExceptOf.throw] at hty <;>
       first
-      | exact (hasType_ptr hxty hfrom hk).elim fun a ha => by subst ha; exact NoMal.pure _ _ _ _
-      | exact (hasType_int hxty hfrom hk).elim fun n ⟨hn, _⟩ => by subst hn; exact NoMal.pure _ _ _ _
+      | exact (hasType_ptr_shape hxty hfrom hk).elim fun a ha => by subst ha; exact NoMal.pure _ _ _ _
+      | exact (hasType_int_shape hxty hfrom hk).elim fun n ⟨hn, _⟩ => by subst hn; exact NoMal.pure _ _ _ _
 
 end
 
