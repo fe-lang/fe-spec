@@ -35,4 +35,26 @@ open Fe.IR
     (as : Array α) : as.forM f 0 0 = pure ⟨⟩ := by
   simp [Array.forM, Array.foldlM, Array.foldlM.loop]
 
+/-! `deliver` matches on an array literal (`.agg #[.int at_, .int offset]`), so Lean makes no
+equations for it and `simp` cannot unfold it; these are its cases, by evaluation. -/
+
+@[fe_sem] theorem deliver_dropped {ρ σ : Type} (prog : Program) (host : Fe.Host.Host ρ σ)
+    (fr : Frame) (v : Value) :
+    (deliver prog host fr v .dropped : InterpM ρ σ (List Item × Frame)) = pure ([], fr) := by
+  delta deliver
+  exact rfl
+
+/-- A located map entry: a walk from the entry's slot. -/
+@[fe_sem] theorem deliver_located {ρ σ : Type} (prog : Program) (host : Fe.Host.Host ρ σ)
+    (fr : Frame) (entry : EntryLocate) (space : AddressSpace) (steps : List Step) (then_ : Then)
+    (at_ offset : Int) :
+    (deliver prog host fr (.agg #[.int at_, .int offset]) (.located entry space steps then_) :
+      InterpM ρ σ (List Item × Frame)) =
+      pure ([.walk (pinRef prog entry.entryTy (match entry.codec with
+        | some codec => Ref.entryLane (entry.space.getD space) at_.toNat offset.toNat codec.get
+            codec.set entry.entryTy []
+        | none => Ref.host (entry.space.getD space) at_.toNat none)) entry.entryTy steps then_], fr) := by
+  delta deliver
+  exact rfl
+
 end Fe.Sem
