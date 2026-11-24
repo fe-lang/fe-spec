@@ -53,6 +53,7 @@ import Fe.Sem.Theory.StmtPreservation.Store
 import Fe.Sem.Theory.StmtPreservation.Walk
 import Fe.Sem.Theory.Store
 import Fe.Sem.Theory.Value
+import Fe.Sem.Theory.YieldShape
 
 /-! Every theorem module of `Fe/Sem/Theory/`, imported together so that a clash of declaration
     names fails the build. A new theorem module is added here. -/
