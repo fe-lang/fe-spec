@@ -203,7 +203,7 @@ def loadState (prog : Program) (host : Host ρ σ) :
         let placements ← expectSome s!"storage placements of {info.name}"
           (info.storage.bind (·.fields))
         let mut fields := #[]
-        for (fieldTy, p) in tys.zip placements do
+        for (fieldTy, p) in (← zipExact info.name tys placements) do
           let fieldSpace := pinnedSpace prog fieldTy space
           fields := fields.push
             (← loadState prog host fuel fieldSpace (slotAt p.slot) (placementLane p) fieldTy)
@@ -245,7 +245,7 @@ def storeState (prog : Program) (host : Host ρ σ) :
       let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
       stateWrite host space slot tag
       let mut at_ := 1
-      for (fieldTy, x) in variant.fields.zip fields do
+      for (fieldTy, x) in (← zipExact info.name variant.fields fields) do
         let fieldSpace := pinnedSpace prog fieldTy space
         storeState prog host fuel fieldSpace (slotAt at_) none fieldTy x
         at_ := at_ + (← expectSome s!"storage layout of field of {info.name}"
@@ -262,10 +262,11 @@ def storeState (prog : Program) (host : Host ρ σ) :
         -- The lane fields of one slot are written as one word, which replaces the slot.
         let mut pending : Array (Nat × Nat) := #[]
         let mut pendingSlot := 0
-        for ((fieldTy, p), x) in (tys.zip placements).zip xs do
+        for ((fieldTy, p), x) in (← zipExact info.name (← zipExact info.name tys placements) xs) do
           match placementLane p with
           | none =>
-            let span := ((← typeInfo prog fieldTy).storage.map (·.slots)).getD 0
+            let span := (← expectSome s!"storage layout of a field of {info.name}"
+              (← typeInfo prog fieldTy).storage).slots
             if span > 0 then
               if !pending.isEmpty then
                 stateWrite host space (slotAt pendingSlot)
@@ -317,7 +318,7 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
         | some (.product (some offsets)) => pure offsets
         | _ => unsupported s!"memory offsets of {info.name}"
       let mut fields := #[]
-      for (fieldTy, off) in tys.zip offsets do
+      for (fieldTy, off) in (← zipExact info.name tys offsets) do
         fields := fields.push (← loadBytes prog host fuel space (at_ off) fieldTy)
       pure (.agg fields)
     | .enum variants => do
@@ -328,7 +329,7 @@ def loadBytes (prog : Program) (host : Host ρ σ) :
       if h : tag < variants.size then
         let variantOffsets ← expectSome "variant offsets" offsets[tag]?
         let mut fields := #[]
-        for (fieldTy, off) in variants[tag].fields.zip variantOffsets do
+        for (fieldTy, off) in (← zipExact info.name variants[tag].fields variantOffsets) do
           fields := fields.push (← loadBytes prog host fuel space (at_ (payload + off)) fieldTy)
         pure (.variant tag fields)
       else liftHost (Fe.M.panic 0x21)
@@ -358,7 +359,7 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
       let offsets ← match layout.offsets with
         | some (.product (some offsets)) => pure offsets
         | _ => unsupported s!"memory offsets of {info.name}"
-      for ((fieldTy, off), x) in (tys.zip offsets).zip xs do
+      for ((fieldTy, off), x) in (← zipExact info.name (← zipExact info.name tys offsets) xs) do
         storeBytes prog host fuel (at_ off) fieldTy x
     | .enum variants, .variant tag fields => do
       let (tagBytes, payload, offsets) ← match layout.offsets with
@@ -367,7 +368,8 @@ def storeBytes (prog : Program) (host : Host ρ σ) :
       let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
       let variantOffsets ← expectSome "variant offsets" offsets[tag]?
       liftHost (host.memWrite addr (natBytes tag tagBytes))
-      for ((fieldTy, off), x) in (variant.fields.zip variantOffsets).zip fields do
+      for ((fieldTy, off), x) in
+          (← zipExact info.name (← zipExact info.name variant.fields variantOffsets) fields) do
         storeBytes prog host fuel (at_ (payload + off)) fieldTy x
     | _, _ => unsupported s!"store of {repr v} as {info.name} in memory"
 

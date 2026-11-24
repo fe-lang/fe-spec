@@ -829,10 +829,12 @@ def destroy (prog : Program) (fr : Frame) : Nat → TypeId → Value → Bool �
       match info.kind, v with
       | .enum variants, .variant tag fields => do
         let variant ← expectSome s!"no variant {tag} of {info.name}" variants[tag]?
-        (variant.fields.zip fields).forM fun (fieldTy, x) => destroy prog fr fuel fieldTy x false
+        (← zipExact info.name variant.fields fields).forM fun (fieldTy, x) =>
+          destroy prog fr fuel fieldTy x false
       | _, .agg xs => do
         let tys ← expectSome s!"drop of {info.name}" (fieldTys info)
-        (tys.zip xs).forM fun (fieldTy, x) => destroy prog fr fuel fieldTy x false
+        (← zipExact info.name tys xs).forM fun (fieldTy, x) =>
+          destroy prog fr fuel fieldTy x false
       | _, _ => unsupported s!"drop of {info.name}"
 
 /-- Whether a part of a value of `ty` along `path` has drop glue, and its type. -/
@@ -911,7 +913,8 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
     else liftHost (Fe.M.panic 0x32)
   | .drop target => do
     let drops ← expectSome s!"f{fr.func}: a drop in a body without drop elaboration" fr.body.drops
-    let parts := ((drops.drops.find? (·.statement == statement.id)).map (·.parts)).getD #[]
+    let parts ← (·.parts) <$> expectSome s!"f{fr.func}: no drop elaboration of statement {statement.id}"
+      (drops.drops.find? (·.statement == statement.id))
     let ty ← match target with
       | .value v => fr.valueTy v
       | .place place => pure place.ty
