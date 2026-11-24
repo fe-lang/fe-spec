@@ -1,0 +1,14 @@
+name = "fe-spec"
+version = "0.1.0"
+defaultTargets = ["Fe"]
+testDriver = "FeSpecTests"
+
+[[lean_lib]]
+name = "Fe"
+
+[[lean_lib]]
+name = "Tests"
+
+[[lean_exe]]
+name = "FeSpecTests"
+root = "Tests.Main"
