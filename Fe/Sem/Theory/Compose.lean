@@ -8,7 +8,7 @@ The per-case lemmas of `FramePreservation/` composed into statements about `step
 machines whose next action is a jumping terminator (`Goto`, `Branch`, `MatchEnum`:
 `step_atJump_typing`) or a `Return` of an operand into a caller's definition
 (`step_atReturnDefine_typing`), from `Program.check` and `Machine.Invariant` alone, or a `Yield`
-into a caller's definition (`step_atYieldDefine_typing`), also under `DropFlagsInRange`: the
+into a caller's definition (`step_atYieldDefine_typing`): the
 machine `step` yields has the typing half of the invariant (`Frames.Typing`: the store's check and
 every frame without a violation). The shape half, and `Return` without an operand or to a slide
 or a work item, are not covered.
@@ -141,11 +141,34 @@ theorem step_atReturnDefine_typing (prog : Program) (hcheck : prog.check = .ok (
     cases h2
 
 /-- The flag updates of every body of the program name flags of its elaboration (`checkDrops`'s
-    `flag update.flag`; not yet derived from `Program.check`). -/
+    `flag update.flag`; `check_dropFlags`). -/
 def DropFlagsInRange (prog : Program) : Prop :=
   ∀ (func : FuncId) f owner projection dropImpl result body, prog.funcs[func]? = some f →
     f.kind = .body owner projection dropImpl result body →
     ∀ drops, body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < drops.flags.size
+
+theorem checkDrops_flags (c : BodyCtx) (h : c.checkDrops = .ok ()) :
+    ∀ drops, c.body.drops = some drops → ∀ u ∈ drops.updates.toList, u.flag < drops.flags.size := by
+  intro drops hd u hu
+  unfold BodyCtx.checkDrops at h
+  simp only [hd] at h
+  obtain ⟨u0, h₁, -⟩ := except_bind_ok h
+  rw [← Array.forIn_toList] at h₁
+  obtain ⟨y, hy⟩ := forIn_except_ok _ (fun x y hxy => by
+      obtain ⟨_, -, h1⟩ := except_bind_ok hxy
+      obtain ⟨_, -, h2⟩ := except_bind_ok h1
+      simp only [pure, Except.pure, Except.ok.injEq] at h2
+      exact h2.symm) _ _ h₁ u hu
+  obtain ⟨_, hf, -⟩ := except_bind_ok hy
+  simpa using checkThat_ok hf
+
+/-- A checked program's flag updates are in range. -/
+theorem check_dropFlags (prog : Program) (h : prog.check = .ok ()) : DropFlagsInRange prog := by
+  intro func f owner projection dropImpl result body hf hk
+  have hw := (check_body prog h f (Array.mem_of_getElem? hf) owner projection dropImpl result body hk).2
+  unfold BodyCtx.checkWellFormed at hw
+  obtain ⟨_, hd, -⟩ := except_bind_ok hw
+  exact checkDrops_flags _ hd
 
 /-- The next action of `m` is `Yield` to a caller that waits to define a value. -/
 def AtYieldDefine (m : Machine) : Prop :=
@@ -154,14 +177,15 @@ def AtYieldDefine (m : Machine) : Prop :=
     block.terminator = .yield op resume ∧ caller.pending = some ⟨.define result, copies⟩
 
 /-- **Composed:** `step` at a `Yield` to a caller's definition keeps the typing half of the
-    invariant, from `Program.check`, `DropFlagsInRange` and `Machine.Invariant`. -/
+    invariant, from `Program.check` and `Machine.Invariant` alone. -/
 theorem step_atYieldDefine_typing (prog : Program) (hcheck : prog.check = .ok ())
-    (hdrops : DropFlagsInRange prog) (host : Host ρ σ) (m : Machine) (st : InterpState)
+    (host : Host ρ σ) (m : Machine) (st : InterpState)
     (hinv : Machine.Invariant prog st m) (hat : AtYieldDefine m) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
     (h : runI (step prog host m) st r s = some (.ok (.ok (.inl m', st'), s'))) :
     Typing prog st' m' := by
   obtain ⟨fr, caller, rest, block, op, resume, result, copies, hm, hb, hw, hs, hterm, hpending⟩ := hat
+  have hdrops := check_dropFlags prog hcheck
   have hv : Typing prog st { frames := fr :: caller :: rest } := by
     obtain ⟨frames⟩ := m
     simp only at hm
