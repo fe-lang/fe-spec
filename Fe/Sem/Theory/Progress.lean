@@ -308,11 +308,25 @@ typing facts and the structural invariant.
   `dropPart` with no checks, the outermost `unwind`.
 * `step` (`Step.lean`): `step_noMal`, the dispatch: a machine with a frame at a block of its body
   does not fail `malformed` if the item, statement or terminator it does does not.
-* Counterexamples (`Counterexamples.lean`): checked programs reaching C2, C3, C17, C18, and the
-  empty machine.
+* Counterexamples (`Counterexamples.lean`): checked programs reaching C2, C3, C17, C18, from
+  machines that satisfy the store-typing `Machine.Invariant` (`c2_invariant` …); the empty
+  machine (now a violation, `2b18b17`).
+* Constants (`Const.lean`): `constValue_noMal` (a constant `checkConst` accepts), `hexBytes_returns`,
+  `dynStringLiteral_noMal`.
+* The type table (`CheckFacts.lean`): `checkTypeTable_acyclic`, no chain of `types.size`
+  containments from a type of the table (the basis of the fuel lemmas, not yet applied to the
+  codecs and casts).
+* Shape (`Shape.lean`): `Machine.Shaped` (FrameWf for every frame and suspended frame, a frame,
+  callers waiting) and its preservation by `Frame.define`, `setRoot`, `applyFlags`, `next`,
+  `jump`, `placeBase`, `readForDrop`; by replacing, pushing and popping frames; and by the steps
+  `Goto`, `Branch`, `MatchEnum`, `Return` (to a statement's call or a slide), `Yield`, a
+  `define` of an evaluated expression, `Load`/`Borrow`/`MakeView`/`Store`, `End`, and the items
+  `finish`, `define`, `storeBacks`, `release`, `dropParts`, `dropPart`.  Since `2b18b17`
+  `Machine.violation` checks the same shape (`frameShapeViolation`); `Shaped` states it as a
+  Prop the lemmas use.
 
-**Open** (not proved): `Const` (`constValue` against `checkConst`), `ScalarCast` and the codecs
-(the fuel lemma: an acyclic type table bounds the depth of every fuelled recursion), the cell and
+**Open** (not proved): `ScalarCast` and the codecs (apply `checkTypeTable_acyclic` to every
+fuelled recursion), the cell and
 host forms of `refStep`/`walkPlain`, `afterPlace`, `deliver`, `enter`, calls (`statementWork` of
 `.call`, `Item.call`, `Item.invoke`), `intrinsic`, drops (`dropParts` with parts, `destroy`,
 `readForDrop`), store-backs (`storeBackItems`), `unwind` of an inner frame (`heldCopies`),
@@ -320,15 +334,24 @@ host forms of `refStep`/`walkPlain`, `afterPlace`, `deliver`, `enter`, calls (`s
 innermost frame's work is no item that waits for a call; each `.call` item is followed by its
 waiting item; a frame with `pending = .item` has its waiting item at the head of its work; the
 `r` of `.got r _` is an `.entryLane`; work nonempty ⇒ the frame is at a statement) and the
-definedness invariant; the preservation of `FrameWf`/`MachineWf` by `step`;.
+definedness invariant (partly in `Machine.violation` since `2b18b17`: `Item.waits`, the `got`
+reference); the preservation of `Shaped` by `enter`, calls, `deliver`, `afterPlace`, `destroy`,
+`unwind`, and `Return` to a work item; the "check ⇒ defined at use" lemma from the bounded
+`checkDefinedBeforeUse` of `abc28e0` (C1 is fixed there; the lemma needs invariants of its
+nested `for` loops over the mutable `ins`).
 
 ## The theorem as stated
 
-With only `Program.check prog = .ok ()` and `Machine.violation … = none`, no-`malformed` is false:
+With only `Program.check prog = .ok ()` and `Machine.violation … = none` as `main` stood at
+`daf57a3`, no-`malformed` is false:
 `⟨[]⟩` steps to "a machine with no frame", and a frame whose `body` is not its function's (or
 whose `block` is out of range) steps to "no block".  The statement needs the structural invariant
 below (`MachineWf`), which `enter` establishes and `step` should preserve; and the (c) sites above
-are either excluded by new checker rules or carried as named hypotheses.
+are either excluded by new checker rules or carried as named hypotheses.  Since `1540638`,
+`2b18b17` and `abc28e0` on `main`, the invariant (`Machine.Invariant`) covers the machine's
+shape and the store typing, and the checker's definedness is bounded; C2, C3, C17 and C18 are
+still reached from machines satisfying `Machine.Invariant` (`Counterexamples.lean`), and are to
+become `SpecError.obligation`s.
 -/
 
 namespace Fe.Sem
