@@ -91,4 +91,68 @@ theorem stepTy_cell (prog : Program) (ty : TypeId) (step : Step) (st : InterpSta
       exact ⟨rfl, rfl, fun cs ⟨n, hcs⟩ => by subst hcs; simp [cellStepTy, hty]⟩
     all_goals exact absurd h₂ (runI_malformed _ _ _ _ _ _ _)
 
+/-- The cell steps place steps become, step by step. -/
+def StepsCell : List Step → List CellStep → Prop
+  | [], [] => True
+  | step :: steps, cs :: css => StepCell step cs ∧ StepsCell steps css
+  | _, _ => False
+
+/-- A step of a place from a cell reference stays in the cell, one cell step on. -/
+theorem spec_refStep_cell (prog : Program) (fr : Frame) (id : Nat) (path : List CellStep)
+    (ty : TypeId) (step : Step) :
+    Spec (refStep prog fr (.cell id path) ty step : InterpM ρ σ (Ref × TypeId)) fun p =>
+      ∃ cs, StepCell step cs ∧ p.1 = .cell id (path ++ [cs]) ∧ cellStepTy prog ty cs = some p.2 := by
+  intro st r s p st' s' h
+  unfold refStep at h
+  obtain ⟨part, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨rfl, rfl, hpart⟩ := stepTy_cell _ _ _ _ _ _ _ _ _ h₁
+  obtain ⟨info, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨-, rfl, rfl⟩ := typeInfo_run h₂
+  dsimp only at h₃
+  cases step with
+  | field i =>
+    simp only [pure_bind] at h₃
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
+    exact ⟨rfl, rfl, _, rfl, rfl, hpart _ rfl⟩
+  | variantField v i =>
+    simp only [pure_bind] at h₃
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
+    exact ⟨rfl, rfl, _, rfl, rfl, hpart _ rfl⟩
+  | index ix =>
+    simp only [map_eq_pure_bind, bind_assoc, pure_bind] at h₃
+    obtain ⟨n, st₅, s₅, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
+    obtain ⟨rfl, rfl, -⟩ := spec_indexNat _ _ _ _ _ _ _ _ h₅
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₆
+    exact ⟨rfl, rfl, _, ⟨n, rfl⟩, rfl, hpart _ ⟨n, rfl⟩⟩
+  | entry key =>
+    obtain ⟨cs, st₄, s₄, h₃, -⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
+    exact absurd h₃ (runI_unsupported _ _ _ _ _ _ _)
+
+/-- A walk from a cell reference with no `Entry` stays in the cell, along cell steps that the
+    walk's steps become, at the type the cell's type has there. -/
+theorem spec_walkPlain_cell (prog : Program) (fr : Frame) (id : Nat) :
+    ∀ (steps : List Step) (path : List CellStep) (ty : TypeId), NoEntry steps →
+      Spec (walkPlain prog fr (.cell id path) ty steps : InterpM ρ σ (Ref × TypeId × List Step))
+        fun p => p.2.2 = [] ∧ ∃ css, StepsCell steps css ∧
+          p.1 = .cell id (path ++ css) ∧ cellPathTy prog ty css = some p.2.1
+  | [], path, ty, _ => by
+    unfold walkPlain
+    exact spec_pure _ ⟨rfl, [], trivial, by simp, rfl⟩
+  | step :: more, path, ty, hno => by
+    cases step with
+    | entry key => exact absurd (List.mem_cons_self) (hno key)
+    | field i | variantField v i | index index =>
+      unfold walkPlain
+      refine spec_bind (spec_refStep_cell _ _ _ _ _ _) fun p hp => ?_
+      obtain ⟨cs, hcs, hp1, hty⟩ := hp
+      obtain ⟨r₁, ty₁⟩ := p
+      simp only at hp1 hty
+      subst hp1
+      intro st r s q st' s' h
+      obtain ⟨rfl, rfl, hq, css, hcss, hr, hpath⟩ := spec_walkPlain_cell prog fr id more
+        (path ++ [cs]) ty₁ (fun key hk => hno key (List.mem_cons_of_mem _ hk)) _ _ _ _ _ _ h
+      refine ⟨rfl, rfl, hq, cs :: css, ⟨hcs, hcss⟩, by simp [hr], ?_⟩
+      rw [cellPathTy_cons, hty]
+      exact hpath
+
 end Fe.Sem
