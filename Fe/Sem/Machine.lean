@@ -487,10 +487,11 @@ def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
         | fuel + 1 => do pure (.agg #[← ofWord prog fuel field w])
       | none => malformed s!"word as {info.name}"
 
-/-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
-    or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
-    its field. -/
-def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
+/-- A scalar cast of a scalar `v` of type `from_` into `to` or a one-field product around it: an
+    integer is kept if the target has it and wrapped otherwise; a `bool` is 0 or 1, and an
+    integer cast to `bool` is whether it is nonzero; a one-field target wraps the cast of its
+    field. -/
+def castWrap (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
   | fuel, from_, to, v => do
     let fromInfo ← typeInfo prog from_
     let toInfo ← typeInfo prog to
@@ -503,16 +504,20 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .int .., .string _, .int n => pure (.word (n % (wordMod : Int)).toNat)
     | .string _, .string _, v => pure v
     | _, _, v =>
-      match v.single?, oneField fromInfo, oneField toInfo with
-      | some x, some field, _ =>
+      match v.single?, oneField toInfo with
+      | none, some field =>
         match fuel with
         | 0 => malformed "type nesting"
-        | fuel + 1 => castValue prog fuel field to x
-      | none, _, some field =>
-        match fuel with
-        | 0 => malformed "type nesting"
-        | fuel + 1 => do pure (.agg #[← castValue prog fuel from_ field v])
-      | _, _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+        | fuel + 1 => do pure (.agg #[← castWrap prog fuel from_ field v])
+      | _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+
+/-- A scalar cast: the source's one-field products peeled off (`peelScalar`), then the scalar
+    cast into the target (`castWrap`).  The two passes each have their own fuel, so a cast
+    between newtype chains needs no more than the type table's depth of either. -/
+def castValue (prog : Program) (fuel : Nat) (from_ to : TypeId) (v : Value) :
+    InterpM ρ σ Value := do
+  let (from_, v) ← peelScalar prog fuel from_ v
+  castWrap prog fuel from_ to v
 
 /-- The zero of a type: the value a cleared place holds (`Clearable`). -/
 def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
