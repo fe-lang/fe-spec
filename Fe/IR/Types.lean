@@ -23,24 +23,24 @@ inductive AddressSpace where
   | transient
   | calldata
   | code
-  deriving Repr, BEq, DecidableEq, Inhabited
+  deriving Repr, DecidableEq, Inhabited
 
 /-- `CapabilityKind`: the kind of an access. -/
 inductive CapabilityKind where
   | «mut»
   | «ref»
   | view
-  deriving Repr, BEq, DecidableEq, Inhabited
+  deriving Repr, DecidableEq, Inhabited
 
 structure FieldInfo where
   name : Option String
   ty : TypeId
-  deriving Repr, BEq, Inhabited
+  deriving Repr, DecidableEq, Inhabited
 
 structure VariantInfo where
   name : Option String
   fields : Array TypeId
-  deriving Repr, BEq, Inhabited
+  deriving Repr, DecidableEq, Inhabited
 
 /-- The shape of a type.  `item` is a zero-sized function or contract item; `constArg` a type
     argument that is a value, such as an array length, which only appears as a type argument;
@@ -59,7 +59,7 @@ inductive TyKind where
   | closure (captures : Array TypeId)
   | «struct» (fields : Array FieldInfo)
   | «enum» (variants : Array VariantInfo)
-  deriving Repr, BEq, Inhabited
+  deriving Repr, DecidableEq, Inhabited
 
 /-- Where the parts of a value lie in memory, as byte offsets from its address: each field of a
     product, or an enum's tag (of `tagBytes` bytes at offset 0) and each variant's fields from the
