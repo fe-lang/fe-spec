@@ -330,4 +330,87 @@ theorem evalExpr_arrayRepeat (prog : Program) (host : Host ρ σ) (fr : Frame) (
   rw [(Array.mem_replicate.mp hx).2]
   exact hat
 
+/-- The fields of an `AggregateMake`, read from the frame: each typed at fuel `f`, of the type
+    the typing rule gives it. -/
+theorem aggregate_fields (prog : Program) (fr : Frame) (name : String) (func : Func) (f : Nat)
+    (fields : Array Operand) (tys : Array TypeId)
+    (htys : fields.mapM (BodyCtx.mk prog name func fr.body).operandTy = .ok tys)
+    (cells : Array (Option Value)) (henv : EnvTypedAt prog cells f fr)
+    (st st' : InterpState) (r : ρ) (s s' : σ) (xs : Array Value)
+    (hrun : runI (fields.mapM (fun o => fr.value o.value)) st r s = some (.ok (.ok (xs, st'), s'))) :
+    st' = st ∧ s' = s ∧ tys.size = fields.size ∧ xs.size = fields.size ∧
+      ∀ i (h₁ : i < tys.size) (h₂ : i < xs.size), hasType prog cells f tys[i] xs[i] = true := by
+  rw [Array.mapM_eq_mapM_toList, map_eq_pure_bind] at htys hrun
+  obtain ⟨tysL, htysL, hp⟩ := except_bind_ok htys
+  simp only [pure, Except.pure, Except.ok.injEq] at hp
+  subst hp
+  obtain ⟨xsL, st₁, s₁, hxs, hp'⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp'
+  obtain ⟨rfl, rfl, hlen, hvals⟩ := runI_values fr r _ _ _ _ _ _ hxs
+  obtain ⟨hlen', htyl⟩ := operandTys_ok _ _ _ htysL
+  simp only [List.size_toArray, Array.length_toList] at hlen hlen' ⊢
+  refine ⟨trivial, trivial, hlen', hlen, fun i h₁ h₂ => ?_⟩
+  try simp only [List.size_toArray] at h₁ h₂
+  obtain ⟨vi, hvi, hvt⟩ := htyl i (by simp; omega) h₁
+  have he := hvals i (by simp; omega) h₂
+  simp only [List.getElem_toArray]
+  rw [← hvt]
+  exact henv _ _ _ he hvi
+
+/-- `AggregateMake` gives an aggregate of its type: an array of its length, or a product of its
+    fields' types, typed one fuel level above the frame's values. -/
+theorem evalExpr_aggregateMake (prog : Program) (host : Host ρ σ) (fr : Frame) (aty : TypeId)
+    (fields : Array Operand) (name : String) (func : Func) (result : ValueId) (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.aggregateMake aty fields) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (f : Nat) (henv : EnvTypedAt prog st.cells f fr)
+    (hrun : runI (evalExpr prog host fr (.aggregateMake aty fields)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (f + 1) info.ty v = true := by
+  simp only [BodyCtx.expr, BodyCtx.valueTy, hinfo, pure_bind] at hty
+  obtain ⟨tys, htys, hok⟩ := except_bind_ok hty
+  have hok := checkThat_ok hok
+  simp only [Bool.and_eq_true, beq_iff_eq] at hok
+  obtain ⟨rfl, hshape⟩ := hok
+  simp only [evalExpr] at hrun
+  obtain ⟨xs, st₁, s₁, hxs, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  obtain ⟨rfl, rfl, htsz, hxsz, htyped⟩ :=
+    aggregate_fields prog fr name func f fields tys htys st.cells henv _ _ _ _ _ xs hxs
+  cases hk : kind? prog info.ty with
+  | none =>
+    simp [hk, productFields] at hshape
+  | some k =>
+  obtain ⟨ai, hai, hak⟩ := kind?_some hk
+  obtain ⟨aname, akind, _⟩ := ai
+  simp only at hak
+  subst hak
+  cases akind <;> simp only [hk, productFields, Option.some.injEq, Bool.and_eq_true, beq_iff_eq,
+    Array.all_eq_true, reduceCtorEq, Bool.false_eq_true] at hshape
+  case array elem len =>
+    obtain ⟨hlen, helem⟩ := hshape
+    simp only [hasType, hai, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+    refine ⟨by omega, fun i hi => ?_⟩
+    have := htyped i (by omega) hi
+    rw [show tys[i] = elem by simpa using helem i (by omega)] at this
+    exact this
+  case tuple fs | closure fs =>
+    subst hshape
+    simp only [hasType, hai, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+    refine ⟨by omega, fun i hi => ?_⟩
+    simp only [Array.getElem_zip]
+    simp only [Array.size_zip] at hi
+    exact htyped i (by omega) (by omega)
+  case struct fs =>
+    subst hshape
+    simp only [Array.size_map] at htsz
+    simp only [hasType, hai, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true]
+    refine ⟨by omega, fun i hi => ?_⟩
+    simp only [Array.getElem_zip]
+    simp only [Array.size_zip] at hi
+    have := htyped i (by simp; omega) (by omega)
+    simpa using this
+
 end Fe.Sem
