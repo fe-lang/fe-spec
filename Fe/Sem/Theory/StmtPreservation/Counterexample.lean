@@ -1,7 +1,7 @@
 import Fe.Sem.Theory.StmtPreservation.Monad
 
 /-!
-# A store the invariant does not survive
+# States the invariant does not survive a step from
 
 `Machine.violation` types a reference into a cell by what the cell holds now, and records no type
 for the cell.  So two references to one cell may claim different types, as long as the value the
@@ -62,6 +62,51 @@ theorem ceAfter_untyped : Machine.violation ceProg #[some (.int 300)] ceAfter �
 theorem ceStep (host : Host ρ σ) (r : ρ) (s : σ) :
     RunsTo (step ceProg host ceBefore) { cells := #[some (.int 3)] } r s (.inl ceAfter)
       { cells := #[some (.int 300)] } s := by
+  rfl
+
+/-! ## A borrow the fuel does not survive
+
+`typeFuel` is meant to be enough for any chain of references, but a reference typed at fuel
+`typeFuel` need not be at `typeFuel - 1`, and a borrow turns a reference the invariant types at
+`typeFuel` (a work item's place, `itemRefs`) into an access value, typed at `typeFuel` only if the
+reference is at `typeFuel - 1`.  Here the type table is `t0 = mut t0` (which `checkTypeTable`
+accepts: a capability contains no type) and `t1 = u8`; cell 0 holds `[&c0[1], &c0[2], &c0[3],
+&c1]` and cell 1 nothing yet, so `typeFuel = 3 * 3 = 9`, and `&c0[0]` is a `t0` at fuel 9 and
+not at 8.  A borrow of the place `c0[0]` (of type `t0`, defining `v0 : t0`) breaks the invariant.
+
+The chain goes through cell 0 four times, through references into its parts, which nothing
+excludes; `typeFuel`'s bound counts each cell once (and a capability costs two units of fuel).  A fuel-free typing (structural over the
+value, with references typed by a store typing) has neither problem.
+-/
+
+def fuelProg : Program :=
+  { ceProg with types := #[ceTy "mut t0" (.capability .«mut» 0), ceTy "u8" (.int 8 false)] }
+
+def fuelCells : Array (Option Value) :=
+  #[some (.agg #[.ref (.cell 0 [.index 1]), .ref (.cell 0 [.index 2]), .ref (.cell 0 [.index 3]),
+    .ref (.cell 1 [])]), none]
+
+def fuelBody : Body :=
+  { ceInitBody with
+    values := #[{ ty := 0, «mutable» := false, definition := .entryParam 0, name := none }] }
+
+def fuelFrame : Frame :=
+  { func := 0, body := fuelBody, block := 0, stmt := 0, env := #[none], roots := #[],
+    borrows := #[], pending := none, sessions := #[],
+    work := [.walk (.cell 0 [.index 0]) 0 [] (.borrow 0 0 false)] }
+
+def fuelBefore : Machine := { frames := [fuelFrame] }
+def fuelAfter : Machine :=
+  { frames := [{ fuelFrame with work := [.define 0 (.ref (.cell 0 [.index 0]))] }] }
+
+theorem fuelBefore_typed : Machine.violation fuelProg fuelCells fuelBefore = none := by
+  decide +kernel
+theorem fuelAfter_untyped : Machine.violation fuelProg fuelCells fuelAfter ≠ none := by
+  decide +kernel
+
+theorem fuelStep (host : Host ρ σ) (r : ρ) (s : σ) :
+    RunsTo (step fuelProg host fuelBefore) { cells := fuelCells } r s (.inl fuelAfter)
+      { cells := fuelCells } s := by
   rfl
 
 end Fe.Sem
