@@ -431,6 +431,25 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
       | some #[field] => do pure (.agg #[← castValue prog fuel from_ field v])
       | _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
 
+/-- The zero of a type: the value a cleared place holds (`Clearable`). -/
+def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
+  | 0, _ => malformed "type nesting"
+  | fuel + 1, ty => do
+    let info ← typeInfo prog ty
+    match info.kind with
+    | .int .. => pure (.int 0)
+    | .bool => pure (.bool false)
+    | .ptr .. => pure (.ptr 0)
+    | .string _ => pure (.word 0)
+    | .item => pure .item
+    | .array elem len => do pure (.agg (Array.replicate len (← zeroValue prog fuel elem)))
+    | .tuple fields | .closure fields => .agg <$> fields.mapM (zeroValue prog fuel)
+    | .struct fields => .agg <$> fields.mapM (zeroValue prog fuel ·.ty)
+    | .enum variants => do
+      let variant ← expectSome s!"an enum of no variants, {info.name}" variants[0]?
+      .variant 0 <$> variant.fields.mapM (zeroValue prog fuel)
+    | _ => malformed s!"zero of {info.name}"
+
 /-- A reference as a borrow or view hands it out: a lane read and written with the rest of its
     slot is the whole slot (`lower_runtime.rs`'s `AddrOf` keeps only a partial lane). -/
 def wholeRef : Ref → Ref
@@ -526,6 +545,7 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
     InterpM ρ σ Value := do
   if params.size != args.size then
     malformed s!"a callee without a body of {params.size} parameters given {args.size} arguments"
+  let accessArgs := args
   -- A callee the compiler implements takes a view of a scalar as the scalar.
   let typed ← (params.zip args).mapM fun (param, arg) => do
     match (← typeInfo prog param).kind, arg with
@@ -547,7 +567,14 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
     | .unary op, #[a] => unaryValue prog param0 op a
     | .saturating op, #[.int a, .int b] => pure (.int ((← intTyOf prog param0).saturating op a b))
     | op, _ => unsupported s!"numeric intrinsic {repr op}"
-  | .contractMetadata .. => unsupported "contract metadata"
+  | .contractMetadata kind (some contract) => do
+    let (offset, len) ← match ← liftHost (host.initCodeRegion contract) with
+      | some region => pure region
+      | none => unsupported s!"the creation code of `{contract}` on this host"
+    res (match kind with
+      | .initCodeOffset => offset
+      | .initCodeLen => len)
+  | .contractMetadata _ none => malformed "contract metadata of an unnamed contract"
   | .builtin name =>
     match name with
     | .Malloc | .TryMalloc => res (← liftHost (host.alloc (← word 0)))
@@ -664,6 +691,55 @@ def intrinsic (prog : Program) (host : Host ρ σ) (m : Machine) (kind : Intrins
       storeBackAll prog host m
       liftHost (Fe.M.stop ByteArray.empty)
     | .Panic | .Todo => liftHost (Fe.M.fail .trap)
+    | .Call | .StaticCall | .StaticCallPrecompile | .DelegateCall => do
+      let kind : CallKind := match name with
+        | .Call => .call
+        | .StaticCall => .staticCall
+        | .StaticCallPrecompile => .staticCallPrecompile
+        | _ => .delegateCall
+      let words ← (List.range args.size).toArray.mapM word
+      match ← liftHost (host.messageCall kind words) with
+      | some success => res success
+      | none => unsupported s!"message calls on this host"
+    | .Create | .Create2 => do
+      let kind : CreateKind := if name == .Create then .create else .create2
+      let words ← (List.range args.size).toArray.mapM word
+      match ← liftHost (host.createAccount kind words) with
+      | some address => res address
+      | none => unsupported s!"creation on this host"
+    | .SelfDestruct => do
+      match ← liftHost (host.selfDestruct (← word 0)) with
+      | some () =>
+        storeBackAll prog host m
+        liftHost (Fe.M.stop ByteArray.empty)
+      | none => unsupported s!"self-destruct on this host"
+    | .ExtCodeCopy => do
+      let bytes ← liftHost (host.extCodeRead (← word 0) (← word 2) (← word 3))
+      liftHost (host.memWrite (← word 1) bytes); pure unitValue
+    -- EVM memory is never reclaimed, so a resize is a fresh allocation and a copy of the
+    -- bytes in use.
+    -- `clear` zeroes a place: its slots, its lane, its bytes, or the value a cell holds.
+    | .Clear => do
+      let (.ref r, some param) := (accessArgs[0]?.getD unitValue, params[0]?)
+        | malformed "clear of no access"
+      let zero ← zeroValue prog (prog.types.size + 1) param
+      match r with
+      | .host space slot none =>
+        match space with
+        | .storage | .transient => do
+          let slots := (← expectSome "storage layout" (← typeInfo prog param).storage).slots
+          (List.range slots).forM fun i => stateWrite host space ((slot + i) % wordMod) 0
+        | .memory => do
+          let size := (← memLayout (← typeInfo prog param)).size
+          liftHost (host.memWrite slot ⟨Array.replicate size 0⟩)
+        | space => malformed s!"clear of a place in {repr space}"
+      | .entryLane .. => unsupported "clear of an element a collection packs into a lane"
+      | r => storeRef prog host r param zero
+      pure unitValue
+    | .Realloc | .TryRealloc => do
+      let ptr ← liftHost (host.alloc (← word 2))
+      liftHost (host.memWrite ptr (← mem (← word 0) (← word 1)))
+      res ptr
     | .PanicCode => liftHost (Fe.M.panic (← word 0))
     | name => unsupported s!"builtin {repr name} (type arguments {tyArgs})"
 

@@ -27,6 +27,16 @@ inductive Ctx where
   | currentCodeRegionLen
   deriving Repr, BEq, Inhabited
 
+/-- A message call: `CALL`, `STATICCALL`, a `STATICCALL` to a precompile, `DELEGATECALL`. -/
+inductive CallKind where
+  | call | staticCall | staticCallPrecompile | delegateCall
+  deriving Repr, BEq, Inhabited
+
+/-- A creation: `CREATE`, or `CREATE2` with its salt. -/
+inductive CreateKind where
+  | create | create2
+  deriving Repr, BEq, Inhabited
+
 structure Host (ρ σ : Type) where
   /-- `size` fresh zero bytes of memory; their address. -/
   alloc : Nat → Fe.M ρ σ Nat
@@ -52,8 +62,22 @@ structure Host (ρ σ : Type) where
   keccak256 : ByteArray → Fe.M ρ σ Nat
   /-- Append a log entry with the topics and data. -/
   log : Array Nat → ByteArray → Fe.M ρ σ Unit
-  /-- `call(gas, address, value, argsOffset, argsLen, retOffset, retLen)` and the like: message
-      calls and creations, if the host makes them. -/
-  messageCall : Option (String → Array Nat → Fe.M ρ σ Nat)
+  /-- `extcodecopy`'s bytes: the `len` bytes of an account's code at `offset`, zero past its
+      end. -/
+  extCodeRead : Nat → Nat → Nat → Fe.M ρ σ ByteArray
+  /-- A message call with the opcode's word arguments in order (`call(gas, address, value,
+      argsOffset, argsLen, retOffset, retLen)`, the others without `value`): it reads its input
+      from memory, writes what fits of its output to memory, sets the return data, and gives the
+      success word.  `none` if the host makes no such call. -/
+  messageCall : CallKind → Array Nat → Fe.M ρ σ (Option Nat)
+  /-- A creation with the opcode's word arguments in order (`create(value, offset, len)`,
+      `create2(value, offset, len, salt)`): the new account's address, or zero.  `none` if the
+      host makes no creations. -/
+  createAccount : CreateKind → Array Nat → Fe.M ρ σ (Option Nat)
+  /-- `selfdestruct(beneficiary)` before the halt it is; `none` if the host does not do it. -/
+  selfDestruct : Nat → Fe.M ρ σ (Option Unit)
+  /-- Where the creation code of the contract named so lies in the running code: its offset and
+      length (`initCodeOffset`/`initCodeLen` of a contract that deploys another). -/
+  initCodeRegion : String → Fe.M ρ σ (Option (Nat × Nat))
 
 end Fe.Host

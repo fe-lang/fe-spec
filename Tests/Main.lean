@@ -108,6 +108,23 @@ def keccakTests : TestM Unit := do
     let input : ByteArray := ⟨(List.range n).toArray.map (·.toUInt8)⟩
     check s!"sha3_256 {n}" (hex (Keccak.sha3_256 input) == digest)
 
+/-! ## SHA-256: published vectors and Python's `hashlib.sha256` of `i % 256` for `i < n`,
+around the 56- and 64-byte padding boundaries. -/
+
+def sha256Tests : TestM Unit := do
+  check "sha256 empty" (hex (Sha256.sha256 ByteArray.empty) ==
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  check "sha256 abc" (hex (Sha256.sha256 "abc".toUTF8) ==
+    "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  for (n, digest) in [
+      (55, "463eb28e72f82e0a96c0a4cc53690c571281131f672aa229e0d45ae59b598b59"),
+      (56, "da2ae4d6b36748f2a318f23e7ab1dfdf45acdc9d049bd80e59de82a60895f562"),
+      (64, "fdeab9acf3710362bd2658cdc9a29e8f9c757fcf9811603a8c447cd1d9151108"),
+      (119, "da18797ed7c3a777f0847f429724a2d8cd5138e6ed2895c3fa1a6d39d18f7ec6"),
+      (200, "1901da1c9f699b48f6b2636e65cbf73abf99d0441ef67f5c540a42f7051dec6f")] do
+    let input : ByteArray := ⟨(List.range n).toArray.map (·.toUInt8)⟩
+    check s!"sha256 {n}" (hex (Sha256.sha256 input) == digest)
+
 /-! ## Arithmetic (`Fe/Sem/Int.lean`)
 
 Expected values by hand, from the rules `lower_runtime.rs` and `Fe/EVM/Int.lean` give. -/
@@ -605,9 +622,31 @@ def malformedTests : TestM Unit := do
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
 
+/-! ## Immutables (`tests/fixtures/immutables.fe`)
+
+`init(100)` leaves `config = {small: 7, on: true, limit: 100}`, `words = [100, 2]` in the
+deployed code's tail and `count = 1` in storage; by hand from the source. -/
+
+def immutablesTests : TestM Unit := do
+  let p ← loadProgram "fixtures/immutables.json"
+  match deploy p [100] with
+  | .ok immutables w =>
+    check "immutables are words of the deployed code" (immutables.size == 32 * p.contract.codeSlotCount)
+    let arm := fun (sig : String) (args : List Nat) (w : Reference.World) =>
+      callDeployed p immutables (calldata (sel sig) args) w
+    check "an immutable struct" (stopsWith (arm "limit()" [] w) (word 107)) (describe (arm "limit()" [] w))
+    check "an immutable array" (stopsWith (arm "sum()" [] w) (word 102))
+    let o := arm "bump(uint256)" [500] w
+    check "an immutable as an effect" (stopsWith o (word 101)) (describe o)
+    match stopWorld o with
+    | some w => check "and a field in storage" (stopsWith (arm "bump(uint256)" [5] w) (word 106))
+    | none => pure ()
+  | o => check "immutables init" false (describe o)
+
 def main : IO UInt32 := do
   let ((), results) ← (do
     keccakTests
+    sha256Tests
     arithTests
     codecTests
     scalarStoreTests
@@ -616,6 +655,7 @@ def main : IO UInt32 := do
     loopsTests
     laneTests
     reviewTests
+    immutablesTests
     erc20Tests
     malformedTests : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"

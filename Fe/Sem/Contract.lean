@@ -88,7 +88,8 @@ def spanValue (prog : Program) (ty : TypeId) (addr len : Nat) : InterpM ρ σ Va
 
 /-- The deployment entry: `init` on the constructor arguments, the bytes of the running code
     after its own region.  Returns the words of the immutable fields, which the deployed code
-    holds after the runtime code. -/
+    holds after the runtime code (the deployed code is the runtime code region followed by
+    them; the region's bytes are the host's). -/
 def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := do
   let plan := prog.contract.init
   if !plan.payable then nonPayable host
@@ -108,9 +109,30 @@ def initEntry (prog : Program) (host : Host ρ σ) : InterpM ρ σ ByteArray := 
         | malformed "decoded constructor arguments are no tuple"
       plan.argFields.mapM fun field =>
         expectSome s!"init: no field {field} of the decoded arguments" fields[field]?
-  if prog.contract.codeSlotCount > 0 then unsupported "immutable contract fields"
+  -- The immutable fields' words: a buffer `init` leaves them in (`synthetic.rs` allocates it
+  -- after decoding the arguments). While `init` runs, each immutable field is a cell that
+  -- starts out as the zero of its type.
+  let words := prog.contract.codeSlotCount * 32
+  let buffer ← if words > 0 then liftHost (host.alloc words) else pure 0
   let root ← rootObject prog
-  let _ ← callFunc prog host plan.func args (← entryEffects prog host root plan.effects)
-  pure ByteArray.empty
+  let effects ← plan.effects.mapM fun effect => do
+    match effect.source with
+    | .contractField index => do
+      let field ← expectSome s!"no contract field {index}" prog.contract.fields[index]?
+      if field.space == .code then
+        let cell ← newCell (some (← zeroValue prog (prog.types.size + 1) field.ty))
+        pure ((effect.provider, Ref.cell cell []), some (field, cell))
+      else pure ((effect.provider, ← fieldRef prog host index), none)
+    | .rootProvider =>
+      let .ref r := root | malformed "a root object that is no reference"
+      pure ((effect.provider, r), none)
+    | .usesParam _ => malformed s!"entry effect of provider {effect.provider}"
+  let _ ← callFunc prog host plan.func args (effects.map (·.1))
+  -- Each immutable field, at its word of the buffer, as it lies in memory
+  -- (`serialize_init_immutables_into_buffer`).
+  (effects.filterMap (·.2)).forM fun (field, cell) => do
+    storeBytes prog host (prog.types.size + 1) (buffer + field.slot.val.toNat * 32) field.ty
+      (← readCell cell [])
+  if words > 0 then liftHost (host.memRead buffer words) else pure ByteArray.empty
 
 end Fe.Sem
