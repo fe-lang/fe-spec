@@ -86,7 +86,7 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
     (fr caller : Frame) (rest : List Frame) (value : Operand) (resume : Successor)
     (result : ValueId) (copies : Array LaneCopy) (st : InterpState) (r : ρ) (s : σ)
     (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
+    (hv : Typing prog st { frames := fr :: caller :: rest })
     (hdeep : frameViolation prog st 1023 fr = none)
     (hpending : caller.pending = some ⟨.define result, copies⟩)
     (hsucc : SuccessorTyped fr.body resume)
@@ -94,9 +94,9 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
       ∃ oinfo, fr.body.values[value.value]? = some oinfo ∧ oinfo.ty = info.ty)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.yield value resume)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
-  obtain ⟨hfr, hv'⟩ := (violation_cons _ _ _ _).mp hv
-  obtain ⟨hcaller, hrest⟩ := (violation_cons _ _ _ _).mp hv'
+    Typing prog st' m' := by
+  obtain ⟨hfr, hv'⟩ := (typing_cons _ _ _ _).mp hv
+  obtain ⟨hcaller, hrest⟩ := (typing_cons _ _ _ _).mp hv'
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr hcaller
   rw [show (1023 : Nat) = 1022 + 1 from rfl, frameViolation_succ_none_iff] at hdeep
   simp only [execTerminator] at h
@@ -127,21 +127,21 @@ theorem execTerminator_yield (prog : Program) (host : Host ρ σ) (m : Machine)
 theorem statementWork_end_session (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (statement : Statement) (access : ValueId) (e : ValueId × Frame × Array LaneCopy)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: rest } = none)
+    (hv : Typing prog st { frames := fr :: rest })
     (hkind : statement.kind = .end access)
     (hfind : fr.sessions.find? (·.1 == access) = some e)
     (h : runI (statementWork prog host m fr rest statement) st r s =
       some (.ok (.ok (m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
+    Typing prog st' m' := by
   obtain ⟨id, suspended, copies⟩ := e
   simp only [statementWork, hkind, hfind] at h
   obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
   cases he
-  obtain ⟨hfr, hrest⟩ := (violation_cons _ _ _ _).mp hv
+  obtain ⟨hfr, hrest⟩ := (typing_cons _ _ _ _).mp hv
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr
   have hmem := Array.mem_of_find?_eq_some hfind
   have hsus := frameViolation_fuel_succ _ _ _ _ (hfr.sessions _ hmem)
-  refine (violation_cons _ _ _ _).mpr ⟨hsus, violation_of_frameOk ?_ hrest⟩
+  refine (typing_cons _ _ _ _).mpr ⟨hsus, violation_of_frameOk ?_ hrest⟩
   refine hfr.of_le rfl hfr.env (fun _ _ h => h) ?_ (fun _ h => h) ?_
   · intro c hc
     rw [mem_checkedCopies] at hc ⊢

@@ -97,7 +97,7 @@ theorem execTerminator_return_eq (prog : Program) (host : Host ρ σ) (m : Machi
     (rest : List Frame) (value : Option Operand) :
     execTerminator prog host m fr rest (.return value) = (do
       if !fr.sessions.isEmpty || !fr.borrows.isEmpty then
-        malformed s!"f{fr.func} returns with an access still open"
+        obligation .accessDiscipline s!"f{fr.func} returns with an access still open"
       let v ← match value with
         | some operand => fr.value operand.value
         | none => pure unitValue
@@ -204,15 +204,15 @@ theorem execTerminator_return_define (prog : Program) (host : Host ρ σ) (m : M
     (fr caller : Frame) (rest : List Frame) (value : Option Operand) (result : ValueId)
     (copies : Array LaneCopy) (st : InterpState) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
+    (hv : Typing prog st { frames := fr :: caller :: rest })
     (hpending : caller.pending = some ⟨.define result, copies⟩)
     (hret : ∀ info, caller.body.values[result]? = some info →
       ReturnTyped prog st fr value info.ty)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.return value)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
-  obtain ⟨hfr, hv'⟩ := (violation_cons _ _ _ _).mp hv
-  obtain ⟨hcaller, hrest⟩ := (violation_cons _ _ _ _).mp hv'
+    Typing prog st' m' := by
+  obtain ⟨hfr, hv'⟩ := (typing_cons _ _ _ _).mp hv
+  obtain ⟨hcaller, hrest⟩ := (typing_cons _ _ _ _).mp hv'
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr hcaller
   obtain ⟨w, hw, h'⟩ := return_prefix prog host m fr _ value st r s _ st' s' h
   simp only [returnTo, hpending] at h'
@@ -232,13 +232,13 @@ theorem execTerminator_return_define (prog : Program) (host : Host ρ σ) (m : M
 theorem execTerminator_return_slide (prog : Program) (host : Host ρ σ) (m : Machine)
     (fr caller : Frame) (rest : List Frame) (value : Option Operand) (copies : Array LaneCopy)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
+    (hv : Typing prog st { frames := fr :: caller :: rest })
     (hpending : caller.pending = some ⟨.slide, copies⟩)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.return value)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
-  obtain ⟨-, hv'⟩ := (violation_cons _ _ _ _).mp hv
-  obtain ⟨hcaller, hrest⟩ := (violation_cons _ _ _ _).mp hv'
+    Typing prog st' m' := by
+  obtain ⟨-, hv'⟩ := (typing_cons _ _ _ _).mp hv
+  obtain ⟨hcaller, hrest⟩ := (typing_cons _ _ _ _).mp hv'
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hcaller
   obtain ⟨w, -, h'⟩ := return_prefix prog host m fr _ value st r s _ st' s' h
   simp only [returnTo, hpending] at h'
@@ -262,15 +262,15 @@ def DeliverKeeps (prog : Program) (host : Host ρ σ) (caller : Frame) (item : I
 theorem execTerminator_return_item (prog : Program) (host : Host ρ σ) (m : Machine)
     (fr caller : Frame) (rest : List Frame) (value : Option Operand) (copies : Array LaneCopy)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: caller :: rest } = none)
+    (hv : Typing prog st { frames := fr :: caller :: rest })
     (hpending : caller.pending = some ⟨.item, copies⟩)
     (hdeliver : ∀ v item items, caller.work = item :: items →
       DeliverKeeps prog host { caller with pending := none } item items v st r s)
     (h : runI (execTerminator prog host m fr (caller :: rest) (.return value)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
-  obtain ⟨-, hv'⟩ := (violation_cons _ _ _ _).mp hv
-  obtain ⟨-, hrest⟩ := (violation_cons _ _ _ _).mp hv'
+    Typing prog st' m' := by
+  obtain ⟨-, hv'⟩ := (typing_cons _ _ _ _).mp hv
+  obtain ⟨-, hrest⟩ := (typing_cons _ _ _ _).mp hv'
   obtain ⟨w, -, h'⟩ := return_prefix prog host m fr _ value st r s _ st' s' h
   simp only [returnTo, hpending] at h'
   split at h'
@@ -280,7 +280,7 @@ theorem execTerminator_return_item (prog : Program) (host : Host ρ σ) (m : Mac
     obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
     cases he
     obtain ⟨hext, hcells, hok⟩ := hdeliver w item items hwork _ _ _ _ h₁
-    exact violation_of_frameOk hok (violation_extend prog hext hcells _ hrest)
+    exact violation_of_frameOk hok (typing_extend prog hext hcells _ hrest)
   · exact absurd h' (runI_malformed_ne _ _ _ _ _ _ _)
 
 end Fe.Sem.Frames

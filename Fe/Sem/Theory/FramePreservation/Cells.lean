@@ -276,25 +276,31 @@ theorem cellViolation_none_iff (prog : Program) (st : InterpState) :
   · have : (st.tys.size != st.cells.size) = true := by simpa using hs
     simp [this, hs]
 
-/-- `Machine.violation` as propositions. -/
-theorem violation_none_iff (prog : Program) (st : InterpState) (m : Machine) :
-    Machine.violation prog st m = none ↔
-      CellsOk prog st ∧ ∀ fr ∈ m.frames, frameViolation prog st 1024 fr = none := by
-  simp [Machine.violation, List.findSome?_eq_none_iff, ← cellViolation_none_iff]
+/-- The typing part of `Machine.violation`: the store's check, and every frame without a
+    violation (the machine's shape, `frameShapeViolation` and the waiting callers, is apart). -/
+def Typing (prog : Program) (st : InterpState) (m : Machine) : Prop :=
+  CellsOk prog st ∧ ∀ fr ∈ m.frames, frameViolation prog st 1024 fr = none
 
-theorem violation_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : List Frame) :
-    Machine.violation prog st { frames := fr :: rest } = none ↔
-      frameViolation prog st 1024 fr = none ∧ Machine.violation prog st { frames := rest } = none := by
-  simp only [violation_none_iff, List.mem_cons, forall_eq_or_imp]
+/-- A machine without a violation has its typing part. -/
+theorem typing_of_violation (prog : Program) (st : InterpState) (m : Machine)
+    (h : Machine.violation prog st m = none) : Typing prog st m := by
+  unfold Machine.violation at h
+  simp only [Option.orElse_eq_orElse, Option.orElse_eq_or, Option.or_eq_none_iff,
+    List.findSome?_eq_none_iff] at h
+  obtain ⟨-, hc, -, -, hf⟩ := h
+  exact ⟨(cellViolation_none_iff _ _).mp hc, hf⟩
+
+theorem typing_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : List Frame) :
+    Typing prog st { frames := fr :: rest } ↔
+      frameViolation prog st 1024 fr = none ∧ Typing prog st { frames := rest } := by
+  simp only [Typing, List.mem_cons, forall_eq_or_imp]
   exact ⟨fun ⟨a, b, c⟩ => ⟨b, a, c⟩, fun ⟨b, a, c⟩ => ⟨a, b, c⟩⟩
 
-/-- A machine's frames stay without a violation when the store is extended; the store's own
-    check is the caller's. -/
-theorem violation_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
-    (hcells : CellsOk prog st') (m : Machine) (h : Machine.violation prog st m = none) :
-    Machine.violation prog st' m = none := by
-  rw [violation_none_iff] at h ⊢
-  exact ⟨hcells, fun fr hm => frameViolation_extend prog hc _ fr (h.2 fr hm)⟩
+/-- A machine's frames stay typed when the store is extended; the store's own check is the
+    caller's. -/
+theorem typing_extend (prog : Program) {st st' : InterpState} (hc : StoreExtend st st')
+    (hcells : CellsOk prog st') (m : Machine) (h : Typing prog st m) : Typing prog st' m :=
+  ⟨hcells, fun fr hm => frameViolation_extend prog hc _ fr (h.2 fr hm)⟩
 
 /-! ## The cell operations -/
 

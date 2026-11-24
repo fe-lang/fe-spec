@@ -72,9 +72,9 @@ theorem readCell' (id : Nat) (path : List CellStep) :
   unfold readCell
   refine bind' getThe' fun st => ?_
   split
-  · unfold expect; split
+  · split
     · exact pure' _
-    · exact throw' _
+    · split <;> exact throw' _
   · exact throw' _
   · exact throw' _
 
@@ -137,6 +137,14 @@ theorem runI_liftHost_fail_ne {α : Type} (f : Exit σ) (st st' : InterpState) (
     Option.bind, StateT.lift, ExceptT.lift, liftM, monadLift, MonadLift.monadLift,
     MonadExcept.throw]
 
+theorem runI_throw_ne'_ {α : Type} (e : SpecError) (st st' : InterpState) (r : ρ) (s s' : σ)
+    (a : α) : runI (throwThe SpecError e : InterpM ρ σ α) st r s ≠ some (.ok (.ok (a, st'), s')) :=
+  fun h => by
+    obtain ⟨-, -⟩ := StateFree.throw' (ρ := ρ) (σ := σ) (α := α) e _ _ _ _ _ _ h
+    simp [runI, throwThe, MonadExceptOf.throw, StateT.run, ExceptT.run, ReaderT.run, StateT.lift,
+      ExceptT.mk, pure, ReaderT.pure, StateT.pure, ExceptT.pure, bind, StateT.bind, ExceptT.bind,
+      ExceptT.bindCont, ReaderT.bind, Option.bind, throw, liftM, monadLift, MonadLift.monadLift] at h
+
 theorem runI_malformed_ne {α : Type} (w : String) (st st' : InterpState) (r : ρ) (s s' : σ)
     (a : α) : runI (malformed w : InterpM ρ σ α) st r s ≠ some (.ok (.ok (a, st'), s')) := by
   intro h
@@ -157,18 +165,18 @@ theorem runI_expectSome {α : Type} (w : String) (o : Option α) (st st' : Inter
 /-- A frame without a violation on a stack without one. -/
 theorem violation_of_frameOk {prog : Program} {cells : InterpState} {fr : Frame}
     {rest : List Frame} (hfr : FrameOk prog cells 1023 fr)
-    (hrest : Machine.violation prog cells { frames := rest } = none) :
-    Machine.violation prog cells { frames := fr :: rest } = none :=
-  (violation_cons _ _ _ _).mpr ⟨(frameViolation_succ_none_iff _ _ _ _).mpr hfr, hrest⟩
+    (hrest : Typing prog cells { frames := rest }) :
+    Typing prog cells { frames := fr :: rest } :=
+  (typing_cons _ _ _ _).mpr ⟨(frameViolation_succ_none_iff _ _ _ _).mpr hfr, hrest⟩
 
 /-- The machine after a jump of the innermost frame. -/
 theorem jump_violation (prog : Program) (fr : Frame) (rest : List Frame) (target : Successor)
     (st : InterpState) (r : ρ) (s : σ) (fr' : Frame) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: rest } = none)
+    (hv : Typing prog st { frames := fr :: rest })
     (hsucc : SuccessorTyped fr.body target)
     (h : runI (jump fr target) st r s = some (.ok (.ok (fr', st'), s'))) :
-    Machine.violation prog st' { frames := fr' :: rest } = none := by
-  obtain ⟨hfr, hrest⟩ := (violation_cons _ _ _ _).mp hv
+    Typing prog st' { frames := fr' :: rest } := by
+  obtain ⟨hfr, hrest⟩ := (typing_cons _ _ _ _).mp hv
   rw [show (1024 : Nat) = 1023 + 1 from rfl, frameViolation_succ_none_iff] at hfr
   obtain ⟨hok, -, -, -, -, -, rfl, -⟩ := jump_frameOk prog _ fr target st r s fr' st' s' st hfr hsucc h
   exact violation_of_frameOk hok hrest
@@ -176,11 +184,11 @@ theorem jump_violation (prog : Program) (fr : Frame) (rest : List Frame) (target
 theorem execTerminator_goto (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (target : Successor) (st : InterpState) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: rest } = none)
+    (hv : Typing prog st { frames := fr :: rest })
     (hsucc : SuccessorTyped fr.body target)
     (h : runI (execTerminator prog host m fr rest (.goto target)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
+    Typing prog st' m' := by
   simp only [execTerminator] at h
   obtain ⟨fr', st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain ⟨he, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
@@ -190,11 +198,11 @@ theorem execTerminator_goto (prog : Program) (host : Host ρ σ) (m : Machine) (
 theorem execTerminator_branch (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (cond : Operand) (t e : Successor) (st : InterpState) (r : ρ) (s : σ)
     (m' : Machine) (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: rest } = none)
+    (hv : Typing prog st { frames := fr :: rest })
     (ht : SuccessorTyped fr.body t) (he : SuccessorTyped fr.body e)
     (h : runI (execTerminator prog host m fr rest (.branch cond t e)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
+    Typing prog st' m' := by
   simp only [execTerminator] at h
   obtain ⟨c, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain ⟨-, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h₁
@@ -210,18 +218,20 @@ theorem execTerminator_matchEnum (prog : Program) (host : Host ρ σ) (m : Machi
     (rest : List Frame) (value : Operand) (enumTy : TypeId) (cases : Array MatchCase)
     (dflt : Option Successor) (st : InterpState) (r : ρ) (s : σ) (m' : Machine)
     (st' : InterpState) (s' : σ)
-    (hv : Machine.violation prog st { frames := fr :: rest } = none)
+    (hv : Typing prog st { frames := fr :: rest })
     (hcases : ∀ c ∈ cases, SuccessorTyped fr.body c.target)
     (hdefault : ∀ d, dflt = some d → SuccessorTyped fr.body d)
     (h : runI (execTerminator prog host m fr rest (.matchEnum value enumTy cases dflt)) st r s =
       some (.ok (.ok (.inl m', st'), s'))) :
-    Machine.violation prog st' m' = none := by
+    Typing prog st' m' := by
   simp only [execTerminator] at h
   obtain ⟨tag, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain rfl := enumTag_keepsCells prog host fr value _ _ _ _ _ _ h₁
-  obtain ⟨target, st₂, s₂, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
-  obtain ⟨ht, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₃
-  obtain ⟨fr', st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₄
+  split at h₂
+  rotate_left
+  · exact absurd h₂ (runI_throw_ne'_ _ _ _ _ _ _ _)
+  rename_i target ht
+  obtain ⟨fr', st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
   obtain ⟨heq, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₆
   cases heq
   refine jump_violation prog fr rest target _ r _ fr' _ _ hv ?_ h₅
@@ -252,6 +262,6 @@ theorem execTerminator_unreachable (prog : Program) (host : Host ρ σ) (m : Mac
     runI (execTerminator prog host m fr rest .unreachable) st r s ≠
       some (.ok (.ok (x, st'), s')) := by
   simp only [execTerminator]
-  exact runI_malformed_ne _ _ _ _ _ _ _
+  exact runI_throw_ne'_ _ _ _ _ _ _ _
 
 end Fe.Sem.Frames

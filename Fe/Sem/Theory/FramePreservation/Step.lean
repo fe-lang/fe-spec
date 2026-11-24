@@ -6,7 +6,7 @@ import Fe.Sem.Theory.FramePreservation.Check
 
 `step` at a frame with no work left and no statement left applies the flag updates before the
 terminator and runs `execTerminator` on the frame it gets (`step_at_terminator`); the flags are
-no part of the invariant (`frameViolation_withFlags`, `violation_withFlags`), so the theorems of
+no part of the invariant (`frameViolation_withFlags`, `typing_withFlags`), so the theorems of
 `Terminators`, `Return` and `Sessions` apply to that frame.
 -/
 
@@ -27,12 +27,12 @@ theorem frameViolation_withFlags (prog : Program) (cells : InterpState) (n : Nat
     rw [frameViolation_succ_none_iff] at h ⊢
     exact h.withFlags flags
 
-theorem violation_withFlags (prog : Program) (cells : InterpState) (fr : Frame)
+theorem typing_withFlags (prog : Program) (cells : InterpState) (fr : Frame)
     (rest : List Frame) (flags : Array Bool)
-    (h : Machine.violation prog cells { frames := fr :: rest } = none) :
-    Machine.violation prog cells { frames := { fr with flags } :: rest } = none := by
-  obtain ⟨h₁, h₂⟩ := (violation_cons _ _ _ _).mp h
-  exact (violation_cons _ _ _ _).mpr ⟨frameViolation_withFlags _ _ _ _ _ h₁, h₂⟩
+    (h : Typing prog cells { frames := fr :: rest }) :
+    Typing prog cells { frames := { fr with flags } :: rest } := by
+  obtain ⟨h₁, h₂⟩ := (typing_cons _ _ _ _).mp h
+  exact (typing_cons _ _ _ _).mpr ⟨frameViolation_withFlags _ _ _ _ _ h₁, h₂⟩
 
 /-- `step` at a terminator. -/
 theorem step_at_terminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
