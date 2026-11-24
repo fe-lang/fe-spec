@@ -26,16 +26,17 @@ theorem mem_workCopies (c : LaneCopy) :
 /-- Each item of `new` holds only values, references and lane copies that `item` holds. -/
 def Covered (prog : Program) (fr : Frame) (item : Item) (new : List Item) : Prop :=
   ∀ i ∈ new, (∀ p ∈ itemValues prog fr i, p ∈ itemValues prog fr item) ∧
-    (∀ p ∈ itemRefs i, p ∈ itemRefs prog item) ∧ (∀ c ∈ itemCopies i, c ∈ itemCopies item)
+    (∀ p ∈ itemRefs prog i, p ∈ itemRefs prog item) ∧ (∀ c ∈ itemCopies i, c ∈ itemCopies item)
 
 /-- An item that holds nothing the invariant types. -/
 def Inert (prog : Program) (fr : Frame) (i : Item) : Prop :=
-  itemValues prog fr i = [] ∧ itemRefs prog i = [] ∧ itemCopies i = #[]
+  itemValues prog fr i = [] ∧ itemRefs prog i = [] ∧ itemCopies i = #[] ∧ i.waits = false ∧
+    gotOk i = true
 
 theorem covered_of_inert {prog : Program} {fr : Frame} {item : Item} {new : List Item}
     (h : ∀ i ∈ new, Inert prog fr i) : Covered prog fr item new := by
   intro i hi
-  obtain ⟨h1, h2, h3⟩ := h i hi
+  obtain ⟨h1, h2, h3, -⟩ := h i hi
   refine ⟨?_, ?_, ?_⟩ <;> simp [h1, h2, h3]
 
 /-- The innermost frame with its next work item replaced by items it covers. -/
@@ -66,22 +67,42 @@ theorem frameOk_replace {prog : Program} {st : InterpState} {fuel : Nat}
 theorem violation_replace {prog : Program} {st : InterpState} {m : Machine}
     {fr : Frame} {rest : List Frame} {item : Item} {items new : List Item}
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
-    (hwork : fr.work = item :: items) (hnew : Covered prog fr item new) :
+    (hwork : fr.work = item :: items) (hnew : Covered prog fr item new)
+    (hgot : ∀ i ∈ new, gotOk i = true) (hwait : ∀ i ∈ new, i.waits = false)
+    (hws : WorkShape fr.work) (hcall : ∀ f args, item ≠ .call f args) :
     Machine.violation prog st { m with frames := { fr with work := new ++ items } :: rest } = none :=
-  violation_top hviol hm _ (frameOk_replace hwork hnew)
+  violation_top hviol hm _ (frameOk_replace hwork hnew) fun h => frameShape_work h _ (fun i hi => by
+    rcases List.mem_append.1 hi with hi | hi
+    · exact hgot i hi
+    · have := h.got
+      rw [hwork] at this
+      exact this i (List.mem_cons_of_mem _ hi)) (by
+    cases new with
+    | nil => rw [hwork] at hws; exact hws.head hcall
+    | cons x new => simp [hwait x List.mem_cons_self])
+
+/-- `violation_replace` for items that hold nothing. -/
+theorem violation_replace_inert {prog : Program} {st : InterpState} {m : Machine}
+    {fr : Frame} {rest : List Frame} {item : Item} {items new : List Item}
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
+    (hwork : fr.work = item :: items) (hnew : ∀ i ∈ new, Inert prog fr i)
+    (hws : WorkShape fr.work) (hcall : ∀ f args, item ≠ .call f args) :
+    Machine.violation prog st { m with frames := { fr with work := new ++ items } :: rest } = none :=
+  violation_replace hviol hm hwork (covered_of_inert hnew) (fun i hi => (hnew i hi).2.2.2.2)
+    (fun i hi => (hnew i hi).2.2.2.1) hws hcall
 
 theorem stepWork_dropPart_nil (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (part : DropPartWork) (items : List Item) (hchecks : part.checks = [])
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
-    (hwork : fr.work = .dropPart part :: items)
+    (hwork : fr.work = .dropPart part :: items) (hws : WorkShape fr.work)
     (hrun : RunsTo (stepWork prog host m fr rest (.dropPart part) items) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
   simp only [stepWork, hchecks] at hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrun
-  exact violation_replace (new := [_]) hviol hm hwork
-    (covered_of_inert fun i hi => by
-      simp only [List.mem_singleton] at hi; subst hi; exact ⟨rfl, rfl, rfl⟩)
+  exact violation_replace_inert (new := [_]) hviol hm hwork
+    (fun i hi => by
+      simp only [List.mem_singleton] at hi; subst hi; exact ⟨rfl, rfl, rfl, rfl, rfl⟩) hws (by simp)
 
 theorem spec_list_foldlM {α β : Type} (f : β → α → InterpM ρ σ β)
     (hf : ∀ b a, Spec (f b a) fun _ => True) :
@@ -121,7 +142,7 @@ theorem spec_afterDropRead (prog : Program) (fr : Frame) (read : DropRead) (got 
     refine spec_bind htag fun t _ => spec_pure _ ?_
     intro i hi
     split at hi
-    · simp only [List.mem_singleton] at hi; subst hi; exact ⟨rfl, rfl, rfl⟩
+    · simp only [List.mem_singleton] at hi; subst hi; exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · simp at hi
   | call drop => exact absurd rfl (hread drop)
   | fields src path ty =>
@@ -131,7 +152,7 @@ theorem spec_afterDropRead (prog : Program) (fr : Frame) (read : DropRead) (got 
       intro i hi
       simp only [List.mem_map] at hi
       obtain ⟨_, _, rfl⟩ := hi
-      exact ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, rfl, rfl, rfl⟩
     · exact spec_malformed _
 
 theorem spec_readForDrop_value (prog : Program) (fr : Frame) (v : Value) (path : List Step)
@@ -149,7 +170,7 @@ theorem stepWork_dropPart_value (prog : Program) (host : Host ρ σ) (m : Machin
     (hchecks : part.checks = (len, variant, ty) :: checks)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
-    (hwork : fr.work = .dropPart part :: items)
+    (hwork : fr.work = .dropPart part :: items) (hws : WorkShape fr.work)
     (hrun : RunsTo (stepWork prog host m fr rest (.dropPart part) items) st r s m' st' s') :
     Machine.violation prog st' m' = none := by
   simp only [stepWork, hchecks, hsrc] at hrun
@@ -157,7 +178,7 @@ theorem stepWork_dropPart_value (prog : Program) (host : Host ρ σ) (m : Machin
   obtain ⟨rfl, rfl, rfl, hinert⟩ := spec_readForDrop_value prog fr v _ ty _
     (fun _ h => by cases h) _ _ _ _ _ _ h₁
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
-  exact violation_replace hviol hm hwork (covered_of_inert hinert)
+  exact violation_replace_inert hviol hm hwork hinert hws (by simp)
 
 /-- `destroy` of a part of a dropped value, unless the part is passed to its type's destructor. -/
 theorem stepWork_destroy_value (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
@@ -166,7 +187,7 @@ theorem stepWork_destroy_value (prog : Program) (host : Host ρ σ) (m : Machine
     (hnocall : ∀ info, prog.types[ty]? = some info → info.dropImpl = none ∨ fieldWise = true)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
-    (hwork : fr.work = .destroy (.value v) path ty fieldWise :: items)
+    (hwork : fr.work = .destroy (.value v) path ty fieldWise :: items) (hws : WorkShape fr.work)
     (hrun : RunsTo (stepWork prog host m fr rest (.destroy (.value v) path ty fieldWise) items) st r s
       m' st' s') :
     Machine.violation prog st' m' = none := by
@@ -183,12 +204,12 @@ theorem stepWork_destroy_value (prog : Program) (host : Host ρ σ) (m : Machine
     obtain ⟨⟨work, fr₁⟩, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ hr
     obtain ⟨rfl, rfl, rfl, hinert⟩ := hx _ _ _ _ _ _ h₂
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
-    exact violation_replace hviol hm hwork (covered_of_inert hinert)
+    exact violation_replace_inert hviol hm hwork hinert hws (by simp)
   have destroys : ∀ (l : List Item), (∀ i ∈ l, ∃ src p t, i = .destroy src p t false) →
       ∀ i ∈ l, Inert prog fr i := by
     intro l hl i hi
     obtain ⟨_, _, _, rfl⟩ := hl i hi
-    exact ⟨rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
   split at h₂
   · exact finish _ (spec_pure _ ⟨rfl, by simp⟩) h₂
   · split at h₂
@@ -237,7 +258,7 @@ theorem stepWork_dropParts_cons (prog : Program) (host : Host ρ σ) (m : Machin
     (fieldWise : Bool) (items : List Item)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
-    (hwork : fr.work = .dropParts src ty (part :: parts) fieldWise :: items)
+    (hwork : fr.work = .dropParts src ty (part :: parts) fieldWise :: items) (hws : WorkShape fr.work)
     (hrun : RunsTo (stepWork prog host m fr rest (.dropParts src ty (part :: parts) fieldWise) items)
       st r s m' st' s') :
     Machine.violation prog st' m' = none := by
@@ -271,6 +292,7 @@ theorem stepWork_dropParts_cons (prog : Program) (host : Host ρ σ) (m : Machin
         by simp [itemCopies]⟩
   rw [show ∀ (a : List Item) b c, a ++ b :: c = (a ++ [b]) ++ c from by simp]
   exact violation_replace hviol hm hwork (hcov _)
+    (by cases flagged <;> simp [gotOk]) (by cases flagged <;> simp [Item.waits]) hws (by simp)
 
 end Fe.Sem
 
@@ -283,7 +305,7 @@ variable {ρ σ : Type}
 /-- The frame with its work replaced by items whose values and references are typed, and which
     hold no lane copy. -/
 theorem frameOk_set_work {prog : Program} {st : InterpState} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog st fuel fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog st fr i)
+    (h : FrameOk prog st fuel fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog st.tys fr i)
     (hcopies : ∀ i ∈ new, itemCopies i = #[]) : FrameOk prog st fuel { fr with work := new } := by
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
@@ -325,7 +347,8 @@ theorem statementWork_drop (prog : Program) (host : Host ρ σ) (m : Machine) (f
     obtain ⟨x, st₄, s₄, h₄, h₅⟩ := runI_bind _ _ _ _ _ _ _ _ h₄
     obtain ⟨hx, rfl, rfl⟩ := value_run _ _ _ _ _ _ _ _ h₄
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₅
-    refine violation_top hviol hm _ fun h => frameOk_set_work h _ ?_ ?_
+    refine violation_top hviol hm _ (fun h => frameOk_set_work h _ ?_ ?_)
+      fun h => frameShape_work h _ (by simp [GotOk, gotOk]) (by simp [Item.waits])
     · intro i hi
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
       rcases hi with rfl | rfl
@@ -338,7 +361,8 @@ theorem statementWork_drop (prog : Program) (host : Host ρ σ) (m : Machine) (f
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
       rcases hi with rfl | rfl <;> rfl
   · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
-    refine violation_top hviol hm _ fun h => frameOk_set_work h _ ?_ ?_
+    refine violation_top hviol hm _ (fun h => frameOk_set_work h _ ?_ ?_)
+      fun h => frameShape_work h _ (by simp [GotOk, gotOk]) (by simp [Item.waits])
     · intro i hi
       simp only [List.mem_cons, List.mem_nil_iff, or_false] at hi
       rcases hi with rfl | rfl <;> exact ⟨by simp [itemValues], by simp [itemRefs]⟩

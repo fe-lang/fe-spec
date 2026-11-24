@@ -108,6 +108,19 @@ theorem frameShape_work {inn : Bool} {fr : Frame} (h : FrameShape inn fr) (work 
     FrameShape inn { fr with work } :=
   ⟨h.env, h.roots, h.flags, h.block, h.located, hgot, fun _ => hhead⟩
 
+/-- A frame's shape survives putting non-empty work whose head waits for no call and that holds
+    no stray codec result in place of its next item. -/
+theorem frameShape_prepend {inn : Bool} {fr : Frame} {item : Item} {items : List Item}
+    (h : FrameShape inn fr) (hwork : fr.work = item :: items) (x : Item) (new : List Item)
+    (hgot : ∀ i ∈ x :: new, gotOk i = true) (hx : x.waits = false) :
+    FrameShape inn { fr with work := x :: new ++ items } := by
+  refine frameShape_work h _ (fun i hi => ?_) (by simp [hx])
+  rcases List.mem_append.1 hi with hi | hi
+  · exact hgot i hi
+  · have := h.got
+    rw [hwork] at this
+    exact this i (List.mem_cons_of_mem _ hi)
+
 theorem definedRoots_size (fr : Frame) (v : ValueId) (h : fr.roots.size = fr.body.roots.size) :
     (definedRoots fr v).size = fr.roots.size := by
   simp [definedRoots, h]

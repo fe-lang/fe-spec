@@ -58,8 +58,9 @@ theorem stepWork_walk_store_host (prog : Program) (host : Host ρ σ) (m : Machi
     obtain ⟨hw, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₅
     simp only [Prod.mk.injEq] at hw
     obtain ⟨rfl, rfl⟩ := hw
-    exact violation_top hviol hm _ fun h =>
-      frameOk_replace_item (new := .finish) hwork ⟨rfl, rfl, rfl⟩ h
+    exact violation_top hviol hm _
+      (fun h => frameOk_replace_item (new := .finish) hwork ⟨rfl, rfl, rfl⟩ h)
+      fun h => frameShape_prepend h hwork .finish [] (by simp [gotOk]) rfl
   | _ => exact absurd hhost id
 
 end Fe.Sem
@@ -108,7 +109,10 @@ theorem stepWork_storeBacks_host (prog : Program) (host : Host ρ σ) (m : Machi
   obtain ⟨u, st₄, s₄, h₄, h₅⟩ := runI_bind _ _ _ _ _ _ _ _ h₃
   obtain rfl := keepsCells_storeRef_host _ _ _ _ _ _ _ _ _ _ _ _ _ h₄
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₅
-  refine violation_top hviol hm _ fun h => ⟨h.env, h.roots, fun c hc => h.copies c ?_, ?_, h.sessions⟩
+  refine violation_top hviol hm _ (fun h => ⟨h.env, h.roots, fun c hc => h.copies c ?_, ?_, h.sessions⟩)
+    fun h => by
+      simpa using frameShape_prepend h hwork (.release copy) [.storeBacks copies]
+        (by simp [gotOk]) rfl
   · rw [mem_frameLaneCopies] at hc ⊢
     rw [hwork]
     simp only [List.nil_append, workCopies_cons, itemCopies, Array.mem_append] at hc ⊢
