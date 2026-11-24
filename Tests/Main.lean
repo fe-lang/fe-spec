@@ -1,4 +1,5 @@
 import Tests.Support
+import Tests.Load
 import Fe.Sem.Theory.MemAggregate
 
 /-!
@@ -1028,6 +1029,7 @@ def main : IO UInt32 := do
     malformedTests
     deepCastTests
     haltTests
-    layoutTests : TestM Unit).run {}
+    layoutTests
+    for (name, ok) in ← loadChecks do check name ok : TestM Unit).run {}
   IO.println s!"{results.passed} passed, {results.failed.size} failed"
   pure (if results.failed.isEmpty then 0 else 1)

@@ -37,6 +37,9 @@ This document is the hand-off for later phases. It is kept current with the code
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
 | `fixtures/*.json` | Serializer output, checked in (copies of `crates/lean-export/tests/golden/ir/*.json`). |
+| `Fe/IR/Load.lean` | `fe_program p from "x.json"`: a serialized program as Lean constants, with lookup lemmas (`fe_prog`). |
+| `Fe/Sem/Lemmas/*.lean`, `Fe/Sem/Partial.lean` | The proof library: monad, codec and machine lemmas (`fe_sem`), the symbolic-execution tactics, admissibility and `run_partial`. |
+| `FeSpecProofs/` | Lean library `FeSpecProofs` (not `Proofs`: EquiVM has a library of that name): the fixtures as constants (`FeSpecProofs/Programs/`) and correspondence theorems on a generic host. |
 
 No dependencies beyond Lean's own library.
 
@@ -447,6 +450,239 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 0 malformed, and 4 unsupported, all creations: the reference host knows no creation code
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
+
+## Proofs
+
+**What the capstone holds for.**  fe-spec branch `proofs` at the commit that carries this text
+(the merge of `main` `3451bc9` and of `proofs-entries` `dd7a593`); proofs repository branch
+`spec-capstone` at `d6c0f51` (`~/code/fe-equivm-proofs-capstone`, fe-spec as the path
+dependency `../fe-spec-proofs`); the fixtures serialized by Fe `ir-export` `6d058b7d6f`
+(`fixtures/fe.rev`); the bytecode compiled by Fe `fae8daa033` with Sonatina `1f042432`
+(`FeScalarStore.build.json`, `fe.pin`).
+
+### Programs as constants
+
+`fe_program scalarStore from "fixtures/scalar_store.json"` (in `FeSpecProofs/Programs/*.lean`) parses
+the file at elaboration time with the runtime reader (`Program.ofJson`) and adds, in the current
+namespace, one constant per type (`scalarStore.ty_i`), per function (`fn_i`), per body
+(`fn_i_body`) and per block (`fn_i_blk_j`), the contract plan, and `scalarStore : Program`
+assembled from them.  Every lookup lemma is `rfl`, checked by the kernel alone, and in the simp
+set `fe_prog`: `types[i]? = some ty_i`, `funcs[i]? = some fn_i`, `fn_i.kind = .body … fn_i_body`,
+the body's fields as literals, `fn_i_body.blocks[j]? = some fn_i_blk_j`, the blocks' fields, and
+`ty_i` and `contractPlan` unfolded to their literals (they are small, and `match` needs them).
+`ToExpr` is derived for every IR inductive, found from the IR modules, so new IR types and
+fields need no change here.  `lake test` checks that each loaded fixture equals what the runtime
+reader reads (`Tests/Load.lean`).
+
+### Stating a correspondence
+
+`InterpM.result m s := (fun r => r.map (·.1)) <$> (m.run s).run` is what `m` returns from
+interpreter state `s`, with the cells it made dropped.  A correspondence for function `f` of a
+loaded program `p` is
+
+```
+theorem f_spec (host : Host ρ σ) (a b : Int) (s : InterpState) :
+    (callFunc p host f #[.int a, .int b]).result s = (fun x => .ok (Value.int x)) <$> shallow a b
+```
+
+for **any** host and any interpreter state, with `shallow : Fe.M ρ σ Int` written by hand from
+the Fe source and checked against the exporter's golden model.  It is an equality of host
+computations, so every host operation the interpreter makes appears, in order, on the shallow
+side (`ScalarStore.get_spec`: one `host.sload 0`); a pure function's shallow side is pure.  It
+says the interpreter never gives up (`SpecError`) on these arguments.  Proved so far
+(`FeSpecProofs/`): `ints` `Narrow`; `enums` `Area` (a call and an enum match) and `Grow` (a local slot,
+a `mut` borrow of its payload); `loops` `Triangle` (`while` over local slots) and `Collatz`
+(`loop` with `break`, a call and an `Option` match per iteration); FeScalarStore's runtime
+dispatcher (`dispatch_spec`), both arms' whole entries through the standard library's ABI
+decode and `return_value` (`get_entry_spec`, `set_entry_spec`, composed in `runtime_spec`), the
+`init` entry (`init_entry_spec`), the bodies of the `get` and `set` arms, and a set followed by a
+get on any host with the storage laws (`set_then_get`, on `runM` from a state `StorageLaws`'
+`valid` holds in).  An entry theorem's right side has the
+entry's type, `Fe.M ρ σ (Except SpecError (Empty × InterpState))`, and is written polymorphically
+(`Shallow.getEntry host : Fe.M ρ σ α`), since an entry only halts or fails.
+
+Loops are equalities too, not partial correctness: the shallow loop is a `partial_fixpoint`
+like the golden model's, and the loop lemma (`Loops.loop_spec`, `collatz_loop`) is stated at the
+loop head for any SSA environment and proved by induction on the iterations left, unfolding
+`run` (`go_run`) on one side and the shallow loop's equation on the other.  Neither side's
+fixpoint induction is needed when the loop terminates on the arguments in question; for a loop
+that may not, `run_partial` (`Fe/Sem/Partial.lean`, from `run.fixpoint_induct` and
+`admissible_interp`) gives "every result `run` returns satisfies `Q`" from an invariant of
+machines that `step` keeps.
+
+### The tactic workflow
+
+`fe_simp [InterpM.result, callFunc]` enters the call; then `fe_run [facts]` steps the machine
+(`fe_step`: rewrite `run` once by `go_run`, resolve the block and statement with `fe_look`, then
+`fe_simp`, a `simp only` set of the interpreter's definitions, the `fe_sem` monad lemmas
+(`(m.run s).run` normal form: `go_bind`, `go_newCell`, …), array/list literal lemmas and
+numeral simprocs, plus three simprocs that decide closed conditions by evaluation) until no
+step applies: the run returned, or a step stopped at a condition on a symbolic value.  The user
+then case-splits (`by_cases h : 0 ≤ a + b ∧ a + b ≤ 255`) and continues with `fe_run [h]`;
+after a host operation the proof continues under it with `apply bind_congr; intro w`.
+`fe_run_to b` stops at the start of block `b`, a loop head, where the induction hypothesis
+applies.  The `facts` normalize what the interpreter computes to the shallow side's terms, e.g.
+`((x.fdiv 2 % 256).toNat &&& 15) % 256 = x / 2 % 16` for a `u8`, `Int.tdiv_eq_ediv_of_nonneg`.
+
+Costs (this machine, Lean 4.35.0, `lake env lean` of one module): loading a fixture 3–8 s,
+`.olean` 8.6–17 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `FeSpecProofs/Ints/Narrow`
+(5 branches × 13 statements) 9 s; `FeSpecProofs/Enums` (two arms, 7 branches) 28 s; `FeSpecProofs/Loops`
+(both loops, their arms) 48 s; `FeSpecProofs/ScalarStore` (dispatcher, the `get` entry's ~300 steps)
+100 s.  On `main` `3451bc9` (`lake build`, its imports built, on a machine shared with other
+builds, so these are upper bounds): `FeSpecProofs/Loops` 250 s, `FeSpecProofs/ScalarStore`
+(dispatcher, both entries, `set_then_get`) 190–210 s, `FeSpecProofs/ERC20Entries` 146 s,
+`FeSpecProofs/ERC20Bodies` 250 s; `FeSpecProofs/ScalarStoreInit` took 135 s on the `main` before
+`f61c6d0` (not re-timed).
+Writing a proof is mostly finding, at each stop, the fact or lemma the next step needs;
+an exploration of the `get` entry took 3–8 minutes per iteration.
+
+### What the kernel evaluates
+
+`run` is a `partial_fixpoint` (`Lean.Order.fix`, noncomputable), so a concrete run is evaluated
+through `runFuel`/`runBounded`, by `decide +kernel` on a `Bool` test of the outcome
+(`Meta`-level `decide` and `rfl` fail: they do not unfold the interpreter's irreducible
+definitions).  `FeSpecProofs/Kernel.lean` checks three fixture runs on the reference host:
+`narrow(10, 3)` of `ints` (under 0.5 s), `triangle(10)` of `loops` (1.7 s) and FeScalarStore's
+runtime entry on `get()` with 7 stored (2.2 s, was 6.6 s in the scratch copy before `main`'s
+codec refactor).
+
+### Provability requests
+
+Ranked by payoff.  Each is a change to `Fe/Sem/*` that the proofs need; none changes the
+semantics.  1–3 are on `main` (`5908f33`, `4d36219`, `502dd8c`).  What is left of them:
+`castValue` still gets no equation lemma from Lean (generating it exceeds the default
+heartbeat limit, which `maxHeartbeats` does not raise), so `castValue_int'` unfolds it through
+`Nat.brecOn`; splitting its fallback (the one-field product cases) into a separate definition
+would let Lean generate it.  `peelScalar`, `ofWord` and `castValue` at a numeral fuel still make
+`simp` unroll the fuel in the branch not taken, so `Fe/Sem/Lemmas/Machine.lean` keeps their
+equations at scalar types (`peelScalar_scalar`, `ofWord_scalar`, `castValue_int'`, side
+condition `scalarTy?`/`intTy?` decided by `simp`).  `intrinsic` is still unfolded by
+`dsimp only [intrinsic]`.
+
+1. **No array-literal patterns** (vault issue `fe-spec-array-literal-matches-block-simp`) (`Machine.lean`: `intrinsic`'s numeric arm `| .binary op, #[a, b]`,
+   `peelScalar`, `ofWord`, `castValue`, `deliver`'s `.agg #[.int at_, .int offset]`;
+   `Layout.lean`: `storeState`'s `#[x]`, `packedScalar`, `newtype?`).  Lean 4.35 generates no
+   equation lemmas for a `match` on an array literal ("failed to generate equality theorems for
+   `match` expression"), so `simp` fails as soon as it meets one of these definitions, and even
+   `.eq_def` cannot be made.  The proofs work around it by `dsimp only [intrinsic]` (which
+   reduces the match by evaluation) and hand-proved equations (`peelScalar_succ`,
+   `peelScalar_scalar`, `ofWord_scalar`, `castValue_int`, `storeState_int`, `storeBytes_int`,
+   by definitional unfolding).  Fix: match on `xs.toList` (`| [a, b] =>`) or test `xs.size`.
+   It cost the most time on FeScalarStore's entry: the ABI code calls intrinsics and casts at
+   every step, and each workaround lemma had to be found by a stuck proof.
+2. **`constValue` by structural recursion** (`Machine.lean`): a mutual `constValues : List
+   ConstValue → …` instead of `elems.attach.mapM` (well-founded).  It is the one definition that
+   keeps the kernel from evaluating concrete runs (`decide +kernel` then checks `get()` in 7 s).
+3. **Codec fuel** (`Layout.lean` `loadState`, `storeState`, `loadBytes`, `storeBytes`; `Machine`
+   `emptyValue`, `peelScalar`, `ofWord`, `castValue`, `zeroValue`): the fuel is the numeral
+   `prog.types.size + 1` for a loaded program, so `simp` unfolding one of them unrolls every
+   level of fuel in every arm, including those not taken (`maximum recursion depth`).  A proof
+   must use one-level lemmas instead.  Either recurse on the type's depth computed once per
+   program, or give each a separate definition for the scalar case that the recursive one calls.
+4. **`for` loops with `let mut`** in the codecs (`Layout.lean` `loadState`/`storeState`/
+   `loadBytes`/`storeBytes` for arrays, enums and structs): proofs over aggregates in contract
+   state or memory would need `forIn` lemmas; `List.foldlM`/`mapM` forms have `simp` lemmas.
+5. **`Frame.define` recomputes the roots** (`(fr.roots.zip fr.body.roots).map …`) at every
+   definition, which every step's `simp` must reduce over the body's roots; a per-body table of
+   the temporaries each value has would keep the step small.
+
+### On the EVM host: the bytecode refines the interpreter
+
+The capstone, in the proofs repository (branch `spec-capstone`, worktree
+`~/code/fe-equivm-proofs-capstone`, whose fe-spec path dependency is this branch,
+`../fe-spec-proofs`):
+
+```
+-- FeProofs/ScalarStore/SpecCorrect.lean
+theorem feScalarStoreRefinesSpec : RefinesOn .P1 feScalarStoreBytecode contract CalldataFits
+-- contract := { Exported.contract with runtime := specEntry (Fe.Sem.runtime scalarStore (specHost 0 [])) }
+theorem runtime_exits (I : ExecutionEnv) (w : World) (hmem : w.memory.size + 32 < UInt256.size)
+    (hfits : I.calldata.size < 2 ^ 64) :
+    ∃ f, (((Fe.Sem.runtime Fe.Proofs.scalarStore host).run {}).run).exec I w.reserved =
+      some (.error f)
+-- FeProofs/ScalarStore/SpecDeploy.lean
+theorem feScalarStoreDeployRefinesSpec :
+    RefinesDeploy .P1 feScalarStoreCreationBytecode feScalarStoreBytecode fullContract
+      (fun args => ∃ v : UInt256, args = ctorTail v)
+-- fullContract := { contract with init := fun _ => initM }, initM the interpreter's initEntry
+```
+
+The runtime bytecode of FeScalarStore refines fe-spec's interpreter of its serialized program on
+the EVM host at profile `P1` (exit kind, return data, accounts, logs and revert payloads: `P1` is
+the strongest profile `Fe/EVM/Refine.lean` has), on calldata below `2 ^ 64` bytes; its creation
+bytecode, with one ABI-encoded `uint256`, refines the interpreter's `initEntry` (from
+`init_entry_spec`, `FeSpecProofs/ScalarStoreInit.lean`).  All depend on `propext`,
+`Classical.choice` and `Quot.sound` only.
+
+The claim is the certificate together with `runtime_exits`.  `specEntry` makes a `SpecError`
+divergence, and `RefinesOn` admits a diverging model wherever the bytecode is `Exhausted`, so the
+certificate's type alone does not say that the interpreter never gives up; `runtime_exits`
+does: on every environment with `CalldataFits` the interpreter ends in a Fe exit.
+`specEntry`'s `reserve` (low memory grown to `0x60` bytes) is an EVM-host entry shim outside
+`Fe.Sem.runtime`, the one the exported entry starts with.  Memory is not compared (`EndsAs`):
+the interpreter allocates its return buffer in its own place.
+
+`CalldataFits` is load-bearing.  For calldata of `2 ^ 64` bytes or more the interpreter and the
+bytecode differ in both directions: the interpreter follows std's `downcast_truncate` of the
+calldata size to `u64` (`size % 2 ^ 64 < 36`, `set_entry_spec`), the bytecode checks the full
+size (`BadHead`: Sonatina removes the `trunc i64; zext i256` of the size under its calldata-size
+bound).  This is the known calldata-size assumption, not a new divergence.
+
+Route:
+
+1. `runtime_spec` (here, host-generic): the runtime entry as the host operations it makes.
+2. `SpecCorrect.lean`: at `specHost`, one `EndsAs` per branch (`get_endsAs`, `set_endsAs`,
+   `short_endsAs`, `noMatch_endsAs`) against the hand-written `Model.runtime`, using the model's
+   own lemmas (`runtime_get`, `runtime_set`, …) for its side; `runtime_endsAs` combines them.
+3. `RefinesOn.of_common` with the exported contract's `P1` certificate
+   (`Sonatina.feScalarStoreRefinesExportedP1`, through the Sonatina sidecar) and its
+   `Exported.runtime_endsAs`: both the interpreter and the exported entry end as `Model.runtime`
+   does, so the bytecode's agreement transfers (`Agrees.to_endsAs`, `Agrees.of_endsAs_common`).
+   Deployment the same way: `init_endsAs` against `Model.init`, with
+   `Sonatina.feScalarStoreDeployRefinesExportedP1` and `Exported.init_endsAs`.
+
+`Fe/EVM/SpecHostLemmas.lean` (proofs repository) is the reusable part: `specHost`'s operations as
+`rfl` equations (needed because `simp` cannot unfold `specHost`: its `messageCall` and
+`createAccount` match on array literals; the refactor is the same as for the interpreter, list
+patterns or size tests), `bytesNat_eq`, `natBytes_eq`, `readBytes_zero_32`, `selector_eq`,
+`calldataWord_eq`, `specEntry`, `specEntry_exits`, `Agrees.to_endsAs`,
+`Agrees.of_endsAs_common`, `RefinesOn.of_common`.
+
+Recipe for the next contract: load its JSON with `fe_program`; prove a host-generic
+`runtime_spec` (dispatcher plus one `…_entry_spec` per arm with `fe_run`) and `init_entry_spec`;
+at `specHost`, one `EndsAs` per branch against the contract's hand-written or exported model,
+rewriting with `runtime_spec` and the `SpecHostLemmas`; `runtime_endsAs` by the selector case
+split; one `RefinesOn.of_common` with the contract's existing certificate, and `runtime_exits`
+from `runtime_endsAs`, the model's termination and `specEntry_exits`.  FeScalarStore's took
+about 60 lines per arm.
+
+### Provenance (open trust item)
+
+The certificate is about `fixtures/scalar_store.json` and the bytes of the proofs repository's
+`runtime.hex`/`creation.hex` (with `FeScalarStore.sidecar.json`).  That they come from the same
+source and compiler is checked by the following, and not by a proof:
+
+* `FeProofs/ScalarStore/SpecSource.lean` (proofs repository, imported by `SpecDeploy.lean`)
+  fails the build unless its `FeScalarStore.fe` is byte-for-byte this repository's
+  `fixtures/scalar_store.fe`, the source the fixture was serialized from.
+* `scripts/sync-fixtures.sh` copies each fixture's source (`fixtures/<name>.fe`) with its JSON
+  and records the Fe checkout's commit in `fixtures/fe.rev` (now `6d058b7d6f`, branch
+  `ir-export`, whose golden JSON files equal all of `fixtures/*.json`).
+* The bytecode's compiler is named in `FeScalarStore.build.json` (Fe `fae8daa033`, Sonatina
+  `1f042432`, `fe.pin`), and the audit's `scripts/check_bytecode.sh` recompiles it there.
+
+So the source is checked to be one file; the serializer commit (`6d058b7d6f`) and the bytecode
+compiler commit (`fae8daa033`, an ancestor of it) are recorded but not checked to give the same
+lowering of it.
+
+### Not proved yet
+
+* `ints` `Signed`/`Mixed` (signed bit-level operations: the shallow side needs lemmas relating
+  `IntTy.wrap`/`shl` to readable formulas), `enums` `Half`, and anything with storage entries or
+  drops.
+* ERC20 beyond what `FeSpecProofs/ERC20*.lean` prove (the helper's `proofs-entries`, merged):
+  the `totalSupply()` entry, the dispatcher, and the bodies of `totalSupply`, `balanceOf` and
+  `allowance`; the other entries are not proved.
 
 ## Frontend obligations
 
