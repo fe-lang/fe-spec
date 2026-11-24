@@ -24,6 +24,8 @@ open Fe.IR Fe.Host
 inductive SpecError where
   | unsupported (what : String)
   | malformed (what : String)
+  /-- A frontend obligation (`Obligation`) broken. -/
+  | obligation (o : Obligation) (what : String)
   deriving Repr, BEq, Inhabited
 
 /-- The interpreter's state: the cells that hold frame-local roots, by number.  A cell holds
@@ -53,6 +55,8 @@ variable {m : Type → Type} [Monad m] [MonadExceptOf SpecError m]
 def unsupported (what : String) : m α := throwThe SpecError (.unsupported what)
 
 def malformed (what : String) : m α := throwThe SpecError (.malformed what)
+
+def obligation (o : Obligation) (what : String) : m α := throwThe SpecError (.obligation o what)
 
 /-- A step that a well-formed program always makes. -/
 def expect (e : Except String α) : m α :=
@@ -86,8 +90,13 @@ def newCell (ty : TypeId) (v : Option Value) : InterpM ρ σ Nat := do
 
 def readCell (id : Nat) (path : List CellStep) : InterpM ρ σ Value := do
   match (← getThe InterpState).cells[id]? with
-  | some (some v) => expect (v.get path)
-  | some none => malformed s!"read of cell {id} before it is initialized"
+  | some (some v) =>
+    match v.get path with
+    | .ok x => pure x
+    | .error what => match v.pathFault path with
+      | some o => obligation o what
+      | none => malformed what
+  | some none => obligation .uninitializedRead s!"read of cell {id} before it is initialized"
   | none => malformed s!"no cell {id}"
 
 /-- Write `x` at `path` of cell `id`.  A cell that holds nothing yet takes only a whole
@@ -99,11 +108,14 @@ def writeCell (id : Nat) (path : List CellStep) (x : Value) : InterpM ρ σ Unit
   if h : id < s.cells.size then
     match s.cells[id] with
     | some v =>
-      let v ← expect (v.set path x)
-      MonadStateOf.set { s with cells := s.cells.set id (some v) h }
+      match v.set path x with
+      | .ok w => MonadStateOf.set { s with cells := s.cells.set id (some w) h }
+      | .error what => match v.pathFault path with
+        | some o => obligation o what
+        | none => malformed what
     | none =>
       if path.isEmpty then MonadStateOf.set { s with cells := s.cells.set id (some x) h }
-      else malformed s!"write into a part of cell {id} before it is initialized"
+      else obligation .uninitializedRead s!"write into a part of cell {id} before it is initialized"
   else malformed s!"no cell {id}"
 
 end Fe.Sem

@@ -36,6 +36,7 @@ def classify {α : Type} : Outcome α → String
   | .exit .oob => "oob"
   | .spec (.unsupported what) => s!"unsupported({what})"
   | .spec (.malformed what) => s!"malformed({what})"
+  | .spec (.obligation o what) => s!"obligation({repr o}: {what})"
   | .diverged => "diverged-under-fuel"
 
 def fuel : Nat := 1000000

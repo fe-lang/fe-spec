@@ -656,6 +656,11 @@ example : (match exec (callFunc kernelProg Reference.host 0 #[]
   | .ok (.agg xs) _ => xs.size == 2
   | _ => false) = true := by decide +kernel
 
+def isObligation (o : Outcome α) (ob : Obligation) : Bool :=
+  match o with
+  | .spec (.obligation o' _) => o' == ob
+  | _ => false
+
 def malformedTests : TestM Unit := do
   let ret : Terminator := .return none
   let constant := fun (result : Nat) (c : ConstValue) =>
@@ -674,8 +679,8 @@ def malformedTests : TestM Unit := do
     #[.int 1]))
   check "an effect with no effect argument" (isMalformed (runMini
     (mini #[⟨#[], #[], ret⟩] 0 (roots := #[fieldProvider])) #[]))
-  check "a block end marked unreachable" (isMalformed (runMini
-    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]))
+  check "a block end marked unreachable is a frontend obligation" (isObligation (runMini
+    (mini #[⟨#[], #[], .unreachable⟩] 0) #[]) .unreachable)
   check "a constant out of its type's range" (isMalformed (runMini
     (mini #[⟨#[], #[constant 0 (.int 0 ⟨-1⟩)], ret⟩] 1) #[]))
   -- Definitions before uses (`checkDefinedBeforeUse`): v0 is a statement's result, v1 the
