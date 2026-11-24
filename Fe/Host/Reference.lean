@@ -8,7 +8,7 @@ import Fe.Host.Sha256
 A host in plain Lean, so that the package runs Fe programs on its own: flat byte memory that
 grows as `Fe/EVM/World.lean`'s does (an allocation is the next bytes at the end of memory, and
 memory never reaches `2 ^ 256` bytes: a run that would get there diverges), storage and
-transient storage as maps from slots to words, logs, a static-call flag that makes every state
+transient storage as maps from slots to words (both modulo `2 ^ 256`), logs, a static-call flag that makes every state
 change fail with `Exit.static`, and the call's context.  Message calls go through a table of callee behaviours a test registers by address; an account
 it does not list behaves as one with no code (the call succeeds with no return data).  The
 identity (4) and SHA-256 (2) precompiles answer as the EVM's do.  It makes no creations and no
@@ -110,10 +110,13 @@ def host : Host Env World where
     else Fe.M.diverge
   memRead addr len := do pure (readPadded (← get).memory addr len)
   memWrite addr data := modify fun w => { w with memory := write w.memory addr data }
-  sload slot := do pure (lookup (← get).storage slot)
-  sstore slot value := changing fun w => { w with storage := insert w.storage slot value }
-  tload slot := do pure (lookup (← get).transient slot)
-  tstore slot value := changing fun w => { w with transient := insert w.transient slot value }
+  -- Slots and words are 256-bit, as the EVM's.
+  sload slot := do pure (lookup (← get).storage (slot % 2 ^ 256))
+  sstore slot value := changing fun w =>
+    { w with storage := insert w.storage (slot % 2 ^ 256) (value % 2 ^ 256) }
+  tload slot := do pure (lookup (← get).transient (slot % 2 ^ 256))
+  tstore slot value := changing fun w =>
+    { w with transient := insert w.transient (slot % 2 ^ 256) (value % 2 ^ 256) }
   callDataRead offset len := do pure (readPadded (← read).calldata offset len)
   codeRead offset len := do pure (readPadded (← read).code offset len)
   returnDataRead offset len := do
