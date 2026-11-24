@@ -270,10 +270,11 @@ def projectValue (fr : Frame) (v : Value) (step : Step) : InterpM ρ σ Value :=
   | .agg fields, .field i => expectSome s!"no field {i}" fields[i]?
   | .variant idx fields, .variantField variant i =>
     if idx == variant then expectSome s!"no field {i} of variant {variant}" fields[i]?
-    else malformed s!"a value of variant {idx} projected as variant {variant}"
+    else obligation .wrongVariant s!"a value of variant {idx} projected as variant {variant}"
   | .agg elems, .index index => do
     let i ← indexValue index
-    expectSome s!"no element {i}" elems[i]?
+    let some e := elems[i]? | obligation .indexOutOfRange s!"no element {i}"
+    pure e
   | _, .entry _ => unsupported "entry of a value"
   | v, step => malformed s!"step {repr step} of {repr v}"
 where
@@ -486,10 +487,11 @@ def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
         | fuel + 1 => do pure (.agg #[← ofWord prog fuel field w])
       | none => malformed s!"word as {info.name}"
 
-/-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
-    or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
-    its field. -/
-def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
+/-- A scalar cast of a scalar `v` of type `from_` into `to` or a one-field product around it: an
+    integer is kept if the target has it and wrapped otherwise; a `bool` is 0 or 1, and an
+    integer cast to `bool` is whether it is nonzero; a one-field target wraps the cast of its
+    field. -/
+def castWrap (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
   | fuel, from_, to, v => do
     let fromInfo ← typeInfo prog from_
     let toInfo ← typeInfo prog to
@@ -502,16 +504,20 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .int .., .string _, .int n => pure (.word (n % (wordMod : Int)).toNat)
     | .string _, .string _, v => pure v
     | _, _, v =>
-      match v.single?, oneField fromInfo, oneField toInfo with
-      | some x, some field, _ =>
+      match v.single?, oneField toInfo with
+      | none, some field =>
         match fuel with
         | 0 => malformed "type nesting"
-        | fuel + 1 => castValue prog fuel field to x
-      | none, _, some field =>
-        match fuel with
-        | 0 => malformed "type nesting"
-        | fuel + 1 => do pure (.agg #[← castValue prog fuel from_ field v])
-      | _, _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+        | fuel + 1 => do pure (.agg #[← castWrap prog fuel from_ field v])
+      | _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
+
+/-- A scalar cast: the source's one-field products peeled off (`peelScalar`), then the scalar
+    cast into the target (`castWrap`).  The two passes each have their own fuel, so a cast
+    between newtype chains needs no more than the type table's depth of either. -/
+def castValue (prog : Program) (fuel : Nat) (from_ to : TypeId) (v : Value) :
+    InterpM ρ σ Value := do
+  let (from_, v) ← peelScalar prog fuel from_ v
+  castWrap prog fuel from_ to v
 
 /-- The zero of a type: the value a cleared place holds (`Clearable`). -/
 def zeroValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
@@ -1107,7 +1113,7 @@ def effectLocated (prog : Program) (host : Host ρ σ) (fr : Frame) (call : Call
     still open would be one never ended. -/
 def holdBorrow (fr : Frame) (result : ValueId) (copy : LaneCopy) : InterpM ρ σ Frame :=
   if fr.borrows.any (·.1 == result) then
-    malformed s!"f{fr.func}: a borrow of v{result} opened while one is open"
+    obligation .accessDiscipline s!"f{fr.func}: a borrow of v{result} opened while one is open"
   else pure { fr with borrows := fr.borrows.push (result, copy) }
 
 /-- The items after a place is located at `r`, for `then_`. -/
@@ -1401,12 +1407,12 @@ def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Fram
     pure (.inl { m with frames := (← jump fr (if b then thenTarget else elseTarget)) :: rest })
   | .matchEnum value _ cases default => do
     let tag ← enumTag prog host fr value
-    let target ← expectSome s!"no case for variant {tag}"
-      ((cases.find? (·.variant == tag)).map (·.target) <|> default)
+    let some target := (cases.find? (·.variant == tag)).map (·.target) <|> default
+      | obligation .inexhaustiveMatch s!"no case for variant {tag}"
     pure (.inl { m with frames := (← jump fr target) :: rest })
   | .fail (.assert (some msg)) => liftHost (Fe.M.revert (assertData msg))
   | .fail (.assert none) => liftHost (Fe.M.panic 0x01)
-  | .unreachable => malformed s!"f{fr.func} reached a block end marked unreachable"
+  | .unreachable => obligation .unreachable s!"f{fr.func} reached a block end marked unreachable"
   -- A projection grants `value` to its caller and suspends until the caller ends the session.
   -- The session it opens is the call's: a session of the same call still open would be one the
   -- caller never ended (`End` comes after the last use on every path).
@@ -1418,7 +1424,7 @@ def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Fram
       let some ⟨.define result, copies⟩ := caller.pending
         | malformed "a yield to a frame that made no call"
       if caller.sessions.any (·.1 == result) then
-        malformed s!"f{caller.func}: a session of v{result} opened while one is open"
+        obligation .accessDiscipline s!"f{caller.func}: a session of v{result} opened while one is open"
       let suspended ← jump fr resume
       let caller := { caller with
         pending := none, sessions := caller.sessions.push (result, suspended, copies) }
@@ -1426,7 +1432,7 @@ def execTerminator (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Fram
   -- Every access a body opens ends before it returns (`End` after the last use on each path).
   | .return value => do
     if !fr.sessions.isEmpty || !fr.borrows.isEmpty then
-      malformed s!"f{fr.func} returns with an access still open"
+      obligation .accessDiscipline s!"f{fr.func} returns with an access still open"
     let v ← match value with
       | some operand => fr.value operand.value
       | none => pure unitValue

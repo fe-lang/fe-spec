@@ -46,8 +46,10 @@ theorem writeCell_inv (id : Nat) (path : List CellStep) (x : Value) (st st' : In
   · rename_i hid
     split at h
     · rename_i v hv
-      obtain ⟨w, st₁, s₁, hw, hset⟩ := runI_bind _ _ _ _ _ _ _ _ h
-      obtain ⟨hw', rfl, rfl⟩ := runI_expect _ _ _ _ _ _ _ hw
+      split at h
+      case h_2 => split at h <;> exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+      rename_i w hw'
+      have hset := h
       rw [runI_set] at hset
       simp only [Option.some.injEq, Except.ok.injEq, Prod.mk.injEq] at hset
       obtain ⟨⟨-, rfl⟩, rfl⟩ := hset
@@ -79,7 +81,7 @@ theorem readCell_eq (id : Nat) (path : List CellStep) (st : InterpState) (r : ρ
     runI (readCell id path : InterpM ρ σ Value) st r s = some (.ok (.ok (x, st), s)) := by
   unfold readCell
   rw [runI_bind_ok _ _ _ _ _ _ _ _ (runI_get st r s)]
-  simp only [hw, expect, hx]
+  simp only [hw, hx]
   rfl
 
 /-- Round-trip in a cell, through the functions the machine calls: a value stored where a cell
@@ -110,8 +112,11 @@ theorem storeRef_cell_frame (prog : Program) (host : Host ρ σ) (id : Nat) (pat
     rw [runI_bind_ok _ _ _ _ _ _ _ _ (runI_get st r _)] at hy
     split at hy
     · rename_i v hv
-      obtain ⟨hg, -, -⟩ := runI_expect _ _ _ _ _ _ _ hy
-      exact ⟨v, hv, hg⟩
+      split at hy
+      · rename_i y' hg
+        obtain ⟨rfl, -, -⟩ := runI_pure _ _ _ _ _ _ _ hy
+        exact ⟨v, hv, hg⟩
+      · split at hy <;> exact absurd hy (runI_throw_ne _ _ _ _ _ _ _)
     · exact absurd hy (runI_throw_ne _ _ _ _ _ _ _)
     · exact absurd hy (runI_throw_ne _ _ _ _ _ _ _)
   obtain ⟨v, hv, hg⟩ := hy'
