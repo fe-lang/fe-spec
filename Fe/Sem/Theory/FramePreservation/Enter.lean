@@ -745,4 +745,159 @@ theorem input_root_tail (prog : Program) (body : Body) (c0 cA : Array (Option Va
             fun y hyo => (hy y hyo).grow hg hW'⟩ }
   · exact absurd h (runI_malformed_ne _ _ _ _ _ _ _)
 
+theorem InputInv.c0_extend {prog : Program} {c0 : Array (Option Value)} {hi : Nat} {body : Body}
+    {rs : Array (Option Ref)} {cA : Array (Option Value)} {fr : Frame} {cells : Array (Option Value)}
+    (h : InputInv prog c0 hi body rs cA fr cells) (hc0 : CellsExtend c0 cA)
+    (hW : ∀ c, Written body rs c → c0.size ≤ c) : CellsExtend c0 cells := by
+  intro i o hi'
+  have hlt : i < c0.size := (Array.getElem?_eq_some_iff.mp hi').1
+  have hA := hc0 i o hi'
+  rw [h.grow.2 i (Array.getElem?_eq_some_iff.mp hA).1 (fun hw => by have := hW i hw; omega)]
+  exact hA
+
+/-- The raw value of a parameter input. -/
+theorem param_raw (prog : Program) (c0 : Array (Option Value)) (ty : TypeId) (arg : Value)
+    (hok : ArgOk prog c0 ty arg) : RawOk prog c0 a a ty arg := Or.inl ⟨rfl, hok⟩
+
+theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (args : Array Value)
+    (effects : Array (Nat × Ref)) (body : Body) (c0 cA : Array (Option Value))
+    (rs : Array (Option Ref)) (input : Input) (hin : input ∈ body.inputs)
+    (hW : ∀ c, Written body rs c → c0.size ≤ c ∧ c < cA.size)
+    (hinj : ∀ (i j c : Nat), rs[i]? = some (some (.cell c [])) → rs[j]? = some (some (.cell c [])) →
+      c0.size ≤ c → i = j)
+    (hc0 : CellsExtend c0 cA) (hargs : ArgsTyped prog c0 body args)
+    (heffs : EffectsTyped prog c0 body effects) (hload : LoadTyped prog host c0)
+    (hfresh : InputRootsFresh body)
+    (fr : Frame) (st : InterpState) (r : ρ) (s : σ) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (hinv : InputInv prog c0 cA.size body rs cA fr st.cells)
+    (h : runI (enterInput prog host name args effects body fr input) st r s =
+      some (.ok (.ok (fr', st'), s'))) :
+    InputInv prog c0 cA.size body rs cA fr' st'.cells := by
+  have hW' : ∀ c, Written body rs c → c < cA.size := fun c hc => (hW c hc).2
+  have hext0 := hinv.c0_extend hc0 (fun c hc => (hW c hc).1)
+  unfold enterInput at h
+  dsimp only at h
+  obtain ⟨kind, target⟩ := input
+  cases target with
+  | value value =>
+    cases kind with
+    | param index space sc =>
+      simp only at h
+      obtain ⟨ty, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+      simp only [Frame.valueTy] at h₁
+      obtain ⟨info, h₁', rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₁
+      obtain ⟨hi, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁'
+      rw [hinv.hbody] at hi
+      have hty : inputTy body ⟨InputKind.param index space sc, .value value⟩ = some info.ty := by simp [inputTy, hi]
+      have htail : body.values[value]?.map (·.ty) = some info.ty := by simp [hi]
+      obtain ⟨arg, st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+      obtain ⟨harg, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₅
+      have hok := hargs _ hin index space sc rfl _ hty arg harg
+      split at h₆
+      · rw [pure_bind] at h₆
+        exact input_value_tail prog body c0 cA rs hW' fr _ hinv _ _ value htail _ (Or.inl ⟨rfl, hok⟩) r _ fr' st' s' h₆
+      · rw [pure_bind] at h₆
+        exact input_value_tail prog body c0 cA rs hW' fr _ hinv _ _ value htail _ (Or.inl ⟨rfl, hok⟩) r _ fr' st' s' h₆
+      · rename_i rf _ _
+        obtain ⟨tinfo, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
+        obtain ⟨hinfo, rfl, rfl⟩ := typeInfo_run' _ _ _ _ _ _ _ _ h₇
+        split at h₈
+        · rename_i k target hk
+          obtain ⟨y, st₅, s₅, h₉, h₁₀⟩ := runI_bind _ _ _ _ _ _ _ _ h₈
+          obtain ⟨F, hF⟩ := typeFuel_succ' prog c0
+          have href : refHasType prog c0 F target rf = true := by
+            have : Typed prog c0 info.ty (.ref rf) := hok
+            unfold Typed at this
+            rw [hF] at this
+            obtain ⟨_, kind, _⟩ := tinfo
+            simp only at hk; subst hk
+            simpa [hasType, hinfo] using this
+          obtain ⟨rfl, hy⟩ := hload rf target F _ r _ y st₅ s₅ hext0 (by omega) href h₉
+          obtain ⟨c, st₆, s₆, h₁₁, h₁₂⟩ := runI_bind _ _ _ _ _ _ _ _ h₁₀
+          obtain ⟨rfl, hc, rfl⟩ := newCell_run _ _ _ _ _ _ _ h₁₁
+          rw [pure_bind] at h₁₂
+          exact input_value_tail prog body c0 cA rs hW' fr _ hinv _ _ value htail _ (Or.inr ⟨y, k, target, tinfo, rfl, hc, hinfo, hk, hy⟩) r _ fr' st' s' h₁₂
+        · exact absurd h₈ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
+      · rw [pure_bind] at h₆
+        exact input_value_tail prog body c0 cA rs hW' fr _ hinv _ _ value htail _ (Or.inl ⟨rfl, hok⟩) r _ fr' st' s' h₆
+    | effect provider =>
+      simp only at h
+      obtain ⟨ty, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+      simp only [Frame.valueTy] at h₁
+      obtain ⟨info, h₁', rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₁
+      obtain ⟨hi, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁'
+      rw [hinv.hbody] at hi
+      have hty : inputTy body ⟨InputKind.effect provider, .value value⟩ = some info.ty := by simp [inputTy, hi]
+      have htail : body.values[value]?.map (·.ty) = some info.ty := by simp [hi]
+      obtain ⟨ref, st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+      obtain ⟨hf, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₅
+      obtain ⟨p, hp, rfl⟩ : ∃ p, effects.find? (·.1 == provider) = some p ∧ p.2 = ref := by
+        cases hp : effects.find? (·.1 == provider) with
+        | none => simp [hp] at hf
+        | some p => simp [hp] at hf; exact ⟨p, rfl, hf⟩
+      have href := heffs.1 _ hin provider rfl _ hty p hp
+      obtain ⟨v, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
+      obtain ⟨rfl, hy⟩ := hload p.2 _ _ _ r _ v st₄ s₄ hext0 (Nat.le_refl _) href h₇
+      exact input_value_tail prog body c0 cA rs hW' fr _ hinv _ _ value htail _ (Or.inl ⟨rfl, argOk_of_typed hy⟩) r _ fr' st' s' h₈
+  | root root =>
+    cases kind with
+    | param index space sc =>
+      simp only at h
+      obtain ⟨ty, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+      obtain ⟨info, h₁', rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₁
+      obtain ⟨hi, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁'
+      have hty : inputTy body ⟨InputKind.param index space sc, .root root⟩ = some info.ty := by simp [inputTy, hi]
+      obtain ⟨info', hi', hslot⟩ := hfresh _ hin root rfl
+      rw [hi] at hi'
+      cases hi'
+      obtain ⟨arg, st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+      obtain ⟨harg, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₅
+      have hok := hargs _ hin index space sc rfl _ hty arg harg
+      split at h₆
+      · rw [pure_bind] at h₆
+        exact input_root_tail prog body c0 cA rs hW hinj fr _ hinv _ _ root info hi hslot rfl _ (Or.inl ⟨rfl, hok⟩) r _ fr' st' s' h₆
+      · rw [pure_bind] at h₆
+        exact input_root_tail prog body c0 cA rs hW hinj fr _ hinv _ _ root info hi hslot rfl _ (Or.inl ⟨rfl, hok⟩) r _ fr' st' s' h₆
+      · rename_i rf _ _
+        obtain ⟨tinfo, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
+        obtain ⟨hinfo, rfl, rfl⟩ := typeInfo_run' _ _ _ _ _ _ _ _ h₇
+        split at h₈
+        · rename_i k target hk
+          obtain ⟨y, st₅, s₅, h₉, h₁₀⟩ := runI_bind _ _ _ _ _ _ _ _ h₈
+          obtain ⟨F, hF⟩ := typeFuel_succ' prog c0
+          have href : refHasType prog c0 F target rf = true := by
+            have : Typed prog c0 info.ty (.ref rf) := hok
+            unfold Typed at this
+            rw [hF] at this
+            obtain ⟨_, kind, _⟩ := tinfo
+            simp only at hk; subst hk
+            simpa [hasType, hinfo] using this
+          obtain ⟨rfl, hy⟩ := hload rf target F _ r _ y st₅ s₅ hext0 (by omega) href h₉
+          obtain ⟨c, st₆, s₆, h₁₁, h₁₂⟩ := runI_bind _ _ _ _ _ _ _ _ h₁₀
+          obtain ⟨rfl, hc, rfl⟩ := newCell_run _ _ _ _ _ _ _ h₁₁
+          rw [pure_bind] at h₁₂
+          exact input_root_tail prog body c0 cA rs hW hinj fr _ hinv _ _ root info hi hslot rfl _ (Or.inr ⟨y, k, target, tinfo, rfl, hc, hinfo, hk, hy⟩) r _ fr' st' s' h₁₂
+        · exact absurd h₈ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
+      · rw [pure_bind] at h₆
+        exact input_root_tail prog body c0 cA rs hW hinj fr _ hinv _ _ root info hi hslot rfl _ (Or.inl ⟨rfl, hok⟩) r _ fr' st' s' h₆
+    | effect provider =>
+      simp only at h
+      obtain ⟨ty, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+      obtain ⟨info, h₁', rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₁
+      obtain ⟨hi, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁'
+      have hty : inputTy body ⟨InputKind.effect provider, .root root⟩ = some info.ty := by simp [inputTy, hi]
+      obtain ⟨info', hi', hslot⟩ := hfresh _ hin root rfl
+      rw [hi] at hi'
+      cases hi'
+      obtain ⟨ref, st₃, s₃, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+      obtain ⟨hf, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₅
+      obtain ⟨p, hp, rfl⟩ : ∃ p, effects.find? (·.1 == provider) = some p ∧ p.2 = ref := by
+        cases hp : effects.find? (·.1 == provider) with
+        | none => simp [hp] at hf
+        | some p => simp [hp] at hf; exact ⟨p, rfl, hf⟩
+      have href := heffs.1 _ hin provider rfl _ hty p hp
+      obtain ⟨v, st₄, s₄, h₇, h₈⟩ := runI_bind _ _ _ _ _ _ _ _ h₆
+      obtain ⟨rfl, hy⟩ := hload p.2 _ _ _ r _ v st₄ s₄ hext0 (Nat.le_refl _) href h₇
+      exact input_root_tail prog body c0 cA rs hW hinj fr _ hinv _ _ root info hi hslot rfl _ (Or.inl ⟨rfl, argOk_of_typed hy⟩) r _ fr' st' s' h₈
+
 end Fe.Sem
