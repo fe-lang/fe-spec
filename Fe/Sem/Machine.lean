@@ -420,22 +420,19 @@ def toWord (prog : Program) (ty : TypeId) (v : Value) : M Nat := do
   | (_, v) => malformed s!"word of {repr v}"
 
 /-- A host word as a value of `ty`. -/
-def ofWord (prog : Program) (ty : TypeId) (w : Nat) : M Value := do
-  let info ← typeInfo prog ty
-  match info.kind with
-  | .int bits signed => pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern w))
-  | .bool => pure (.bool (w != 0))
-  | .ptr .. => pure (.ptr w)
-  | .string _ => pure (.word w)
-  | _ =>
-    match fieldTys info with
-    | some #[field] => do pure (.agg #[← ofWord' field])
-    | _ => malformed s!"word as {info.name}"
-where
-  ofWord' (field : TypeId) : M Value := do
-    match (← typeInfo prog field).kind with
+def ofWord (prog : Program) : Nat → TypeId → Nat → M Value
+  | 0, _, _ => malformed "type nesting"
+  | fuel + 1, ty, w => do
+    let info ← typeInfo prog ty
+    match info.kind with
     | .int bits signed => pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern w))
-    | _ => malformed s!"word as a newtype of {field}"
+    | .bool => pure (.bool (w != 0))
+    | .ptr .. => pure (.ptr w)
+    | .string _ => pure (.word w)
+    | _ =>
+      match fieldTys info with
+      | some #[field] => do pure (.agg #[← ofWord prog fuel field w])
+      | _ => malformed s!"word as {info.name}"
 
 /-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
     or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
@@ -511,7 +508,7 @@ def dynStringLiteral (host : Host ρ σ) (bytes : List Nat) : M Value := do
   pure (.agg #[.ptr ptr, .int bytes.length, .int size])
 
 /-- The value of a constant. -/
-def constValue (prog : Program) : ConstValue → M Value
+def constValue (prog : Program) (host : Host ρ σ) : ConstValue → M Value
   | .unit => pure unitValue
   | .bool _ b => pure (.bool b)
   | .int ty n => do
@@ -532,11 +529,13 @@ def constValue (prog : Program) : ConstValue → M Value
     | .array _ len =>
       if bytes.length == len then pure (.agg (bytes.map fun (b : Nat) => Value.int (b : Int)).toArray)
       else malformed s!"byte array constant of {bytes.length} bytes for {info.name}"
-    | _ => unsupported s!"byte constant of type {info.name}"
+    | _ =>
+      if info.dynString then dynStringLiteral host bytes
+      else unsupported s!"byte constant of type {info.name}"
   | .tuple _ elems | .struct _ elems | .array _ elems => do
-    pure (.agg (← elems.attach.mapM fun ⟨e, _⟩ => constValue prog e))
+    pure (.agg (← elems.attach.mapM fun ⟨e, _⟩ => constValue prog host e))
   | .enum _ variant fields => do
-    pure (.variant variant (← fields.attach.mapM fun ⟨e, _⟩ => constValue prog e))
+    pure (.variant variant (← fields.attach.mapM fun ⟨e, _⟩ => constValue prog host e))
 
 def enumValue (prog : Program) (host : Host ρ σ) (fr : Frame) (operand : Operand) :
     M Value := do
@@ -590,7 +589,7 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
   let word := fun (i : Nat) => do
     toWord prog (← expectSome "builtin parameter" params[i]?)
       (← expectSome "builtin argument" args[i]?)
-  let res := fun (w : Nat) => ofWord prog result w
+  let res := fun (w : Nat) => ofWord prog (prog.types.size + 1) result w
   let mem := fun (addr len : Nat) => liftHost (host.memRead addr len)
   let param0 ← expectSome "parameter" (params[0]? <|> some result)
   match kind with
@@ -707,7 +706,7 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
       let .agg words ← expectSome "argument" args[0]? | malformed "keccak of no array of words"
       let bytes ← words.foldlM (init := ByteArray.empty) fun bytes w => do
         let .int n := w | malformed "keccak of a word that is no integer"
-        pure (bytes ++ natBytes n.toNat 32)
+        pure (bytes ++ natBytes (n % (wordMod : Int)).toNat 32)
       res (← liftHost (host.keccak256 bytes))
     -- An implementation-defined constant: whether the target destroys a value of the type.
     | .NeedsDrop => do
@@ -776,12 +775,10 @@ def evalExpr (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) :
   | .load .. | .borrow .. | .makeView .. => malformed "a place expression evaluated as a value"
   | .const constant =>
     match constant with
-    | .value (.bytes ty hex) | .description (.bytes ty hex) | .evidence (.bytes ty hex) => do
-      if (← typeInfo prog ty).dynString then pure (← dynStringLiteral host (← hexBytes hex), fr)
-      else pure (← constValue prog (.bytes ty hex), fr)
-    | .value v | .description v | .evidence v => pure (← constValue prog v, fr)
+    -- A `DynString` literal, here or inside an aggregate, is fresh memory.
+    | .value v | .description v | .evidence v => pure (← constValue prog host v, fr)
     -- A constant is the value the compiler evaluates it to.
-    | .ref _ _ (some v) => pure (← constValue prog v, fr)
+    | .ref _ _ (some v) => pure (← constValue prog host v, fr)
     | .ref func _ none => unsupported s!"constant f{func} the compiler does not evaluate"
     | _ => unsupported s!"constant {repr constant}"
   | .unary op value =>
