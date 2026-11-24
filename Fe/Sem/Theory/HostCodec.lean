@@ -46,6 +46,12 @@ theorem runI_liftHost {α : Type} (m : Fe.M ρ σ α) (st : InterpState) (r : ρ
 structure MemoryLaws (host : Host ρ σ) : Prop where
   memRead_memWrite : ∀ addr data r s s', runM (host.memWrite addr data) r s = some (.ok ((), s')) →
     runM (host.memRead addr data.size) r s' = some (.ok (data, s'))
+  /-- A write leaves every read of a range disjoint from the written one as it was. -/
+  memRead_memWrite_disjoint : ∀ addr data addr' len r s s' x,
+    addr' + len ≤ addr ∨ addr + data.size ≤ addr' →
+    runM (host.memWrite addr data) r s = some (.ok ((), s')) →
+    runM (host.memRead addr' len) r s = some (.ok (x, s)) →
+    runM (host.memRead addr' len) r s' = some (.ok (x, s'))
 
 theorem natBytes_size (n len : Nat) : (natBytes n len).size = len := by
   simp [natBytes, ByteArray.size]
@@ -129,7 +135,30 @@ theorem Reference.readPadded_write (bytes : ByteArray) (arr : Array UInt8) (offs
         have : (ByteArray.mk arr).size = arr.size := rfl
         omega
 
-/-- The reference host's memory reads give back what was written. -/
+/-- A write leaves a read of a disjoint range as it was. -/
+theorem Reference.readPadded_write_disjoint (bytes data : ByteArray) (offset addr len : Nat)
+    (hd : addr + len ≤ offset ∨ offset + data.size ≤ addr) :
+    Reference.readPadded (Reference.write bytes offset data) addr len =
+      Reference.readPadded bytes addr len := by
+  unfold Reference.readPadded
+  congr 1
+  apply Array.ext
+  · simp
+  · intro i h1 _
+    simp only [Array.size_map, List.size_toArray, List.length_range] at h1
+    simp only [Array.getElem_map, List.getElem_toArray, List.getElem_range]
+    unfold Reference.write
+    split
+    · rfl
+    · have hout : ¬ (offset ≤ addr + i ∧ addr + i < offset + data.data.size) := by
+        simp only [ByteArray.size] at hd; omega
+      simp only [ByteArray.size, ByteArray.getElem_eq_getElem_data, Array.size_ofFn,
+        Array.getElem_ofFn, hout, ↓reduceDIte]
+      by_cases hb : addr + i < bytes.data.size
+      · rw [dif_pos (by omega), dif_pos hb]
+      · rw [dif_neg hb]; split <;> rfl
+
+/-- The reference host's memory reads give back what was written, and leave disjoint ranges. -/
 theorem Reference.memoryLaws : MemoryLaws Reference.host where
   memRead_memWrite addr data r s s' h := by
     simp [runM, Reference.host, bind, ReaderT.bind, pure, ReaderT.pure, ReaderT.run, StateT.run,
@@ -140,6 +169,15 @@ theorem Reference.memoryLaws : MemoryLaws Reference.host where
     subst h
     cases data
     exact Reference.readPadded_write _ _ _
+  memRead_memWrite_disjoint addr data addr' len r s s' x hd h hx := by
+    simp [runM, Reference.host, bind, ReaderT.bind, pure, ReaderT.pure, ReaderT.run, StateT.run,
+      ExceptT.run, StateT.bind, ExceptT.bind, ExceptT.mk, ExceptT.bindCont, modify, modifyGet,
+      MonadStateOf.modifyGet, StateT.modifyGet, MonadState.modifyGet, get, getThe,
+      MonadStateOf.get, StateT.get, MonadState.get, liftM, monadLift, MonadLift.monadLift,
+      StateT.lift, ExceptT.lift, ExceptT.pure, StateT.pure, Option.bind] at h hx ⊢
+    subst h
+    rw [Reference.readPadded_write_disjoint _ _ _ _ _ hd]
+    exact hx
 
 /-- A run of `x >>= f` whose `x` succeeds is a run of `f` from where `x` left. -/
 theorem runI_bind_ok {α β : Type} (x : InterpM ρ σ α) (f : α → InterpM ρ σ β) (st : InterpState)
