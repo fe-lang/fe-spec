@@ -11,9 +11,12 @@ loaded program (`fe_program`, whose lookup lemmas are the simp set `fe_prog`):
 * `fe_look`: resolve the innermost frame's block and statement (`step` and the lookups only).
 * `fe_simp`: do the statement or terminator found: the interpreter's definitions, the monad
   lemmas (`fe_sem`), and the array and arithmetic facts they need, with `simp only`.
-* `fe_step`: one machine step: `go_run`, then `fe_look`, then `fe_simp`.
-* `fe_run`: `fe_step` until the goal no longer has a `run` to unfold at its head (the machine
-  returned, or the step stopped at a branch on a symbolic condition, which the user splits).
+* `fe_step`: one machine step: `go_run`, then `fe_look`, then `fe_simp`; a call of an intrinsic
+  is unfolded by `dsimp` (Lean generates no equations for `intrinsic`'s match on an array
+  literal, so `simp` cannot unfold it), and `fe_simp` again.
+* `fe_run`: `fe_step` (or, where no `run` heads the goal, `fe_simp`) until neither applies: the
+  machine returned, or it stopped at a branch on a symbolic condition, which the user splits, or
+  at a host operation, under which the proof continues with `bind_congr`.
 
 `fe_look` runs before the definitions are unfolded so that `simp` meets a concrete statement:
 unfolding `statementWork` on a statement still behind a lookup unfolds all of its cases, and
@@ -100,34 +103,40 @@ macro_rules | `(tactic| fe_simp [$ts,*]) => `(tactic| simp only [fe_closed_beq, 
   List.mapM_toArray, List.mapM_nil, List.mapM_cons, List.forM_toArray', List.forM_nil,
   List.forM_cons, List.find?_toArray, List.find?_cons, List.find?_nil, List.zip_toArray,
   List.zip_cons_cons, List.zip_nil_left, List.zip_nil_right, List.map_toArray, List.map_cons,
-  List.map_nil, Option.orElse_eq_orElse, Option.orElse_some, Option.orElse_none, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none,
+  List.map_nil, Option.orElse_eq_orElse, Option.orElse_some, Option.orElse_none, Option.map_some, Option.map_none, Option.getD_some, Option.getD_none, Option.isSome_some, Option.isSome_none, Option.bind_none,
   -- the machine
   execStatement, statementWork, stepWork, enter, projectValue, evalExpr, execTerminator, jump, Frame.value, Frame.valueTy,
   Frame.define, Frame.next, Frame.applyFlags, typeInfo, intTyOf, intTy?, constValue,
-  binaryValue, unaryValue, liftOp, materialize, enumTag, Value.tag, loadEnumTag, zipExact,
+  binaryValue, unaryValue, liftOp, materialize, enumTag, Value.tag, loadEnumTag, scalarArgs, toWord, wordMod, List.zip_nil_left, zipExact,
   -- (not `intrinsic` or `peelScalar`: Lean cannot generate the equations of their matches on
   -- array literals, `#[a, b]`, so `simp` fails on them; see docs/design.md)
   -- places and cells
   wholeRef, packedLane?, selectAccess, indexNat, fieldTys, unitValue, placeBase, walkPlain, afterPlace, loadRef, storeRef, refStep, stepTy, pinRef, pinnedSpace,
   readCell, writeCell, Value.get, Value.set, Array.getElem_push_eq, Array.getElem?_push_size, Array.size_setIfInBounds, Nat.lt_irrefl,
   Nat.lt_add_one, Nat.lt_add_right_iff_pos, Nat.zero_lt_one, Nat.add_lt_add_iff_left,
+  Nat.add_assoc, Nat.add_left_cancel_iff, Nat.add_eq_left, Nat.left_eq_add, Nat.reduceLT, Nat.reduceEqDiff,
   Array.size_push, Nat.lt_add_one, List.isEmpty_nil, List.cons_append, List.nil_append, List.append_nil,
   Array.set!_eq_setIfInBounds, List.setIfInBounds_toArray, List.set_cons_zero, List.set_cons_succ,
   -- arithmetic
   IntTy.arith, IntTy.checked, IntTy.min, IntTy.max, IntTy.bitwise, IntTy.shr,
   IntTy.shl, IntTy.pattern, IntTy.ofPattern, IntTy.wrap, IntTy.compare, IntTy.neg, IntTy.bitNot,
-  Int.reducePow, Int.reduceSub, Int.reduceAdd, Int.reduceNeg, Nat.reducePow, Nat.reduceSub,
+  Int.sub_zero, Int.reducePow, Int.reduceSub, Int.reduceAdd, Int.reduceNeg, Nat.reducePow, Nat.reduceSub,
   Nat.reduceAdd, Nat.reduceMul, Nat.ToInt.natCast_ofNat, Int.reduceMod, Int.reduceToNat, Nat.reduceMod])
 
 /-- One machine step. -/
 syntax "fe_step" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
 macro_rules | `(tactic| fe_step) => `(tactic| fe_step [fe_sem])
-macro_rules | `(tactic| fe_step [$ts,*]) => `(tactic| (rw [go_run]; fe_look [$ts,*]; fe_simp [$ts,*]))
+/-- A call of an intrinsic, unfolded by `dsimp`, then `fe_simp`. -/
+syntax "fe_intrinsic" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
+macro_rules | `(tactic| fe_intrinsic [$ts,*]) => `(tactic| dsimp only [intrinsic] <;> fe_simp [$ts,*])
+macro_rules
+  | `(tactic| fe_step [$ts,*]) =>
+    `(tactic| (rw [go_run]; fe_look [$ts,*]; fe_simp [$ts,*]; try fe_intrinsic [$ts,*]))
 
 /-- Machine steps while there is a run to unfold. -/
 syntax "fe_run" (" [" Lean.Parser.Tactic.simpArg,* "]")? : tactic
 macro_rules | `(tactic| fe_run) => `(tactic| fe_run [fe_sem])
-macro_rules | `(tactic| fe_run [$ts,*]) => `(tactic| repeat fe_step [$ts,*])
+macro_rules | `(tactic| fe_run [$ts,*]) => `(tactic| repeat (first | fe_step [$ts,*] | fe_simp [$ts,*]))
 
 end Fe.Sem
 

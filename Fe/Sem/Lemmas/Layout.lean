@@ -41,4 +41,17 @@ theorem storeState_int (prog : Program) (host : Host ρ σ) (fuel : Nat)
   rw [typeInfo, h, expectSome_some, pure_bind]
   rw [hk]
 
+/-- An integer stored in memory: its bit pattern as its `memory.size` bytes, big-endian. -/
+theorem storeBytes_int (prog : Program) (host : Host ρ σ) (fuel : Nat) (ty : TypeId)
+    (info : TypeInfo) (bits : Nat) (signed : Bool) (layout : MemLayout)
+    (h : prog.types[ty]? = some info) (hk : info.kind = .int bits signed)
+    (hm : info.memory = some layout) (addr : Nat) (n : Int) :
+    storeBytes prog host (fuel + 1) addr ty (.int n) =
+      liftHost (host.memWrite addr (natBytes ((⟨bits, signed⟩ : IntTy).pattern n) layout.size)) := by
+  delta storeBytes
+  dsimp only [Nat.brecOn, Nat.rec]
+  delta storeBytes._f
+  dsimp only
+  rw [typeInfo, h, expectSome_some, pure_bind, memLayout, hm, expectSome_some, pure_bind, hk]
+
 end Fe.Sem

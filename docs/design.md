@@ -33,6 +33,9 @@ This document is the hand-off for later phases. It is kept current with the code
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` from a Fe checkout; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
 | `fixtures/*.json` | Serializer output, checked in (copies of `crates/lean-export/tests/golden/ir/*.json`). |
+| `Fe/IR/Load.lean` | `fe_program p from "x.json"`: a serialized program as Lean constants, with lookup lemmas (`fe_prog`). |
+| `Fe/Sem/Lemmas/*.lean`, `Fe/Sem/Partial.lean` | The proof library: monad, codec and machine lemmas (`fe_sem`), the symbolic-execution tactics, admissibility and `run_partial`. |
+| `Proofs/` | Lean library `Proofs`: the fixtures as constants (`Proofs/Programs/`) and correspondence theorems on a generic host. |
 
 No dependencies beyond Lean's own library.
 
@@ -395,6 +398,128 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 0 malformed, and 4 unsupported, all creations: the reference host knows no creation code
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
+
+## Proofs
+
+### Programs as constants
+
+`fe_program scalarStore from "fixtures/scalar_store.json"` (in `Proofs/Programs/*.lean`) parses
+the file at elaboration time with the runtime reader (`Program.ofJson`) and adds, in the current
+namespace, one constant per type (`scalarStore.ty_i`), per function (`fn_i`), per body
+(`fn_i_body`) and per block (`fn_i_blk_j`), the contract plan, and `scalarStore : Program`
+assembled from them.  Every lookup lemma is `rfl`, checked by the kernel alone, and in the simp
+set `fe_prog`: `types[i]? = some ty_i`, `funcs[i]? = some fn_i`, `fn_i.kind = .body … fn_i_body`,
+the body's fields as literals, `fn_i_body.blocks[j]? = some fn_i_blk_j`, the blocks' fields, and
+`ty_i` and `contractPlan` unfolded to their literals (they are small, and `match` needs them).
+`ToExpr` is derived for every IR inductive, found from the IR modules, so new IR types and
+fields need no change here.  `lake test` checks that each loaded fixture equals what the runtime
+reader reads (`Tests/Load.lean`).
+
+### Stating a correspondence
+
+`InterpM.result m s := (fun r => r.map (·.1)) <$> (m.run s).run` is what `m` returns from
+interpreter state `s`, with the cells it made dropped.  A correspondence for function `f` of a
+loaded program `p` is
+
+```
+theorem f_spec (host : Host ρ σ) (a b : Int) (s : InterpState) :
+    (callFunc p host f #[.int a, .int b]).result s = (fun x => .ok (Value.int x)) <$> shallow a b
+```
+
+for **any** host and any interpreter state, with `shallow : Fe.M ρ σ Int` written by hand from
+the Fe source and checked against the exporter's golden model.  It is an equality of host
+computations, so every host operation the interpreter makes appears, in order, on the shallow
+side (`ScalarStore.get_spec`: one `host.sload 0`); a pure function's shallow side is pure.  It
+says the interpreter never gives up (`SpecError`) on these arguments.  Proved so far
+(`Proofs/`): `ints` `Narrow`; `enums` `Area` (a call and an enum match) and `Grow` (a local slot,
+a `mut` borrow of its payload); `loops` `Triangle` (`while` over local slots) and `Collatz`
+(`loop` with `break`, a call and an `Option` match per iteration); the bodies of FeScalarStore's
+`get` and `set` arms, and a set followed by a get on any host with read-after-write storage
+(`LawfulStorage`, which the reference host satisfies).
+
+Loops are equalities too, not partial correctness: the shallow loop is a `partial_fixpoint`
+like the golden model's, and the loop lemma (`Loops.loop_spec`, `collatz_loop`) is stated at the
+loop head for any SSA environment and proved by induction on the iterations left, unfolding
+`run` (`go_run`) on one side and the shallow loop's equation on the other.  Neither side's
+fixpoint induction is needed when the loop terminates on the arguments in question; for a loop
+that may not, `run_partial` (`Fe/Sem/Partial.lean`, from `run.fixpoint_induct` and
+`admissible_interp`) gives "every result `run` returns satisfies `Q`" from an invariant of
+machines that `step` keeps.
+
+### The tactic workflow
+
+`fe_simp [InterpM.result, callFunc]` enters the call; then `fe_run [facts]` steps the machine
+(`fe_step`: rewrite `run` once by `go_run`, resolve the block and statement with `fe_look`, then
+`fe_simp`, a `simp only` set of the interpreter's definitions, the `fe_sem` monad lemmas
+(`(m.run s).run` normal form: `go_bind`, `go_newCell`, …), array/list literal lemmas and
+numeral simprocs, plus three simprocs that decide closed conditions by evaluation) until no
+step applies: the run returned, or a step stopped at a condition on a symbolic value.  The user
+then case-splits (`by_cases h : 0 ≤ a + b ∧ a + b ≤ 255`) and continues with `fe_run [h]`;
+after a host operation the proof continues under it with `apply bind_congr; intro w`.
+`fe_run_to b` stops at the start of block `b`, a loop head, where the induction hypothesis
+applies.  The `facts` normalize what the interpreter computes to the shallow side's terms, e.g.
+`((x.fdiv 2 % 256).toNat &&& 15) % 256 = x / 2 % 16` for a `u8`, `Int.tdiv_eq_ediv_of_nonneg`.
+
+Costs (Apple M-series, Lean 4.35.0, one module each): loading a fixture 6–14 s, `.olean`
+8–16 MB; a machine step 0.1–1 s of `simp` (it grows with the goal); `Narrow` (5 branches × 13
+statements) about 50 s; `enums` (two arms, 7 branches) about 2.5 min; `loops` (both loops) about
+1.5 min.
+
+### What the kernel evaluates
+
+`run` is a `partial_fixpoint` (`Lean.Order.fix`, noncomputable), so a concrete run is evaluated
+through `runFuel`/`runBounded`, by `decide +kernel` on a `Bool` test of the outcome
+(`Meta`-level `decide` and `rfl` fail: they do not unfold the interpreter's
+well-founded and irreducible definitions).  On `main`, every function that has a constant
+statement is stuck in the kernel at `constValue`, which is defined by well-founded recursion
+(`elems.attach.mapM`); that is every fixture's arms.  With `constValue` made structural (a mutual
+`constValues` over `List`, tried in a scratch copy): `Narrow` 10, 3 < 0.1 s, `Triangle` 10 1.2 s,
+`Triangle` 100 20 s (about 0.2 s per iteration, mostly `Int` arithmetic on 256-bit bounds), and
+FeScalarStore `get()` through `runtime` on the reference host 6.6 s.
+
+### Provability requests
+
+Ranked by payoff.  Each is a change to `Fe/Sem/*` that the proofs need; none changes the
+semantics.
+
+1. **No array-literal patterns** (`Machine.lean`: `intrinsic`'s numeric arm `| .binary op, #[a, b]`,
+   `peelScalar`, `ofWord`, `castValue`, `deliver`'s `.agg #[.int at_, .int offset]`;
+   `Layout.lean`: `storeState`'s `#[x]`, `packedScalar`, `newtype?`).  Lean 4.35 generates no
+   equation lemmas for a `match` on an array literal ("failed to generate equality theorems for
+   `match` expression"), so `simp` fails as soon as it meets one of these definitions, and even
+   `.eq_def` cannot be made.  The proofs work around it by `dsimp only [intrinsic]` (which
+   reduces the match by evaluation) and hand-proved equations (`peelScalar_succ`,
+   `peelScalar_scalar`, `ofWord_scalar`, `castValue_int`, `storeState_int`, `storeBytes_int`,
+   by definitional unfolding).  Fix: match on `xs.toList` (`| [a, b] =>`) or test `xs.size`.
+   This blocks FeScalarStore's entry (`runtime`) more than anything else: the ABI code calls
+   intrinsics and casts at every step.
+2. **`constValue` by structural recursion** (`Machine.lean`): a mutual `constValues : List
+   ConstValue → …` instead of `elems.attach.mapM` (well-founded).  It is the one definition that
+   keeps the kernel from evaluating concrete runs (`decide +kernel` then checks `get()` in 7 s).
+3. **Codec fuel** (`Layout.lean` `loadState`, `storeState`, `loadBytes`, `storeBytes`; `Machine`
+   `emptyValue`, `peelScalar`, `ofWord`, `castValue`, `zeroValue`): the fuel is the numeral
+   `prog.types.size + 1` for a loaded program, so `simp` unfolding one of them unrolls every
+   level of fuel in every arm, including those not taken (`maximum recursion depth`).  A proof
+   must use one-level lemmas instead.  Either recurse on the type's depth computed once per
+   program, or give each a separate definition for the scalar case that the recursive one calls.
+4. **`for` loops with `let mut`** in the codecs (`Layout.lean` `loadState`/`storeState`/
+   `loadBytes`/`storeBytes` for arrays, enums and structs): proofs over aggregates in contract
+   state or memory would need `forIn` lemmas; `List.foldlM`/`mapM` forms have `simp` lemmas.
+5. **`Frame.define` recomputes the roots** (`(fr.roots.zip fr.body.roots).map …`) at every
+   definition, which every step's `simp` must reduce over the body's roots; a per-body table of
+   the temporaries each value has would keep the step small.
+
+### Not proved yet
+
+* FeScalarStore's entry (`runtime`) end to end.  The symbolic run reaches through the dispatcher,
+  `decode_runtime_args` and the `get` arm into `return_value`'s `encode` (host operations so far:
+  `ctx callDataSize`, `sload 0`, `alloc 32`, `memWrite` of the zeroed buffer), each step needing
+  one of the request-1 workarounds; what is left is `return_value`'s encode and `return_data`.
+  At the current cost (about 3 minutes per exploration of a 300-step path) it is a few hours of
+  routine work, or much less after request 1.
+* `ints` `Signed`/`Mixed` (signed bit-level operations: the shallow side needs lemmas relating
+  `IntTy.wrap`/`shl` to readable formulas), `enums` `Half`, and anything with storage entries or
+  drops.
 
 ## Open items for later phases
 

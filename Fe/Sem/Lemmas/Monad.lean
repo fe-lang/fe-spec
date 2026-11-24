@@ -227,6 +227,9 @@ theorem ite_of_pos {c : Prop} [Decidable c] (h : c) {α : Sort _} (t e : α) :
 theorem ite_of_neg {c : Prop} [Decidable c] (h : ¬c) {α : Sort _} (t e : α) :
     (if c then t else e) = e := by simp [h]
 
+theorem dite_of_neg {c : Prop} [Decidable c] (h : ¬c) {α : Sort _} (t : c → α) (e : ¬c → α) :
+    (if h' : c then t h' else e h') = e h := by simp [h]
+
 end Fe.Sem
 
 namespace Fe.Sem
@@ -298,5 +301,28 @@ namespace Fe.Sem
 @[fe_sem] theorem add_one_ne_self (n : Nat) : (n + 1 = n) = False := by simp
 
 @[fe_sem] theorem self_ne_add_one (n : Nat) : (n = n + 1) = False := by simp
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+/-- A word is no negative integer. -/
+@[fe_sem] theorem natCast_lt_zero (n : Nat) : (((n : Nat) : Int) < 0) = False := by
+  simp
+
+@[fe_sem] theorem zero_le_natCast (n : Nat) : ((0 : Int) ≤ ((n : Nat) : Int)) = True := by
+  simp
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+/-- A word read as a `u256` is in its range (the numerals are `2 ^ 256` and `2 ^ 256 - 1`, as
+    `simp`'s numeral simprocs leave them). -/
+@[fe_sem] theorem natCast_mod_word_le (n : Nat) :
+    (((n % 115792089237316195423570985008687907853269984665640564039457584007913129639936 : Nat) : Int) ≤ 115792089237316195423570985008687907853269984665640564039457584007913129639935) = True := by
+  simp only [eq_iff_iff, iff_true]
+  have := Nat.mod_lt n (show 0 < 115792089237316195423570985008687907853269984665640564039457584007913129639936 by decide)
+  omega
 
 end Fe.Sem
