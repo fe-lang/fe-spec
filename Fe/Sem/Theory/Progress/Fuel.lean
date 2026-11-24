@@ -1,5 +1,6 @@
 import Fe.Sem.Theory.Progress.Pure
 import Fe.Sem.Theory.Progress.CheckFacts
+import Fe.Sem.Theory.Progress.Const
 
 /-!
 # No `malformed`: fuelled recursions over types
@@ -76,5 +77,72 @@ theorem peelScalar_table_noMal (prog : Program) (htable : checkTypeTable prog = 
     NoMal (peelScalar prog (prog.types.size + 1) ty v : InterpM ρ σ (TypeId × Value)) st r s :=
   peelScalar_noMal prog hclosed st r s _ ty v hty fun hc =>
     checkTypeTable_acyclic prog htable ty hty (ContainChain.mono (by omega) hc)
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR
+
+theorem checkTy_ok {prog : Program} {w : String} {ty : TypeId} (h : checkTy prog w ty = .ok ()) :
+    ty < prog.types.size := by
+  unfold checkTy checkThat at h
+  split at h
+  · rename_i hd; simpa using hd
+  · cases h
+
+theorem forM_checkTy_ok {prog : Program} {w : String} {α : Type} (g : α → TypeId) (xs : Array α)
+    (h : xs.forM (fun x => checkTy prog w (g x)) = .ok ()) : ∀ x ∈ xs.toList, g x < prog.types.size :=
+  fun x hx => checkTy_ok (array_forM_ok _ xs h x hx)
+
+/-- `checkTypeInfo` puts the parts of a type in the table. -/
+theorem checkTypeInfo_parts {prog : Program} {i : Nat} {info : TypeInfo}
+    (h : checkTypeInfo prog i info = .ok ()) (hty : prog.types[i]? = some info) :
+    ∀ c ∈ (containedTys prog i).toList, c < prog.types.size := by
+  intro c hc
+  unfold containedTys kind? at hc
+  rw [hty] at hc
+  simp only [Option.map_some] at hc
+  unfold checkTypeInfo at h
+  simp only at h
+  cases hk : info.kind <;> simp only [hk] at hc h <;> simp at hc <;>
+    obtain ⟨_, h, -⟩ := Fe.IR.Except.bind_ok h
+  case array elem len => subst hc; exact checkTy_ok h
+  case tuple => exact forM_checkTy_ok id _ h c (Array.mem_toList_iff.mpr hc)
+  case closure => exact forM_checkTy_ok id _ h c (Array.mem_toList_iff.mpr hc)
+  case «struct» =>
+    obtain ⟨f, hf, rfl⟩ := hc
+    exact forM_checkTy_ok (·.ty) _ h f (Array.mem_toList_iff.mpr hf)
+  case «enum» =>
+    obtain ⟨v, hv, hcv⟩ := hc
+    have := array_forM_ok _ _ h v (Array.mem_toList_iff.mpr hv)
+    exact forM_checkTy_ok id v.fields this c (Array.mem_toList_iff.mpr hcv)
+
+end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- In a checked program the parts of every type of the table are in the table. -/
+theorem check_parts {prog : Program} (h : prog.check = .ok ()) :
+    ∀ t < prog.types.size, ∀ c ∈ (containedTys prog t).toList, c < prog.types.size := by
+  intro t ht
+  unfold Program.check at h
+  obtain ⟨_, hloop, -⟩ := Fe.IR.Except.bind_ok h
+  have hmem : (prog.types[t], t) ∈ prog.types.zipIdx.toList := by
+    rw [Array.mem_toList_iff, Array.mem_zipIdx_iff_getElem?]; simp [ht]
+  have := forIn_array_ok _ (fun x y hxy => by
+    obtain ⟨_, _, hxy⟩ := Fe.IR.Except.bind_ok hxy; cases hxy; rfl) _ hloop _ hmem
+  obtain ⟨_, hti, -⟩ := Fe.IR.Except.bind_ok this
+  exact checkTypeInfo_parts hti (Array.getElem?_eq_getElem ht)
+
+/-- `peelScalar` in a checked program, with the table's fuel. -/
+theorem peelScalar_check_noMal (prog : Program) (h : prog.check = .ok ()) (ty : TypeId)
+    (hty : ty < prog.types.size) (v : Value) (st : InterpState) (r : ρ) (s : σ) :
+    NoMal (peelScalar prog (prog.types.size + 1) ty v : InterpM ρ σ (TypeId × Value)) st r s :=
+  peelScalar_table_noMal prog (check_funcs prog h).1 (check_parts h) ty hty v st r s
 
 end Fe.Sem
