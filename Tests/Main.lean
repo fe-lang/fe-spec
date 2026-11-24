@@ -656,6 +656,10 @@ example : (match exec (callFunc kernelProg Reference.host 0 #[]
   | .ok (.agg xs) _ => xs.size == 2
   | _ => false) = true := by decide +kernel
 
+/-- The kernel evaluates `checkConst` (structural, with `checkConsts`) on an aggregate constant. -/
+example : (checkConst kernelProg "k" (.tuple 3 #[.bool 2 true, .int 0 ⟨42⟩]) matches .ok ()) = true := by
+  decide +kernel
+
 /-- A cast between deep newtype chains (the progress prover's counterexample): peeling the
     source's chain and wrapping the target's each take the table's depth, not the two together. -/
 def deepCastTests : TestM Unit := do
