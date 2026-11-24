@@ -9,3 +9,4 @@ import Fe.Sem.Partial
 import FeSpecProofs.Enums
 import FeSpecProofs.ScalarStore
 import FeSpecProofs.Loops
+import FeSpecProofs.ScalarStoreInit
