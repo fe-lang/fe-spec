@@ -155,4 +155,55 @@ theorem spec_walkPlain_cell (prog : Program) (fr : Frame) (id : Nat) :
       rw [cellPathTy_cons, hty]
       exact hpath
 
+/-- A store's value is of the type its place has: the type a walk of `steps` from `ty` ends at,
+    along whichever cell steps they become.  (An invariant clause `Machine.violation` does not
+    state: `itemValues` types the stored value by `vty` and `itemRefs` the walk's start by `ty`,
+    but nothing ties `vty` to `ty` and `steps`.  The checker's rule for `Store` gives it where the
+    item is made.) -/
+def StorePlaceTy (prog : Program) (ty : TypeId) (steps : List Step) (vty : TypeId) : Prop :=
+  ∀ css, StepsCell steps css → cellPathTy prog ty css = some vty
+
+/-- A store through a place in a cell: the cell is written, the frame is left with `finish` in
+    place of the item. -/
+theorem stepWork_walk_store_cell (prog : Program) (host : Host ρ σ) (hdepth : TypeDepth prog)
+    (m : Machine) (fr : Frame) (rest : List Frame) (id : Nat) (path : List CellStep) (ty : TypeId)
+    (steps : List Step) (vty : TypeId) (v : Value) (items : List Item) (hsteps : NoEntry steps)
+    (hplace : StorePlaceTy prog ty steps vty)
+    (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
+    (hwork : fr.work = .walk (.cell id path) ty steps (.store vty v) :: items)
+    (hrun : RunsTo (stepWork prog host m fr rest (.walk (.cell id path) ty steps
+      (.store vty v)) items) st r s m' st' s') :
+    Machine.violation prog st' m' = none := by
+  obtain ⟨⟨hca, ht, hsh⟩, hc, hfr, hrest⟩ := (violation_cons _ _ _ _ _ hm).1 hviol
+  have hitem := hfr.work _ (by rw [hwork]; exact List.mem_cons_self)
+  have hv : hasType prog st.tys (typeFuel prog) vty v = true := hitem.1 (vty, v) (by simp [itemValues])
+  have href : refHasType prog st.tys ty (.cell id path) = true := hitem.2 (ty, .cell id path) (by simp [itemRefs])
+  simp only [refHasType] at href
+  obtain ⟨T, hT, hpathT⟩ : ∃ T, st.tys[id]? = some T ∧ cellPathTy prog T path = some ty := by
+    cases h : st.tys[id]? with
+    | none => simp [h] at href
+    | some T => rw [h] at href; exact ⟨T, rfl, by simpa using href⟩
+  simp only [stepWork] at hrun
+  obtain ⟨⟨r₁, ty₁, steps₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨rfl, rfl, rfl, css, hcss, hr₁, hty₁⟩ :=
+    spec_walkPlain_cell prog fr id steps path ty hsteps _ _ _ _ _ _ h₁
+  simp only at hr₁ hty₁
+  subst hr₁
+  simp only [afterPlace, storeRef] at h₂
+  obtain ⟨⟨work, fr₁⟩, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
+  obtain ⟨u, st₃, s₃, h₄, h₅⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+  obtain ⟨hw, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₅
+  simp only [Prod.mk.injEq] at hw
+  obtain ⟨rfl, rfl⟩ := hw
+  have hpath : cellPathTy prog T (path ++ css) = some vty := by
+    rw [cellPathTy_append, hpathT]
+    exact hplace css hcss
+  obtain ⟨rfl, hc', hext⟩ := writeCell_ok hdepth hc hT hpath hv h₄
+  refine (violation_cons _ _ _ _ _ rfl).2 ⟨⟨hca, ?_, hsh⟩, hc', ?_, fun f hf => (hrest f hf).ext hext⟩
+  · exact (frameShape_iff _ _).2
+      (frameShape_prepend ((frameShape_iff _ _).1 ht) hwork .finish [] (by simp [gotOk]) rfl)
+  · exact (frameOk_replace_item (new := .finish) hwork ⟨rfl, rfl, rfl⟩ hfr).ext hext
+
 end Fe.Sem
