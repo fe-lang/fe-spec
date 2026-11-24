@@ -240,14 +240,19 @@ def unitValue : Value := .agg #[]
 
 /-- The value of a type that holds no data, such as the root object `Evm`. -/
 def emptyValue (prog : Program) : Nat → TypeId → InterpM ρ σ Value
-  | 0, _ => malformed "type nesting"
-  | fuel + 1, ty => do
+  | fuel, ty => do
     let info ← typeInfo prog ty
     match info.kind with
     | .item => pure .item
     | .tuple fields | .closure fields =>
-      .agg <$> fields.mapM (emptyValue prog fuel)
-    | .struct fields => .agg <$> fields.mapM (emptyValue prog fuel ·.ty)
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 =>
+          .agg <$> fields.mapM (emptyValue prog fuel)
+    | .struct fields =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => .agg <$> fields.mapM (emptyValue prog fuel ·.ty)
     | _ => unsupported s!"a value of {info.name} that holds no data"
 
 /-- `v` where a value of `ty` is expected: an access is a reference, so a value passed for an
@@ -445,11 +450,13 @@ def heldCopies (m : Machine) (fr : Frame) : InterpM ρ σ (List LaneCopy) := do
 /-- A value of `ty` with the one-field products around a scalar peeled off: the scalar's type
     and value. -/
 def peelScalar (prog : Program) : Nat → TypeId → Value → InterpM ρ σ (TypeId × Value)
-  | 0, _, _ => malformed "type nesting"
-  | fuel + 1, ty, v => do
+  | fuel, ty, v => do
     let info ← typeInfo prog ty
     match oneField info, v.single? with
-    | some field, some x => peelScalar prog fuel field x
+    | some field, some x =>
+      match fuel with
+      | 0 => malformed "type nesting"
+      | fuel + 1 => peelScalar prog fuel field x
     | _, _ => pure (ty, v)
 
 /-- A scalar of type `ty` as a host word: its bit pattern at 256 bits (a signed integer
@@ -464,8 +471,7 @@ def toWord (prog : Program) (ty : TypeId) (v : Value) : InterpM ρ σ Nat := do
 
 /-- A host word as a value of `ty`. -/
 def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
-  | 0, _, _ => malformed "type nesting"
-  | fuel + 1, ty, w => do
+  | fuel, ty, w => do
     let info ← typeInfo prog ty
     match info.kind with
     | .int bits signed => pure (.int ((⟨bits, signed⟩ : IntTy).ofPattern w))
@@ -474,15 +480,17 @@ def ofWord (prog : Program) : Nat → TypeId → Nat → InterpM ρ σ Value
     | .string _ => pure (.word (w % wordMod))
     | _ =>
       match oneField info with
-      | some field => do pure (.agg #[← ofWord prog fuel field w])
+      | some field =>
+        match fuel with
+        | 0 => malformed "type nesting"
+        | fuel + 1 => do pure (.agg #[← ofWord prog fuel field w])
       | none => malformed s!"word as {info.name}"
 
 /-- A scalar cast: an integer is kept if the target has it and wrapped otherwise; a `bool` is 0
     or 1, and an integer cast to `bool` is whether it is nonzero.  A one-field product casts as
     its field. -/
 def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM ρ σ Value
-  | 0, _, _, _ => malformed "type nesting"
-  | fuel + 1, from_, to, v => do
+  | fuel, from_, to, v => do
     let fromInfo ← typeInfo prog from_
     let toInfo ← typeInfo prog to
     match fromInfo.kind, toInfo.kind, v with
@@ -495,8 +503,14 @@ def castValue (prog : Program) : Nat → TypeId → TypeId → Value → InterpM
     | .string _, .string _, v => pure v
     | _, _, v =>
       match v.single?, oneField fromInfo, oneField toInfo with
-      | some x, some field, _ => castValue prog fuel field to x
-      | none, _, some field => do pure (.agg #[← castValue prog fuel from_ field v])
+      | some x, some field, _ =>
+        match fuel with
+        | 0 => malformed "type nesting"
+        | fuel + 1 => castValue prog fuel field to x
+      | none, _, some field =>
+        match fuel with
+        | 0 => malformed "type nesting"
+        | fuel + 1 => do pure (.agg #[← castValue prog fuel from_ field v])
       | _, _, _ => unsupported s!"cast from {fromInfo.name} to {toInfo.name} of {repr v}"
 
 /-- The zero of a type: the value a cleared place holds (`Clearable`). -/

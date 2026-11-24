@@ -610,3 +610,34 @@ theorem storeRef_loadRef_newtype {space : AddressSpace} (hsp : StateSpace space)
 end Theorems
 
 end Fe.Sem
+
+namespace Fe.Sem
+
+open Fe.IR Fe.Host
+
+variable {ρ σ : Type}
+
+/-- A scalar load unfolds in one step at any fuel: the codecs consume fuel only for the parts
+    of an aggregate. -/
+theorem loadState_int_eq (prog : Program) (host : Host ρ σ) (fuel : Nat) (space : AddressSpace)
+    (slot : Nat) (lane : Option Lane) (ty : TypeId) (info : TypeInfo) (bits : Nat) (signed : Bool)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .int bits signed) :
+    loadState prog host fuel space slot lane ty =
+      (do let w ← stateRead host space slot
+          pure (.int (match lane with
+            | none => (⟨bits, signed⟩ : IntTy).ofPattern (w % 2 ^ bits)
+            | some l => (l.intTy ⟨bits, signed⟩).ofPattern (l.get w)))) := by
+  rw [loadState]
+  simp only [typeInfo, expectSome, hty, pure_bind, hk]
+  cases lane <;> rfl
+
+/-- A scalar store unfolds in one step at any fuel. -/
+theorem storeState_int_eq (prog : Program) (host : Host ρ σ) (fuel : Nat) (space : AddressSpace)
+    (slot : Nat) (ty : TypeId) (info : TypeInfo) (bits : Nat) (signed : Bool) (n : Int)
+    (hty : prog.types[ty]? = some info) (hk : info.kind = .int bits signed) :
+    storeState prog host fuel space slot none ty (.int n) =
+      stateWrite host space slot ((⟨bits, signed⟩ : IntTy).pattern n) := by
+  rw [storeState]
+  simp only [typeInfo, expectSome, hty, pure_bind, hk]
+
+end Fe.Sem
