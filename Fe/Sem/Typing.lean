@@ -23,6 +23,10 @@ A store typing: every cell has the type it was made for (`InterpState.tys`, a gh
   a value, and the location it copies), the values its work items hold, the reference a place
   walk starts from, and the effects of a call being made or located (against the callee's
   provider roots).
+* The machine's shape: it has a frame; every frame but the innermost waits for a call; each
+  frame's arrays are as long as its body's, its block is in range, a root not yet located is a
+  temporary or a capability representation, a codec result belongs to a packed element, and the
+  innermost frame's next item does not wait for a call (`frameShapeViolation`).
 * `Machine.Invariant prog st m` adds what is not executable cheaply: every frame's body is the
   body of its function in the program.
 
@@ -178,6 +182,32 @@ def frameViolation (prog : Program) (st : InterpState) : Nat → Frame → Optio
     own <|> roots <|> copies <|> work <|>
       fr.sessions.findSome? fun (_, suspended, _) => frameViolation prog st fuel suspended
 
+/-- A work item that waits for a call's result. -/
+def Item.waits : Item → Bool
+  | .located .. | .got .. | .setWord .. | .dropped => true
+  | _ => false
+
+/-- The first shape fact of a frame that does not hold: its arrays as long as its body's, its
+    block in range, a root not yet located only for a temporary or a capability representation,
+    a packed element's codec result only for a packed element, and (when it is the innermost
+    frame, `innermost`) no item waiting for a call at the head of its work. -/
+def frameShapeViolation (innermost : Bool) (fr : Frame) : Option String :=
+  if fr.env.size != fr.body.values.size then some s!"f{fr.func}: environment of the wrong size"
+  else if fr.roots.size != fr.body.roots.size then some s!"f{fr.func}: roots of the wrong size"
+  else if fr.flags.size != ((fr.body.drops.map (·.flags.size)).getD 0) then
+    some s!"f{fr.func}: drop flags of the wrong size"
+  else if fr.block ≥ fr.body.blocks.size then some s!"f{fr.func}: block {fr.block} out of range"
+  else if !((fr.roots.zip fr.body.roots).all fun (r, info) =>
+      r.isSome || info.kind matches .temporary _ | .capabilityRepresentation _) then
+    some s!"f{fr.func}: a root that names no location"
+  else if !(fr.work.all fun item => (match item with
+      | .got (.entryLane ..) _ => true
+      | .got _ _ => false
+      | _ => true)) then some s!"f{fr.func}: a codec's result for no packed element"
+  else if innermost && (fr.work.head?.map Item.waits).getD false then
+    some s!"f{fr.func}: the innermost frame waits for a call"
+  else none
+
 /-- The first cell that does not hold nothing or a value of its type. -/
 def cellViolation (prog : Program) (st : InterpState) : Option String :=
   if st.tys.size != st.cells.size then some "cells and their types out of step"
@@ -189,7 +219,13 @@ def cellViolation (prog : Program) (st : InterpState) : Option String :=
 
 /-- The first ill-typed value of the machine, if there is one. -/
 def Machine.violation (prog : Program) (st : InterpState) (m : Machine) : Option String :=
-  cellViolation prog st <|> m.frames.findSome? (frameViolation prog st 1024)
+  (if m.frames.isEmpty then some "a machine with no frame" else none) <|>
+  cellViolation prog st <|>
+  -- Every frame but the innermost waits for the call it made.
+  ((m.frames.drop 1).findSome? fun fr =>
+    if fr.pending.isSome then none else some s!"f{fr.func}: a caller waiting for no call") <|>
+  (m.frames.zipIdx.findSome? fun (fr, i) => frameShapeViolation (i == 0) fr) <|>
+  m.frames.findSome? (frameViolation prog st 1024)
 
 /-- A frame's body, and every suspended frame's, is the body of its function. -/
 def Frame.ofProgram (prog : Program) : Nat → Frame → Prop
