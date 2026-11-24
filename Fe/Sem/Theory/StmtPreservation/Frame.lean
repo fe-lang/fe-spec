@@ -55,34 +55,53 @@ theorem mem_frameLaneCopies (fr : Frame) (copy : LaneCopy) :
         copy ∈ fr.sessions.flatMap (·.2.2)) ∨ copy ∈ workCopies fr.work := by
   simp only [frameLaneCopies, Array.mem_append, or_assoc]
 
+/-- A fold whose step keeps the state and `P` keeps both. -/
+theorem list_foldlM_inv {α β : Type} (P : β → Prop) (f : β → α → InterpM ρ σ β)
+    (hf : ∀ b a st r s b' st' s', P b → RunsTo (f b a) st r s b' st' s' → st' = st ∧ s' = s ∧ P b') :
+    ∀ (l : List α) (init : β) st r s b st' s', P init → RunsTo (l.foldlM f init) st r s b st' s' →
+      st' = st ∧ s' = s ∧ P b
+  | [], init, st, r, s, b, st', s', hp, h => by
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact ⟨rfl, rfl, hp⟩
+  | a :: l, init, st, r, s, b, st', s', hp, h => by
+    simp only [List.foldlM_cons] at h
+    obtain ⟨b₁, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    obtain ⟨rfl, rfl, hp₁⟩ := hf _ _ _ _ _ _ _ _ hp h₁
+    exact list_foldlM_inv P f hf l b₁ _ _ _ _ _ _ hp₁ h₂
+
 theorem applyFlags_run (fr : Frame) (point : DropPoint) (st : InterpState) (r : ρ) (s : σ)
     (fr' : Frame) (st' : InterpState) (s' : σ) (h : RunsTo (fr.applyFlags point) st r s fr' st' s') :
-    st' = st ∧ s' = s ∧ fr' = { fr with flags := fr'.flags } := by
+    st' = st ∧ s' = s ∧ fr' = { fr with flags := fr'.flags } ∧ fr'.flags.size = fr.flags.size := by
   unfold Frame.applyFlags at h
   split at h
   · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
-    exact ⟨rfl, rfl, by cases fr'; rfl⟩
+    exact ⟨rfl, rfl, by cases fr'; rfl, rfl⟩
   · obtain ⟨flags, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
-    obtain ⟨rfl, rfl⟩ := keeps_array_foldlM _ (fun flags update => by
-      split
-      · split
-        · exact keeps_pure _
-        · exact keeps_malformed _
-      · exact keeps_pure _) _ _ _ _ _ _ _ _ h₁
+    rw [← Array.foldlM_toList] at h₁
+    obtain ⟨rfl, rfl, hsize⟩ := list_foldlM_inv (fun (b : Array Bool) => b.size = fr.flags.size) _
+      (fun flags update st r s b' st' s' hp h => by
+        split at h
+        · split at h
+          · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+            exact ⟨rfl, rfl, by simp [hp]⟩
+          · exact absurd h (runI_malformed _ _ _ _ _ _ _)
+        · obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+          exact ⟨rfl, rfl, hp⟩) _ _ _ _ _ _ _ _ rfl h₁
     obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂
-    exact ⟨rfl, rfl, rfl⟩
+    exact ⟨rfl, rfl, rfl, hsize⟩
 
 theorem next_run (fr : Frame) (st : InterpState) (r : ρ) (s : σ) (fr' : Frame)
     (st' : InterpState) (s' : σ) (h : RunsTo fr.next st r s fr' st' s') :
-    st' = st ∧ s' = s ∧ ∃ flags, fr' = { fr with stmt := fr.stmt + 1, work := [], flags } := by
+    st' = st ∧ s' = s ∧ ∃ flags, flags.size = fr.flags.size ∧
+      fr' = { fr with stmt := fr.stmt + 1, work := [], flags } := by
   unfold Frame.next at h
   obtain ⟨_, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
   obtain ⟨_, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
   obtain ⟨fr₂, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
-  obtain ⟨rfl, rfl, hfr⟩ := applyFlags_run _ _ _ _ _ _ _ _ h₂
+  obtain ⟨rfl, rfl, hfr, hsize⟩ := applyFlags_run _ _ _ _ _ _ _ _ h₂
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₃
   rw [hfr]
-  exact ⟨rfl, rfl, fr₂.flags, rfl⟩
+  exact ⟨rfl, rfl, fr₂.flags, hsize, rfl⟩
 
 /-- The roots of `fr` after `Frame.define fr v`: a temporary or capability representation made
     for `v` is reset. -/

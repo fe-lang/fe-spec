@@ -26,7 +26,7 @@ def EffectsTyped (prog : Program) (cells : Array (Option Value)) (func : FuncId)
     f.kind = .body owner projection dropImpl result body →
     ∀ root ∈ body.roots, ∀ binding, root.kind = .provider binding →
       ∀ r, (effects.find? (·.1 == binding.provider)).map (·.2) = some r →
-        refHasType prog cells (typeFuel prog cells) root.ty r = true
+        refHasType prog st (typeFuel prog st) root.ty r = true
 
 /-- What `preserve-frames` proves of `enter`: from arguments of the callee's parameters' types
     (`argTypes`) and effect arguments of its providers' types, `enter` makes a typed frame, and
@@ -34,12 +34,12 @@ def EffectsTyped (prog : Program) (cells : Array (Option Value)) (func : FuncId)
 def EnterTyped (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value)
     (effects : Array (Nat × Ref)) : Prop :=
   ∀ st r s callee st' s', RunsTo (enter prog host func args effects) st r s callee st' s' →
-    (∀ p ∈ argTypes prog func args, hasType prog st.cells (typeFuel prog st.cells) p.1 p.2 = true) →
-    EffectsTyped prog st.cells func effects →
-    Extends st.cells st'.cells ∧ FrameOk prog st'.cells 1023 callee
+    (∀ p ∈ argTypes prog func args, hasType prog st (typeFuel prog st) p.1 p.2 = true) →
+    EffectsTyped prog st func effects →
+    Extends st.cells st'.cells ∧ FrameOk prog st' 1023 callee
 
 theorem effectsTyped_empty (prog : Program) (cells : Array (Option Value)) (func : FuncId) :
-    EffectsTyped prog cells func #[] := by
+    EffectsTyped prog st func #[] := by
   intro _ _ _ _ _ _ _ _ _ _ _ _ r hr
   simp at hr
 
@@ -48,12 +48,12 @@ theorem stepWork_invoke (prog : Program) (host : Host ρ σ) (m : Machine) (fr :
     (effects : Array (Nat × Ref)) (copies : Array LaneCopy) (items : List Item)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (henter : EnterTyped prog host func args effects)
-    (heffects : EffectsTyped prog st.cells func effects)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (heffects : EffectsTyped prog st func effects)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .invoke result func args effects copies :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.invoke result func args effects copies) items)
       st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   have hall := (violation_eq_none _ _ _).1 hviol
   rw [hm] at hall
   have hfr := hall fr List.mem_cons_self
@@ -86,10 +86,10 @@ theorem stepWork_call_body (prog : Program) (host : Host ρ σ) (m : Machine) (f
     (hf : prog.funcs[func]? = some f) (hkind : f.kind = .body owner projection dropImpl resultTy body)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
     (henter : EnterTyped prog host func args #[])
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .call func args :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.call func args) items) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   have hall := (violation_eq_none _ _ _).1 hviol
   rw [hm] at hall
   have hfr := hall fr List.mem_cons_self

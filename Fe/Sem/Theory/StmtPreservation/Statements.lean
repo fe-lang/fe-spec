@@ -43,10 +43,10 @@ theorem keeps_indexNat (fr : Frame) (index : Index) : Keeps (indexNat fr index :
 theorem statementWork_checkIndex (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (statement : Statement) (index : Index) (array : TypeId)
     (hkind : statement.kind = .checkIndex index array) (st : InterpState) (r : ρ) (s : σ)
-    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st.cells m = none)
+    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st m = none)
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [statementWork, hkind] at hrun
   obtain ⟨n, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl⟩ := keeps_indexNat _ _ _ _ _ _ _ _ h₁
@@ -67,10 +67,10 @@ theorem statementWork_end_none (prog : Program) (host : Host ρ σ) (m : Machine
     (rest : List Frame) (statement : Statement) (access : ValueId)
     (hkind : statement.kind = .end access) (hsess : fr.sessions.find? (·.1 == access) = none)
     (hborrow : fr.borrows.find? (·.1 == access) = none) (st : InterpState) (r : ρ) (s : σ)
-    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st.cells m = none)
+    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st m = none)
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [statementWork, hkind, hsess, hborrow] at hrun
   obtain ⟨fr₁, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, flags, rfl⟩ := next_run _ _ _ _ _ _ _ h₁
@@ -83,10 +83,10 @@ theorem statementWork_end_borrow (prog : Program) (host : Host ρ σ) (m : Machi
     (rest : List Frame) (statement : Statement) (access : ValueId) (b : ValueId × LaneCopy)
     (hkind : statement.kind = .end access) (hsess : fr.sessions.find? (·.1 == access) = none)
     (hborrow : fr.borrows.find? (·.1 == access) = some b) (st : InterpState) (r : ρ) (s : σ)
-    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st.cells m = none)
+    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st m = none)
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   obtain ⟨access', copy⟩ := b
   simp only [statementWork, hkind, hsess, hborrow] at hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrun
@@ -116,9 +116,9 @@ theorem statementWork_end_borrow (prog : Program) (host : Host ρ σ) (m : Machi
 def ExprSound (prog : Program) (host : Host ρ σ) (fr : Frame) (expr : Expr) (result : ValueId) :
     Prop :=
   ∀ st r s v fr' st' s', RunsTo (evalExpr prog host fr expr) st r s (v, fr') st' s' →
-    EnvTyped prog st.cells fr →
+    EnvTyped prog st fr →
     fr' = fr ∧ st'.cells = st.cells ∧ ∀ info, fr.body.values[result]? = some info →
-      hasType prog st.cells (typeFuel prog st.cells) info.ty v = true
+      hasType prog st (typeFuel prog st) info.ty v = true
 
 /-- An expression `statementWork` evaluates with `evalExpr`. -/
 def PlainExpr : Expr → Prop
@@ -129,11 +129,11 @@ theorem statementWork_define_expr (prog : Program) (host : Host ρ σ) (m : Mach
     (rest : List Frame) (statement : Statement) (result : ValueId) (expr : Expr)
     (hkind : statement.kind = .define result expr) (hplain : PlainExpr expr)
     (hexpr : ExprSound prog host fr expr result) (st : InterpState) (r : ρ) (s : σ)
-    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st.cells m = none)
+    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st m = none)
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
-  have hfr : FrameOk prog st.cells 1023 fr :=
+    Machine.violation prog st' m' = none := by
+  have hfr : FrameOk prog st 1023 fr :=
     (violation_eq_none _ _ _).1 hviol fr (by rw [hm]; exact List.mem_cons_self)
   have hrun' : RunsTo (do
       let (v, fr) ← evalExpr prog host fr expr

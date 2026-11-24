@@ -22,10 +22,10 @@ theorem itemValues_with_work (prog : Program) (fr : Frame) (work : List Item) (i
 
 /-- The innermost frame with its next work item replaced by one that holds no value, reference or
     lane copy. -/
-theorem frameOk_replace_item {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
+theorem frameOk_replace_item {prog : Program} {st : InterpState} {fuel : Nat}
     {fr : Frame} {item new : Item} {items : List Item} (hwork : fr.work = item :: items)
-    (hnew : itemValues prog fr new = [] ∧ itemRefs new = [] ∧ itemCopies new = #[])
-    (h : FrameOk prog cells fuel fr) : FrameOk prog cells fuel { fr with work := new :: items } := by
+    (hnew : itemValues prog fr new = [] ∧ itemRefs prog new = [] ∧ itemCopies new = #[])
+    (h : FrameOk prog st fuel fr) : FrameOk prog st fuel { fr with work := new :: items } := by
   have h' := frameOk_drop_item hwork h
   refine ⟨h.env, h.roots, fun copy hcopy => h'.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
@@ -39,11 +39,11 @@ theorem stepWork_walk_store_host (prog : Program) (host : Host ρ σ) (m : Machi
     (rest : List Frame) (space : AddressSpace) (addr : Nat) (lane : Option Lane) (ty : TypeId)
     (steps : List Step) (vty : TypeId) (v : Value) (items : List Item) (hsteps : NoEntry steps)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .walk (.host space addr lane) ty steps (.store vty v) :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.walk (.host space addr lane) ty steps
       (.store vty v)) items) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [stepWork] at hrun
   obtain ⟨⟨r₁, ty₁, steps₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, hhost, rfl⟩ :=
@@ -92,11 +92,11 @@ theorem stepWork_storeBacks_host (prog : Program) (host : Host ρ σ) (m : Machi
     (rest : List Frame) (copy : LaneCopy) (copies : List LaneCopy) (items : List Item)
     (space : AddressSpace) (addr : Nat) (lane : Option Lane) (hloc : copy.loc = .host space addr lane)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .storeBacks (copy :: copies) :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.storeBacks (copy :: copies)) items) st r s m'
       st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [stepWork] at hrun
   obtain ⟨work, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h₂

@@ -156,18 +156,67 @@ theorem frameViolation_eq_none (prog : Program) (st : InterpState) (fuel : Nat)
     · rw [Array.findSome?_eq_none_iff]
       exact hsess
 
-/-- The machine has no violation exactly when its cells and each of its frames are well-typed. -/
-theorem violation_eq_none (prog : Program) (st : InterpState) (m : Machine) :
-    Machine.violation prog st m = none ↔
-      CellsOk prog st ∧ ∀ fr ∈ m.frames, FrameOk prog st 1023 fr := by
-  simp only [Machine.violation, orElse_eq_none, cellViolation_eq_none, List.findSome?_eq_none_iff]
-  exact and_congr_right fun _ => forall₂_congr fun fr _ => frameViolation_eq_none prog st 1023 fr
+/-- The machine's shape, `Machine.violation`'s checks before the typing of its frames, for a
+    machine `fr :: rest`: every caller waits for a call, and every frame has its shape. -/
+structure ShapeOk (fr : Frame) (rest : List Frame) : Prop where
+  callers : ∀ f ∈ rest, f.pending.isSome = true
+  top : frameShapeViolation true fr = none
+  others : ∀ f ∈ rest, frameShapeViolation false f = none
 
-/-- A machine whose frames are `fr :: rest` is typed when its cells, `fr` and `rest` are. -/
-theorem violation_cons (prog : Program) (st : InterpState) (fr : Frame) (rest : List Frame) :
-    Machine.violation prog st { frames := fr :: rest } = none ↔
-      CellsOk prog st ∧ FrameOk prog st 1023 fr ∧ ∀ f ∈ rest, FrameOk prog st 1023 f := by
-  rw [violation_eq_none]
-  simp
+theorem findSome_zipIdx_shape (rest : List Frame) (k : Nat) (hk : 0 < k) :
+    (rest.zipIdx k).findSome? (fun (p : Frame × Nat) => frameShapeViolation (p.2 == 0) p.1) = none ↔
+      ∀ f ∈ rest, frameShapeViolation false f = none := by
+  induction rest generalizing k with
+  | nil => simp
+  | cons f rest ih =>
+    simp only [List.zipIdx_cons, List.findSome?_cons]
+    have hne : (k == 0) = false := by simp; omega
+    rw [hne]
+    cases h : frameShapeViolation false f with
+    | some _ => simp [h]
+    | none =>
+      simp only [ih (k + 1) (by omega), List.mem_cons, forall_eq_or_imp, h, true_and]
+
+theorem shapes_none (fr : Frame) (rest : List Frame) :
+    ((fr :: rest).zipIdx.findSome? fun (p : Frame × Nat) => frameShapeViolation (p.2 == 0) p.1) =
+      none ↔ frameShapeViolation true fr = none ∧ ∀ f ∈ rest, frameShapeViolation false f = none := by
+  rw [List.zipIdx_cons, List.findSome?_cons]
+  cases h : frameShapeViolation (0 == 0) fr with
+  | some _ => simp_all
+  | none =>
+    simp only [beq_self_eq_true] at h
+    simp only [true_and]
+    exact findSome_zipIdx_shape rest _ (by omega)
+
+theorem callers_none (rest : List Frame) :
+    (rest.findSome? fun f => if f.pending.isSome then (none : Option String)
+      else some s!"f{f.func}: a caller waiting for no call") = none ↔
+      ∀ f ∈ rest, f.pending.isSome = true := by
+  rw [List.findSome?_eq_none_iff]
+  exact forall₂_congr fun f _ => by split <;> simp_all
+
+/-- A machine `fr :: rest` has no violation exactly when it has its shape, its cells are typed
+    and each of its frames is. -/
+theorem violation_cons (prog : Program) (st : InterpState) (m : Machine) (fr : Frame)
+    (rest : List Frame) (hm : m.frames = fr :: rest) :
+    Machine.violation prog st m = none ↔
+      ShapeOk fr rest ∧ CellsOk prog st ∧ FrameOk prog st 1023 fr ∧
+        ∀ f ∈ rest, FrameOk prog st 1023 f := by
+  obtain ⟨frames⟩ := m
+  simp only at hm
+  subst hm
+  have hframes : (List.findSome? (frameViolation prog st 1024) (fr :: rest)) = none ↔
+      FrameOk prog st 1023 fr ∧ ∀ f ∈ rest, FrameOk prog st 1023 f := by
+    rw [List.findSome?_eq_none_iff, List.forall_mem_cons, frameViolation_eq_none]
+    exact and_congr_right fun _ => forall₂_congr fun f _ => frameViolation_eq_none prog st 1023 f
+  unfold Machine.violation
+  simp only [orElse_eq_none, cellViolation_eq_none, List.isEmpty_cons, Bool.false_eq_true,
+    ↓reduceIte, true_and, List.drop_succ_cons, List.drop_zero]
+  rw [shapes_none, callers_none, hframes]
+  constructor
+  · rintro ⟨hc, hca, ⟨ht, hsh⟩, hf⟩
+    exact ⟨⟨hca, ht, hsh⟩, hc, hf⟩
+  · rintro ⟨⟨hca, ht, hsh⟩, hc, hf⟩
+    exact ⟨hc, hca, ⟨ht, hsh⟩, hf⟩
 
 end Fe.Sem

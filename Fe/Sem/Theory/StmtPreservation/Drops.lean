@@ -26,11 +26,11 @@ theorem mem_workCopies (c : LaneCopy) :
 /-- Each item of `new` holds only values, references and lane copies that `item` holds. -/
 def Covered (prog : Program) (fr : Frame) (item : Item) (new : List Item) : Prop :=
   ∀ i ∈ new, (∀ p ∈ itemValues prog fr i, p ∈ itemValues prog fr item) ∧
-    (∀ p ∈ itemRefs i, p ∈ itemRefs item) ∧ (∀ c ∈ itemCopies i, c ∈ itemCopies item)
+    (∀ p ∈ itemRefs i, p ∈ itemRefs prog item) ∧ (∀ c ∈ itemCopies i, c ∈ itemCopies item)
 
 /-- An item that holds nothing the invariant types. -/
 def Inert (prog : Program) (fr : Frame) (i : Item) : Prop :=
-  itemValues prog fr i = [] ∧ itemRefs i = [] ∧ itemCopies i = #[]
+  itemValues prog fr i = [] ∧ itemRefs prog i = [] ∧ itemCopies i = #[]
 
 theorem covered_of_inert {prog : Program} {fr : Frame} {item : Item} {new : List Item}
     (h : ∀ i ∈ new, Inert prog fr i) : Covered prog fr item new := by
@@ -39,10 +39,10 @@ theorem covered_of_inert {prog : Program} {fr : Frame} {item : Item} {new : List
   refine ⟨?_, ?_, ?_⟩ <;> simp [h1, h2, h3]
 
 /-- The innermost frame with its next work item replaced by items it covers. -/
-theorem frameOk_replace {prog : Program} {cells : Array (Option Value)} {fuel : Nat}
+theorem frameOk_replace {prog : Program} {st : InterpState} {fuel : Nat}
     {fr : Frame} {item : Item} {items new : List Item} (hwork : fr.work = item :: items)
     (hnew : Covered prog fr item new)
-    (h : FrameOk prog cells fuel fr) : FrameOk prog cells fuel { fr with work := new ++ items } := by
+    (h : FrameOk prog st fuel fr) : FrameOk prog st fuel { fr with work := new ++ items } := by
   have hitem := h.work item (by rw [hwork]; exact List.mem_cons_self)
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
@@ -63,20 +63,20 @@ theorem frameOk_replace {prog : Program} {cells : Array (Option Value)} {fuel : 
       exact ⟨by rw [itemValues_with_work]; exact this.1, this.2⟩
 
 /-- A step that replaces the innermost frame's next work item by items it covers. -/
-theorem violation_replace {prog : Program} {cells : Array (Option Value)} {m : Machine}
+theorem violation_replace {prog : Program} {st : InterpState} {m : Machine}
     {fr : Frame} {rest : List Frame} {item : Item} {items new : List Item}
-    (hviol : Machine.violation prog cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = item :: items) (hnew : Covered prog fr item new) :
-    Machine.violation prog cells { m with frames := { fr with work := new ++ items } :: rest } = none :=
+    Machine.violation prog st { m with frames := { fr with work := new ++ items } :: rest } = none :=
   violation_top hviol hm _ (frameOk_replace hwork hnew)
 
 theorem stepWork_dropPart_nil (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (part : DropPartWork) (items : List Item) (hchecks : part.checks = [])
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .dropPart part :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.dropPart part) items) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [stepWork, hchecks] at hrun
   obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hrun
   exact violation_replace (new := [_]) hviol hm hwork
@@ -148,10 +148,10 @@ theorem stepWork_dropPart_value (prog : Program) (host : Host ρ σ) (m : Machin
     (checks : List (Nat × Nat × TypeId)) (items : List Item) (hsrc : part.src = .value v)
     (hchecks : part.checks = (len, variant, ty) :: checks)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .dropPart part :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.dropPart part) items) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [stepWork, hchecks, hsrc] at hrun
   obtain ⟨⟨work, fr₁⟩, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, rfl, hinert⟩ := spec_readForDrop_value prog fr v _ ty _
@@ -165,11 +165,11 @@ theorem stepWork_destroy_value (prog : Program) (host : Host ρ σ) (m : Machine
     (items : List Item)
     (hnocall : ∀ info, prog.types[ty]? = some info → info.dropImpl = none ∨ fieldWise = true)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .destroy (.value v) path ty fieldWise :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.destroy (.value v) path ty fieldWise) items) st r s
       m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [stepWork] at hrun
   obtain ⟨info, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨hinfo, hst, hs⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
@@ -178,7 +178,7 @@ theorem stepWork_destroy_value (prog : Program) (host : Host ρ σ) (m : Machine
       Spec x (fun p => p.2 = fr ∧ ∀ i ∈ p.1, Inert prog fr i) →
       RunsTo (x >>= fun p => pure { m with frames := { p.2 with work := p.1 ++ items } :: rest })
         st r s m' st' s' →
-      Machine.violation prog st'.cells m' = none := by
+      Machine.violation prog st' m' = none := by
     intro x hx hr
     obtain ⟨⟨work, fr₁⟩, st₂, s₂, h₂, h₃⟩ := runI_bind _ _ _ _ _ _ _ _ hr
     obtain ⟨rfl, rfl, rfl, hinert⟩ := hx _ _ _ _ _ _ h₂
@@ -236,11 +236,11 @@ theorem stepWork_dropParts_cons (prog : Program) (host : Host ρ σ) (m : Machin
     (rest : List Frame) (src : DropSrc) (ty : TypeId) (part : DropPart) (parts : List DropPart)
     (fieldWise : Bool) (items : List Item)
     (st : InterpState) (r : ρ) (s : σ) (m' : Machine) (st' : InterpState) (s' : σ)
-    (hviol : Machine.violation prog st.cells m = none) (hm : m.frames = fr :: rest)
+    (hviol : Machine.violation prog st m = none) (hm : m.frames = fr :: rest)
     (hwork : fr.work = .dropParts src ty (part :: parts) fieldWise :: items)
     (hrun : RunsTo (stepWork prog host m fr rest (.dropParts src ty (part :: parts) fieldWise) items)
       st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [stepWork] at hrun
   obtain ⟨flagged, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨rfl, rfl, -⟩ := (by
@@ -282,9 +282,9 @@ variable {ρ σ : Type}
 
 /-- The frame with its work replaced by items whose values and references are typed, and which
     hold no lane copy. -/
-theorem frameOk_set_work {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {fr : Frame}
-    (h : FrameOk prog cells fuel fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog cells fr i)
-    (hcopies : ∀ i ∈ new, itemCopies i = #[]) : FrameOk prog cells fuel { fr with work := new } := by
+theorem frameOk_set_work {prog : Program} {st : InterpState} {fuel : Nat} {fr : Frame}
+    (h : FrameOk prog st fuel fr) (new : List Item) (hok : ∀ i ∈ new, ItemOk prog st fr i)
+    (hcopies : ∀ i ∈ new, itemCopies i = #[]) : FrameOk prog st fuel { fr with work := new } := by
   refine ⟨h.env, h.roots, fun copy hcopy => h.copies copy ?_, fun i hi => ?_, h.sessions⟩
   · rw [mem_frameLaneCopies] at hcopy ⊢
     rcases hcopy with hcopy | hcopy
@@ -309,10 +309,10 @@ theorem valueTy_run (fr : Frame) (v : ValueId) (st : InterpState) (r : ρ) (s : 
 theorem statementWork_drop (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame)
     (rest : List Frame) (statement : Statement) (target : DropTarget)
     (hkind : statement.kind = .drop target) (st : InterpState) (r : ρ) (s : σ)
-    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st.cells m = none)
+    (m' : Machine) (st' : InterpState) (s' : σ) (hviol : Machine.violation prog st m = none)
     (hm : m.frames = fr :: rest)
     (hrun : RunsTo (statementWork prog host m fr rest statement) st r s m' st' s') :
-    Machine.violation prog st'.cells m' = none := by
+    Machine.violation prog st' m' = none := by
   simp only [statementWork, hkind] at hrun
   obtain ⟨drops, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
   obtain ⟨-, rfl, rfl⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
