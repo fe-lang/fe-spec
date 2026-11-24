@@ -900,4 +900,188 @@ theorem enterInput_step (prog : Program) (host : Host ρ σ) (name : String) (ar
       obtain ⟨rfl, hy⟩ := hload p.2 _ _ _ r _ v st₄ s₄ hext0 (Nat.le_refl _) href h₇
       exact input_root_tail prog body c0 cA rs hW hinj fr _ hinv _ _ root info hi hslot rfl _ (Or.inl ⟨rfl, argOk_of_typed hy⟩) r _ fr' st' s' h₈
 
+/-- A value fit to be its type is of it in the cells `enter` leaves. -/
+theorem Good.typed {prog : Program} {c0 : Array (Option Value)} {hi : Nat}
+    {cells : Array (Option Value)} {ty : TypeId} {x : Value} (h : Good prog c0 hi cells ty x)
+    (hc : CellsExtend c0 cells) (hhi : c0.size ≤ hi) : Typed prog cells ty x := by
+  rcases h with h | ⟨c, k, target, y, info, rfl, h2, h3, h4, h5, h6⟩
+  · exact h.extend hc
+  · have hcs : c < cells.size := (Array.getElem?_eq_some_iff.mp h3).1
+    have hT : 1 ≤ prog.types.size := by
+      have := (Array.getElem?_eq_some_iff.mp h4).1; omega
+    have hfuel : typeFuel prog c0 + 2 ≤ typeFuel prog cells := by
+      unfold typeFuel
+      have : (prog.types.size + 1) * (c0.size + 1) + (prog.types.size + 1) ≤
+          (prog.types.size + 1) * (cells.size + 1) := by
+        rw [← Nat.mul_succ]; exact Nat.mul_le_mul_left _ (by omega)
+      omega
+    obtain ⟨j, hj⟩ : ∃ j, typeFuel prog cells = j + 2 := ⟨typeFuel prog cells - 2, by omega⟩
+    unfold Typed
+    rw [hj]
+    obtain ⟨_, kind, _⟩ := info
+    simp only at h5; subst h5
+    simp only [hasType, h4, refHasType, h3, Value.reach]
+    exact hasType_extend prog hc _ _ _ _ (by omega) h6
+
+theorem enterInputs_run (prog : Program) (host : Host ρ σ) (name : String) (args : Array Value)
+    (effects : Array (Nat × Ref)) (body : Body) (c0 cA : Array (Option Value))
+    (rs : Array (Option Ref))
+    (hW : ∀ c, Written body rs c → c0.size ≤ c ∧ c < cA.size)
+    (hinj : ∀ (i j c : Nat), rs[i]? = some (some (.cell c [])) → rs[j]? = some (some (.cell c [])) →
+      c0.size ≤ c → i = j)
+    (hc0 : CellsExtend c0 cA) (hargs : ArgsTyped prog c0 body args)
+    (heffs : EffectsTyped prog c0 body effects) (hload : LoadTyped prog host c0)
+    (hfresh : InputRootsFresh body) :
+    ∀ (l : List Input), (∀ i ∈ l, i ∈ body.inputs) →
+      ∀ (fr : Frame) (st : InterpState) (r : ρ) (s : σ) (fr' : Frame) (st' : InterpState) (s' : σ),
+      InputInv prog c0 cA.size body rs cA fr st.cells →
+      runI (l.foldlM (enterInput prog host name args effects body) fr) st r s =
+        some (.ok (.ok (fr', st'), s')) →
+      InputInv prog c0 cA.size body rs cA fr' st'.cells
+  | [], _, fr, st, r, s, fr', st', s', hinv, h => by
+    obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ h
+    exact hinv
+  | input :: l, hl, fr, st, r, s, fr', st', s', hinv, h => by
+    rw [List.foldlM_cons] at h
+    obtain ⟨fr₁, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+    have hinv₁ := enterInput_step prog host name args effects body c0 cA rs input
+      (hl input (List.mem_cons_self ..)) hW hinj hc0 hargs heffs hload hfresh fr st r s fr₁ st₁ s₁
+      hinv h₁
+    exact enterInputs_run prog host name args effects body c0 cA rs hW hinj hc0 hargs heffs hload
+      hfresh l (fun i hi => hl i (List.mem_cons_of_mem _ hi)) fr₁ st₁ r s₁ fr' st' s' hinv₁ h₂
+
+/-- A cell reference of a type, as a root: the cell of the root's type. -/
+theorem cellOk_of_refTyped {prog : Program} {cells : Array (Option Value)} {c : Nat} {ty : TypeId}
+    (h : RefTyped prog cells ty (.cell c [])) : CellOk prog cells c ty := by
+  obtain ⟨k, hk⟩ := typeFuel_succ' prog cells
+  unfold RefTyped at h
+  rw [hk] at h
+  unfold refHasType at h
+  cases hc : cells[c]? with
+  | none => simp [hc] at h
+  | some o =>
+    refine ⟨o, hc, fun x hx => ?_⟩
+    subst hx
+    simp only [hc, Value.reach] at h
+    exact hasType_extend prog (CellsExtend.refl _) _ _ _ _ (by omega) h
+
+/-- `enter` builds a frame without a violation, and the cells it leaves extend the caller's, so
+    the frames below stay typed (`violation_extend`). -/
+theorem enter_frameOk (prog : Program) (host : Host ρ σ) (func : FuncId) (args : Array Value)
+    (effects : Array (Nat × Ref)) (st : InterpState) (r : ρ) (s : σ) (fr' : Frame)
+    (st' : InterpState) (s' : σ)
+    (hbody : ∀ f owner projection dropImpl result body, prog.funcs[func]? = some f →
+      f.kind = .body owner projection dropImpl result body →
+      ArgsTyped prog st.cells body args ∧ EffectsTyped prog st.cells body effects ∧
+        InputRootsFresh body)
+    (hbelow : EffectsBelow effects st.cells.size) (hload : LoadTyped prog host st.cells)
+    (h : runI (enter prog host func args effects) st r s = some (.ok (.ok (fr', st'), s'))) :
+    CellsExtend st.cells st'.cells ∧ FrameOk prog st'.cells 1023 fr' := by
+  rw [enter_eq] at h
+  obtain ⟨f, st₁, s₁, h₁, h₂⟩ := runI_bind _ _ _ _ _ _ _ _ h
+  obtain ⟨hf, hst₁, hs₁⟩ := runI_expectSome _ _ _ _ _ _ _ _ h₁
+  rw [hst₁, hs₁] at h₂
+  split at h₂
+  · rename_i owner projection dropImpl result body hk
+    obtain ⟨hargs, heffs, hfresh⟩ := hbody f owner projection dropImpl result body hf hk
+    dsimp only at h₂
+    split at h₂
+    · exact absurd h₂ (runI_throw_bind_ne' _ _ _ _ _ _ _ _)
+    obtain ⟨rsA, stA, sA, h₃, h₄⟩ := runI_bind _ _ _ _ _ _ _ _ h₂
+    rw [Array.mapM_eq_mapM_toList] at h₃
+    obtain ⟨rl, h₃', rfl⟩ := runI_map _ _ _ _ _ _ _ _ h₃
+    obtain ⟨rfl, hlen, hextA, hrels, hinj⟩ := enterRoots_run prog f.name effects st.cells.size
+      hbelow body.roots.toList st r s rl stA sA (Nat.le_refl _) h₃'
+    obtain ⟨fr₁, st₂, s₂, h₅, h₆⟩ := runI_bind _ _ _ _ _ _ _ _ h₄
+    obtain ⟨flags, rfl, hst₂, hs₂⟩ := applyFlags_run _ _ _ _ _ _ _ _ h₅
+    rw [hst₂, hs₂, ← Array.foldlM_toList] at h₆
+    have hrel : ∀ (i : Nat) (info : RootInfo) (res : Option Ref), body.roots[i]? = some info →
+        rl.toArray[i]? = some res → RootRel prog effects st.cells.size stA.cells info res :=
+      fun i info res hi hres => hrels i info res (by simpa using hi) (by simpa using hres)
+    have hinj' : ∀ (i j c : Nat), rl.toArray[i]? = some (some (.cell c [])) →
+        rl.toArray[j]? = some (some (.cell c [])) → st.cells.size ≤ c → i = j :=
+      fun i j c hi hj hc => hinj i j c (by simpa using hi) (by simpa using hj) hc
+    have hroot : ∀ (i : Nat) (res : Option Ref), rl.toArray[i]? = some res →
+        ∃ info, body.roots[i]? = some info := by
+      intro i res hres
+      have : i < rl.length := by simpa using (Array.getElem?_eq_some_iff.mp hres).1
+      exact ⟨body.roots[i]'(by simp at hlen; omega), Array.getElem?_eq_getElem _⟩
+    have hW : ∀ c, Written body rl.toArray c → st.cells.size ≤ c ∧ c < stA.cells.size := by
+      rintro c ⟨i, info, hr, hi, hs⟩
+      have := hrel i info _ hi hr
+      rcases hs with ⟨n, hk'⟩ | ⟨n, hk'⟩ <;> simp only [RootRel, hk'] at this <;>
+      · obtain ⟨c', h1, h2, h3⟩ := this
+        cases h1
+        exact ⟨h2, (Array.getElem?_eq_some_iff.mp h3).1⟩
+    have hinit : InputInv prog st.cells stA.cells.size body rl.toArray stA.cells
+        { enterFrame func body rl.toArray with flags } stA.cells :=
+      { hbody := rfl
+        roots := fun _ _ h => h
+        borrows := rfl
+        pending := rfl
+        sessions := rfl
+        work := rfl
+        size := Nat.le_refl _
+        grow := Grow.refl _ _ _
+        env := fun i x info he _ => by simp [enterFrame, Array.getElem?_replicate] at he
+        slots := fun i c info hr hi hs => by
+          have := hrel i info _ hi hr
+          rcases hs with ⟨n, hk'⟩ | ⟨n, hk'⟩ <;> simp only [RootRel, hk'] at this <;>
+          · obtain ⟨c', h1, -, h3⟩ := this
+            cases h1
+            exact ⟨none, h3, fun y hy => by cases hy⟩ }
+    have hfinal := enterInputs_run prog host f.name args effects body st.cells stA.cells rl.toArray
+      hW hinj' hextA hargs heffs hload hfresh body.inputs.toList (fun i hi => by simpa using hi)
+      _ stA r sA fr' st' s' hinit h₆
+    have hext : CellsExtend st.cells st'.cells := hfinal.c0_extend hextA (fun c hc => (hW c hc).1)
+    have hhi : st.cells.size ≤ stA.cells.size := hextA.size_le
+    refine ⟨hext, ?_⟩
+    have hb := hfinal.hbody
+    refine { env := ?_, roots := ?_, copies := ?_, work := ?_, sessions := ?_ }
+    · intro i x info he hi
+      rw [hb] at hi
+      exact (hfinal.env i x info he hi).typed hext hhi
+    · intro i c info hr hi
+      rw [hb] at hi
+      have hrs := hfinal.roots i _ hr
+      have hrr := hrel i info _ hi hrs
+      rcases hk' : info.kind with n | n | b | v | v <;> simp only [RootRel, hk'] at hrr
+      · obtain ⟨o, ho, hy⟩ := hfinal.slots i c info hrs hi (Or.inl ⟨n, hk'⟩)
+        exact ⟨o, ho, fun y hyo => (hy y hyo).typed hext hhi⟩
+      · obtain ⟨o, ho, hy⟩ := hfinal.slots i c info hrs hi (Or.inr ⟨n, hk'⟩)
+        exact ⟨o, ho, fun y hyo => (hy y hyo).typed hext hhi⟩
+      · rcases hrr with ⟨p, hp, hpr⟩ | ⟨c', v, hcr, hge, hcv, hv⟩
+        · have hmem : info ∈ body.roots := Array.mem_of_getElem? hi
+          have := heffs.2 info hmem b hk' p hp
+          rw [← Option.some.inj hpr] at this
+          exact (cellOk_of_refTyped this).extend hext
+        · cases hcr
+          have hnw : ¬ Written body rl.toArray c := by
+            rintro ⟨j, info', hj, hij, hs⟩
+            have := hinj' j i c hj hrs hge
+            subst this
+            rw [hi] at hij; cases hij
+            rcases hs with ⟨n, hn⟩ | ⟨n, hn⟩ <;> rw [hk'] at hn <;> cases hn
+          have hcA : c < stA.cells.size := (Array.getElem?_eq_some_iff.mp hcv).1
+          have hcf := hfinal.grow.2 c hcA hnw
+          rw [hcv] at hcf
+          refine ⟨some v, hcf, fun y hy => ?_⟩
+          cases hy
+          have hsz : c < st'.cells.size := (Array.getElem?_eq_some_iff.mp hcf).1
+          refine hasType_extend prog (CellsExtend.refl _) _ _ _ _ ?_ (hv st'.cells)
+          unfold typeFuel
+          have : 2 ≤ st'.cells.size + 1 := by omega
+          have := Nat.mul_le_mul_left (prog.types.size + 1) this
+          omega
+      · cases hrr
+      · cases hrr
+    · intro c hc
+      simp [checkedCopies, hfinal.borrows, hfinal.pending, hfinal.sessions, hfinal.work,
+        workCopies] at hc
+    · intro item hi
+      rw [hfinal.work] at hi; cases hi
+    · intro e he
+      rw [hfinal.sessions] at he; simp at he
+  · exact absurd h₂ (runI_malformed_ne _ _ _ _ _ _ _)
+
 end Fe.Sem
