@@ -373,6 +373,34 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 (`evm_init_code_hash` `Predict`/`Make`, `factory` `CreateChild`, `storage_bytes_to_memory`
 `Deploy`).
 
+## EVM host and the differential audit
+
+The proofs repository (`fe-equivm-proofs`, branch `fe-spec`) depends on this package by path and
+takes the model monad from it (`Fe.Core`, `Fe.Partial`, `Fe.Embed`; its own copies are gone).
+Both packages have modules under the root `Fe`, so this package's library names its modules by
+`globs` and has no root (`lakefile.toml`): a root `Fe` would claim the proofs repository's
+`Fe.EVM.*` too. Lean's search path cannot split a root between packages either, so a file that
+imports both elaborates with `lake lean <file>`, not `lake env lean`.
+
+`Fe/EVM/SpecHost.lean` there is `specHost : Host Env World` on the exported models' EVM world:
+each field is the operation of `World.lean`/`Calls.lean` exported code calls for it (`alloc`,
+`sload`/`sstore`, `tload`/`tstore`, `emit`, `gas` from the feed, `call`/`staticcall`/
+`delegatecall`, `create`/`create2`, `initCodeOffset`/`initCodeLen`, …), words converted at the
+boundary. Not provided: `selfDestruct` (`Calls.lean`'s `selfdestruct` halts itself, and exported
+code never calls it). `msize` is the memory size rounded up to a word. A run first reserves low
+memory as the exported entries do (`reserve`), so that no allocation is at address 0.
+
+The export audit (`scripts/audit_exports.sh`) runs each Fe-test call and each generated call
+three ways from one world and feed: the bytecode in EVMLean, the exported model, and `runtime`
+/ `initEntry` of the serialized IR on `specHost` (each entry call bounded by `interpFuel` steps).
+The deployment's result is the runtime code followed by `initEntry`'s immutable words, as for the
+model. The comparison is the proofs repository's `P1` relation (outcome kind, return or revert
+data, panic codes as their revert data, account map including transient storage, logs), with
+its escapes for out-of-gas and stack overflow on the bytecode side; memory is not compared.
+The audit prints `DIFF3` lines (pairs that disagree), `SPEC` lines (`unsupported`, `malformed`,
+`outOfFuel`), `NOIR` lines (no IR for a target) and three-way counts. The proofs repository's
+README documents the lines and the command.
+
 ## Open items for later phases
 
 1. Creation on the reference host (it needs the creation code of the contracts deployed, which
