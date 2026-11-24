@@ -980,4 +980,14 @@ theorem evalExpr_projectValue (prog : Program) (host : Host ρ σ) (fr : Frame) 
   obtain ⟨hres, rfl, rfl⟩ := projectValue_path prog fr name func _ r path.toList f _ _ a _ _ _ _ _ hp hat hx
   exact hres
 
+/-- A place expression or a call is no value `evalExpr` gives: the machine runs those as work
+    items, and `evalExpr` of one fails. -/
+theorem evalExpr_not_value (prog : Program) (host : Host ρ σ) (fr : Frame) (e : Expr)
+    (he : (∃ p m, e = .load p m) ∨ (∃ p k m, e = .borrow p k m) ∨ (∃ p m, e = .makeView p m) ∨
+      (∃ a b c d, e = .call a b c d))
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ) :
+    runI (evalExpr prog host fr e) st r s ≠ some (.ok (.ok ((v, fr'), st'), s')) := by
+  rcases he with ⟨_, _, rfl⟩ | ⟨_, _, _, rfl⟩ | ⟨_, _, rfl⟩ | ⟨_, _, _, _, rfl⟩ <;>
+    simp only [evalExpr, malformed] <;> exact runI_throw_ne _ _ _ _ _ _ _
+
 end Fe.Sem
