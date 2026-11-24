@@ -114,4 +114,81 @@ theorem evalExpr_unary (prog : Program) (host : Host ρ σ) (widths : IntWidths 
     rw [← heq]
     exact hasType_int_fuel _ _ _ ti bits signed hti htk _
       (IntTy.bitNot_fits _ (by have := (widths _ _ _ _ hti htk).1; simp; omega) _)
+/-- A comparison gives a `bool`. -/
+theorem binaryValue_comp (prog : Program) (ty : TypeId) (c : CompOp) (a b v : Value)
+    (st st' : InterpState) (r : ρ) (s s' : σ)
+    (h : runI (binaryValue prog ty (.comp c) a b : InterpM ρ σ Value) st r s =
+      some (.ok (.ok (v, st'), s'))) : ∃ x, v = .bool x := by
+  unfold binaryValue at h
+  split at h
+  all_goals first
+    | (obtain ⟨rfl, -, -⟩ := runI_pure _ _ _ _ _ _ _ h; exact ⟨_, rfl⟩)
+    | exact absurd h (runI_throw_ne _ _ _ _ _ _ _)
+    | (rename_i hne; exact absurd rfl (hne _ _ _ rfl rfl))
+
+/-- `Binary` gives a value of its result's type: a comparison a `bool`; an arithmetic or bitwise
+    operation on integers an integer of the operands' type (`arith_fits`), on `bool`s a `bool`. -/
+theorem evalExpr_binary (prog : Program) (host : Host ρ σ) (widths : IntWidths prog) (fr : Frame)
+    (lhs rhs : Operand) (op : BinOp) (name : String) (func : Func) (result : ValueId)
+    (info : ValueInfo)
+    (hty : (BodyCtx.mk prog name func fr.body).expr result (.binary op lhs rhs) = .ok ())
+    (hinfo : fr.body.values[result]? = some info)
+    (st : InterpState) (r : ρ) (s : σ) (v : Value) (fr' : Frame) (st' : InterpState) (s' : σ)
+    (henv : EnvTyped prog st.cells fr)
+    (hrun : runI (evalExpr prog host fr (.binary op lhs rhs)) st r s =
+      some (.ok (.ok ((v, fr'), st'), s'))) :
+    hasType prog st'.cells (typeFuel prog st'.cells) info.ty v = true := by
+  cases hl : fr.body.values[lhs.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hl, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure] at hty
+  | some lInfo =>
+  cases hr : fr.body.values[rhs.value]? with
+  | none =>
+    simp [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hl, hr, throw, throwThe,
+      MonadExceptOf.throw, bind, Except.bind, pure, Except.pure, checkThat] at hty
+    split at hty <;> simp_all
+  | some rInfo =>
+  simp only [BodyCtx.expr, BodyCtx.valueTy, BodyCtx.operandTy, hinfo, hl, hr, pure_bind] at hty
+  obtain ⟨-, h1⟩ := checkThat_bind_ok hty
+  obtain ⟨-, h2⟩ := checkThat_bind_ok h1
+  obtain ⟨-, h3⟩ := checkThat_bind_ok h2
+  have hok := checkThat_ok h3
+  simp only [evalExpr, valueTy_eq fr hl, pure_bind] at hrun
+  obtain ⟨a, st₁, s₁, ha, hrest⟩ := runI_bind _ _ _ _ _ _ _ _ hrun
+  obtain ⟨hat, rfl, rfl⟩ := value_typed henv ha hl
+  obtain ⟨b, st₂, s₂, hb, hrest₂⟩ := runI_bind _ _ _ _ _ _ _ _ hrest
+  obtain ⟨hbt, rfl, rfl⟩ := value_typed henv hb hr
+  obtain ⟨w, st₃, s₃, hw, hp⟩ := runI_bind _ _ _ _ _ _ _ _ hrest₂
+  obtain ⟨hv, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp
+  cases hv
+  cases op with
+  | comp c =>
+    simp only [Bool.and_eq_true] at hok
+    obtain ⟨x, rfl⟩ := binaryValue_comp prog _ c a b _ _ _ _ _ _ hw
+    exact hasType_bool_fuel _ _ _ hok.1.2 _
+  | _ =>
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hok
+    obtain ⟨⟨heq, heq'⟩, hkind⟩ := hok
+    rcases hkind with hint | ⟨hbool, hop⟩
+    · obtain ⟨ti, bits, signed, hti, htk⟩ := isInt_some hint
+      obtain ⟨x, rfl, hx⟩ := hasType_int_inv hti htk hat
+      rw [← heq] at hbt
+      obtain ⟨y, rfl, -⟩ := hasType_int_inv hti htk hbt
+      simp only [binaryValue, intTyOf_eq prog hti htk, pure_bind, map_eq_pure_bind] at hw
+      obtain ⟨m, st₄, s₄, hm, hp'⟩ := runI_bind _ _ _ _ _ _ _ _ hw
+      obtain ⟨harith, rfl, rfl⟩ := runI_liftOp _ _ _ _ _ _ _ hm
+      obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hp'
+      rw [← heq']
+      exact hasType_int_fuel _ _ _ ti bits signed hti htk _
+        (IntTy.arith_fits _ (widths _ _ _ _ hti htk).1 _ _ _ _ hx harith)
+    · obtain ⟨x, rfl⟩ := hasType_bool_inv hbool hat
+      rw [← heq] at hbt
+      obtain ⟨y, rfl⟩ := hasType_bool_inv hbool hbt
+      simp only [binaryValue] at hw hop
+      first
+        | (obtain ⟨rfl, rfl, rfl⟩ := runI_pure _ _ _ _ _ _ _ hw
+           rw [← heq']; exact hasType_bool_fuel _ _ _ hbool _)
+        | simp at hop
+
 end Fe.Sem

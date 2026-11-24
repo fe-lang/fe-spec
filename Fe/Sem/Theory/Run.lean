@@ -115,6 +115,29 @@ theorem hasType_int_fuel (prog : Program) (cells : Array (Option Value)) (ty : T
   obtain ⟨k, hk'⟩ := typeFuel_succ prog cells
   rw [hk', hasType_int _ _ _ _ _ _ _ hty hk]; exact hn
 
+theorem hasType_bool_inv {prog : Program} {cells : Array (Option Value)} {fuel : Nat} {ty : TypeId}
+    (hb : isBool prog ty = true) {v : Value} (h : hasType prog cells fuel ty v = true) :
+    ∃ b, v = .bool b := by
+  have : kind? prog ty = some .bool := by simpa [isBool] using hb
+  obtain ⟨info, hty, hk⟩ := kind?_some this
+  cases fuel with
+  | zero => simp [hasType] at h
+  | succ fuel =>
+    obtain ⟨_, kind, _⟩ := info
+    simp only at hk
+    subst hk
+    cases v <;> simp [hasType, hty] at h
+    exact ⟨_, rfl⟩
+
+theorem isInt_some {prog : Program} {ty : TypeId} (h : isInt prog ty = true) :
+    ∃ info bits signed, prog.types[ty]? = some info ∧ info.kind = .int bits signed := by
+  cases hk : kind? prog ty with
+  | none => simp [isInt, hk] at h
+  | some k =>
+    cases k <;> simp [isInt, hk] at h
+    obtain ⟨info, hty, hk'⟩ := kind?_some hk
+    exact ⟨info, _, _, hty, hk'⟩
+
 /-- A defined value the frame reads is of its type. -/
 theorem value_typed {prog : Program} {cells : Array (Option Value)} {fr : Frame}
     (henv : EnvTyped prog cells fr) {i : ValueId} {st st' : InterpState} {r : ρ} {s s' : σ}
