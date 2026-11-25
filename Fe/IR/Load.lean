@@ -22,7 +22,10 @@ named by its key, under `ty` or `fn` of the library's or the program's namespace
   relative to the root of its package, `lib.digest`, what identifies the text loaded (a program
   loaded against `lib` refuses a library file whose text changed since), and
   `lib.provenance : Provenance`, what the file records of the compiler and the sources;
-* `p.ty.«key»`, `p.fn.«key»`, … for the contract's own entries, `p.contractPlan : Contract`,
+* `p.ty.«key»`, `p.fn.«key»`, … for the contract's own entries that the library does not
+  have (an entry of the contract's ingot that another contract's library also has, such as a
+  workspace member's function another member calls, is the library's, `lib.…`: which it is
+  depends on the library the program is loaded against), `p.contractPlan : Contract`,
   `p.provenance : Provenance` (with the hashes of the bytecode the same compiler run produced;
   `Program.link` has checked that the library's is the one the contract file records), and
   `p : Program`, whose tables list the library's constants followed by the contract's, so that

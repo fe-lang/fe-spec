@@ -98,9 +98,15 @@ the contract's root provider), the scope of a method or a body, or the body of a
 
 **Linking** (`Program.link`, used by the runtime reader `Program.ofJson library contract` and
 by the loader): the program's tables are the library's entries, in the library file's order,
-followed by the contract's; each tagged key is replaced by the index of the entry with that key,
-a library entry's among the library's alone (an unresolved or duplicated key is an error naming
-it), and the result is read with the derived `FromJson` below.  The two files must have version 2
+followed by the contract's that the library does not have; each tagged key is replaced by the
+index of the entry with that key, a library entry's among the library's alone (an unresolved
+key is an error naming it), and the result is read with the derived `FromJson` below.  A
+contract entry the library also has (an entry of the contract's ingot that is a library entry
+of another contract, such as a workspace member's function another member calls) must equal the
+library's entry as serialized, and is the library's; a differing one (the other member built
+with another arithmetic) is refused, and any other key twice is an error.  So whether such an
+entry is a constant `lib.…` or `p.…` of a loaded program depends on the library it is loaded
+against.  The two files must have version 2
 and the same target, and the library must have the compiler and each library ingot the contract
 file's `provenance.library` records (`checkLibraryProvenance`).  `Library.ofJson` reads a
 library file alone.

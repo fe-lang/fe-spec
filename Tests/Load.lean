@@ -55,7 +55,24 @@ def loadChecks : IO (List (String × Bool)) := do
     | .error _ => ""
   let unclosed := libText.replace "{\"$ty\":\"u256\"}"
     "{\"$ty\":\"scalar_store::FeScalarStoreMsg::Get\"}"
-  let refused := [
+  -- A contract entry the library has is the library's if it is the same, and refused if not.
+  let withEntry := fun (change : Lean.Json → Lean.Json) =>
+    match Lean.Json.parse libText, Lean.Json.parse contract with
+    | .ok lib, .ok file =>
+      let entry := ((lib.getObjValD "funcs").getArr?.toOption.getD #[])[0]!
+      let funcs := (file.getObjValD "funcs").getArr?.toOption.getD #[]
+      (file.setObjVal! "funcs" (.arr (funcs.push (change entry)))).compress
+    | _, _ => ""
+  let same := withEntry id
+  let differs := withEntry fun entry => entry.setObjVal! "mayReturn" (.bool false)
+  let sameLinked := match Program.link libText same, Program.link libText contract with
+    | .ok linked, .ok plain => linked.program == plain.program && linked.funcKeys == plain.funcKeys
+    | _, _ => false
+  let shared := [
+    ("link takes a contract entry equal to the library's as the library's", sameLinked),
+    ("link refuses a contract entry that differs from the library's",
+      !(Program.link libText differs).toBool)]
+  let refused := shared ++ [
     (s!"link refuses a library with another ingot", (Program.link libText contract).toBool &&
       !(Program.link other contract).toBool),
     (s!"link refuses a library entry that refers to the contract's", unclosed != libText &&

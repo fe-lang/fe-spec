@@ -71,6 +71,21 @@ def index (entries : Array Json) : Except String (Array String × Std.HashMap St
     ids := ids.insert keys[i] i
   pure (keys, ids)
 
+/-- The contract's entries `own` the library (`library`, by key `ids`) does not have.  An entry
+    of the contract's own ingot can be a library entry of another contract (a function of a
+    workspace member another member calls), so a library can have it: it must be the library's
+    entry as serialized, and is then the library's. -/
+def shared (what : String) (library : Array Json) (ids : Std.HashMap String Nat)
+    (own : Array Json) : Except String (Array Json) :=
+  own.filterM fun entry => do
+    let key ← entry.getObjValAs? String "key"
+    match ids[key]? with
+    | none => pure true
+    | some i =>
+      unless library[i]? == some entry do
+        throw s!"the contract's {what} `{key}` differs from the library's"
+      pure false
+
 def checkVersion (what : String) (file : Json) : Except String Unit := do
   let version ← file.getObjValAs? Nat "version"
   if version != irVersion then
@@ -134,10 +149,12 @@ def checkLibraryProvenance (recorded library : Json) : Except String Unit := do
         throw s!"the contract was serialized with an ingot `{name}` the library does not have"
 
 /-- Link the contract file `contract` against the library file `library`: the program's tables
-    are the library's entries, in the library file's order, followed by the contract's, and each
-    reference by key is the index of the entry with that key (a library entry's among the
-    library's).  The two must be of this version and for one target, and the library must have
-    the library ingots the contract file records (`checkLibraryProvenance`). -/
+    are the library's entries, in the library file's order, followed by the contract's that the
+    library does not have, and each reference by key is the index of the entry with that key (a
+    library entry's among the library's).  A contract entry the library has must be the
+    library's entry as serialized, and is the library's (`shared`); any other key twice is an
+    error.  The two must be of this version and for one target, and the library must have the
+    library ingots the contract file records (`checkLibraryProvenance`). -/
 def Program.link (library contract : String) : Except String Linked := do
   let lib ← Json.parse library
   let file ← Json.parse contract
@@ -148,13 +165,14 @@ def Program.link (library contract : String) : Except String Linked := do
   checkLibraryProvenance ((file.getObjValD "provenance").getObjValD "library")
     (lib.getObjValD "provenance")
   let (libTypes, libFuncs) := (← table lib "types", ← table lib "funcs")
-  let (ownTypes, ownFuncs) := (← table file "types", ← table file "funcs")
-  let (typeKeys, typeIds) ← index (libTypes ++ ownTypes)
-  let (funcKeys, funcIds) ← index (libFuncs ++ ownFuncs)
   -- The library's entries refer to the library's only: resolved against its own tables, which
   -- come first, so that their indices are the program's.
   let (_, libTypeIds) ← index libTypes
   let (_, libFuncIds) ← index libFuncs
+  let ownTypes ← shared "type" libTypes libTypeIds (← table file "types")
+  let ownFuncs ← shared "function" libFuncs libFuncIds (← table file "funcs")
+  let (typeKeys, typeIds) ← index (libTypes ++ ownTypes)
+  let (funcKeys, funcIds) ← index (libFuncs ++ ownFuncs)
   let resolveLib := fun (entries : Array Json) => entries.mapM (resolve libTypeIds libFuncIds)
   let resolveOwn := fun (entries : Array Json) => entries.mapM (resolve typeIds funcIds)
   let resolved := Json.mkObj [
