@@ -41,16 +41,26 @@ def loadChecks : IO (List (String × Bool)) := do
   let bytecode := (s!"provenance of fixtures/scalar_store.json: bytecode hashes",
     Fe.Proofs.scalarStore.provenance.creation.isSome &&
       Fe.Proofs.scalarStore.provenance.runtime.isSome)
-  -- A contract file does not link against a library with other provenance.
+  -- A contract file does not link against a library without one of the library ingots it
+  -- records, nor against a library one of whose entries refers to the contract's.
   let libText ← IO.FS.readFile "fixtures/library.json"
-  let other := match Lean.Json.parse libText with
-    | .ok json => (json.setObjVal! "provenance"
-        ((json.getObjValD "provenance").setObjVal! "sources" (Lean.Json.mkObj []))).compress
-    | .error _ => ""
   let contract ← IO.FS.readFile "fixtures/scalar_store.json"
-  let refused := (s!"link refuses another library's provenance",
-    (Program.link libText contract).toBool && !(Program.link other contract).toBool)
-  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: bytecode :: refused ::
-    programs ++ sources)
+  let other := match Lean.Json.parse libText with
+    | .ok json =>
+      let provenance := json.getObjValD "provenance"
+      let ingots := provenance.getObjValD "ingots"
+      let core := (ingots.getObjValD "core").setObjVal! "arithmetic" "unchecked"
+      (json.setObjVal! "provenance"
+        (provenance.setObjVal! "ingots" (ingots.setObjVal! "core" core))).compress
+    | .error _ => ""
+  let unclosed := libText.replace "{\"$ty\":\"u256\"}"
+    "{\"$ty\":\"scalar_store::FeScalarStoreMsg::Get\"}"
+  let refused := [
+    (s!"link refuses a library with another ingot", (Program.link libText contract).toBool &&
+      !(Program.link other contract).toBool),
+    (s!"link refuses a library entry that refers to the contract's", unclosed != libText &&
+      !(Program.link unclosed contract).toBool)]
+  pure (("fe_library fixtures/library.json", library == Fe.Proofs.lib) :: bytecode ::
+    refused ++ programs ++ sources)
 
 end Tests

@@ -18,7 +18,9 @@ named by its key, under `ty` or `fn` of the library's or the program's namespace
   `lib.fn.«key».body : Body` and `lib.fn.«key».blk_j : Block` for each block `j`; and
   `lib.ty.«key».id` and `lib.fn.«key».id`, the entry's index in every program that has it
   (`callFunc p host lib.fn.«key».id args`), reducible;
-* `lib : Library`, the library's tables of these constants, `lib.file`, the path of its file, and
+* `lib : Library`, the library's tables of these constants, `lib.file`, the path of its file
+  relative to the root of its package, `lib.digest`, what identifies the text loaded (a program
+  loaded against `lib` refuses a library file whose text changed since), and
   `lib.provenance : Provenance`, what the file records of the compiler and the sources;
 * `p.ty.«key»`, `p.fn.«key»`, … for the contract's own entries, `p.contractPlan : Contract`,
   `p.provenance : Provenance` (with the hashes of the bytecode the same compiler run produced;
@@ -159,16 +161,28 @@ def fnName (ns : Name) (key : String) : Name := ns ++ `fn ++ Name.mkSimple key
 /-- `name ++ "_" ++ suffix` as a last component. -/
 def suffixed (name : Name) (suffix : String) : Name := name ++ Name.mkSimple suffix
 
+/-- The root of the package of the module being elaborated. -/
+def currentRoot : CommandElabM System.FilePath := do
+  let file := System.FilePath.mk (← getFileName)
+  pure ((← packageRoot (file.parent.getD ".")).getD ".")
+
 /-- The file `path` names, relative to the root of the package of the module being elaborated. -/
 def resolvePath (path : TSyntax `str) : CommandElabM System.FilePath := do
-  let file := System.FilePath.mk (← getFileName)
-  let root ← match ← packageRoot (file.parent.getD ".") with
-    | some root => pure root
-    | none => pure "."
-  let full := root / path.getString
+  let full := (← currentRoot) / path.getString
   unless ← full.pathExists do
     throwErrorAt path "no file {full}"
   pure full
+
+/-- The root of the package of the module that declares `name`: the module's `.olean` lies in
+    the package's build directory.  The module being elaborated if it declares `name`. -/
+def declaringRoot (name : Name) : CommandElabM System.FilePath := do
+  let env ← getEnv
+  let some idx := env.getModuleIdxFor? name | currentRoot
+  let olean ← findOLean env.header.moduleNames[idx.toNat]!
+  pure ((← packageRoot (olean.parent.getD ".")).getD ".")
+
+/-- What identifies a library file's text: its length and hash. -/
+def textDigest (text : String) : String := s!"{text.utf8ByteSize}:{hash text}"
 
 /-- Add `c.id : Nat := i`, reducible, and `c.id_eq : c.id = i` in `fe_prog`. -/
 def addId (c : Name) (i : Nat) : MetaM Unit := do
@@ -311,7 +325,8 @@ open Load in
   let `(fe_library $id:ident from $path:str) := stx | throwUnsupportedSyntax
   let base := (← getCurrNamespace) ++ id.getId
   let full ← resolvePath path
-  let file ← match Library.ofJson (← IO.FS.readFile full) with
+  let text ← IO.FS.readFile full
+  let file ← match Library.ofJson text with
     | .ok file => pure file
     | .error e => throwErrorAt path "fe_library: {full} is no serialized library: {e}"
   let lib := file.library
@@ -324,7 +339,10 @@ open Load in
       (arrayOf (mkConst ``TypeInfo) tyNames) (arrayOf (mkConst ``Func) fnNames))
     -- The target of every program that extends the library.
     addExtendsTarget (base ++ `target_eq) lId (toExpr lib.target)
-    addDefn (base ++ `file) (mkConst ``String) (toExpr full.toString)
+    -- Where the file is, relative to the root of this package, and what its text was, so that a
+    -- program loaded against the library reads the same text.
+    addDefn (base ++ `file) (mkConst ``String) (toExpr path.getString)
+    addDefn (base ++ `digest) (mkConst ``String) (toExpr (textDigest text))
     addProvenance (base ++ `provenance) file.provenance s!"fe_library: {full}"
     addRflSimp (base ++ `types_size) (← `(($lId).types.size = $(quote lib.types.size)))
     addRflSimp (base ++ `funcs_size) (← `(($lId).funcs.size = $(quote lib.funcs.size)))
@@ -357,11 +375,17 @@ open Load in
   let `(fe_program $id:ident from $path:str using $libId:ident) := stx | throwUnsupportedSyntax
   let base := (← getCurrNamespace) ++ id.getId
   let libName ← liftCoreM <| realizeGlobalConstNoOverloadWithInfo libId
-  let libPath ← match (← getEnv).find? (libName ++ `file) with
-    | some (.defnInfo { value := .lit (.strVal path), .. }) => pure path
+  let string := fun (field : Name) => do
+    match (← getEnv).find? (libName ++ field) with
+    | some (.defnInfo { value := .lit (.strVal value), .. }) => pure value
     | _ => throwErrorAt libId "fe_program: {libName} is no library loaded by `fe_library`"
+  let libPath := (← declaringRoot (libName ++ `file)) / (← string `file)
+  let libText ← IO.FS.readFile libPath
+  unless textDigest libText == (← string `digest) do
+    throwErrorAt libId "fe_program: {libPath} is not the file {libName} was loaded from: it \
+      changed since"
   let full ← resolvePath path
-  let linked ← match Program.link (← IO.FS.readFile libPath) (← IO.FS.readFile full) with
+  let linked ← match Program.link libText (← IO.FS.readFile full) with
     | .ok linked => pure linked
     | .error e => throwErrorAt path "fe_program: {full} does not link against {libName}: {e}"
   let prog := linked.program

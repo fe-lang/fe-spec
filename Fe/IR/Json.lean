@@ -113,11 +113,31 @@ structure Linked where
   libraryFuncs : Nat
   provenance : Json
 
+/-- The library a contract file was serialized with, as it records it (`recorded`: the
+    compiler and each library ingot), is in the library with the provenance `library`: the same
+    compiler, and each recorded ingot the library's.  Neither may record a provenance without the
+    other. -/
+def checkLibraryProvenance (recorded library : Json) : Except String Unit := do
+  match recorded, library with
+  | .null, .null => pure ()
+  | .null, _ | _, .null =>
+    throw "one of the contract and the library records its provenance, the other none"
+  | _, _ =>
+    unless recorded.getObjValD "compiler" == library.getObjValD "compiler" do
+      throw s!"the contract was serialized by the compiler \
+        {(recorded.getObjValD "compiler").compress}, the library by \
+        {(library.getObjValD "compiler").compress}"
+    let ingots ← (← recorded.getObjVal? "ingots").getObj?
+    let libIngots ← library.getObjVal? "ingots"
+    for (name, ingot) in ingots.toList do
+      unless libIngots.getObjValD name == ingot do
+        throw s!"the contract was serialized with an ingot `{name}` the library does not have"
+
 /-- Link the contract file `contract` against the library file `library`: the program's tables
     are the library's entries, in the library file's order, followed by the contract's, and each
-    reference by key is the index of the entry with that key.  The two must be of this version
-    and for one target, and the contract file must record the library's provenance as the
-    provenance of its library. -/
+    reference by key is the index of the entry with that key (a library entry's among the
+    library's).  The two must be of this version and for one target, and the library must have
+    the library ingots the contract file records (`checkLibraryProvenance`). -/
 def Program.link (library contract : String) : Except String Linked := do
   let lib ← Json.parse library
   let file ← Json.parse contract
@@ -125,21 +145,23 @@ def Program.link (library contract : String) : Except String Linked := do
   checkVersion "contract" file
   unless lib.getObjValD "target" == file.getObjValD "target" do
     throw "the contract and the library are for different targets"
-  let libProvenance := lib.getObjValD "provenance"
-  let recorded := (file.getObjValD "provenance").getObjValD "library"
-  unless recorded == libProvenance do
-    throw s!"the contract was serialized with another library: it records {recorded.compress}, \
-      the library {libProvenance.compress}"
+  checkLibraryProvenance ((file.getObjValD "provenance").getObjValD "library")
+    (lib.getObjValD "provenance")
   let (libTypes, libFuncs) := (← table lib "types", ← table lib "funcs")
-  let types := libTypes ++ (← table file "types")
-  let funcs := libFuncs ++ (← table file "funcs")
-  let (typeKeys, typeIds) ← index types
-  let (funcKeys, funcIds) ← index funcs
+  let (ownTypes, ownFuncs) := (← table file "types", ← table file "funcs")
+  let (typeKeys, typeIds) ← index (libTypes ++ ownTypes)
+  let (funcKeys, funcIds) ← index (libFuncs ++ ownFuncs)
+  -- The library's entries refer to the library's only: resolved against its own tables, which
+  -- come first, so that their indices are the program's.
+  let (_, libTypeIds) ← index libTypes
+  let (_, libFuncIds) ← index libFuncs
+  let resolveLib := fun (entries : Array Json) => entries.mapM (resolve libTypeIds libFuncIds)
+  let resolveOwn := fun (entries : Array Json) => entries.mapM (resolve typeIds funcIds)
   let resolved := Json.mkObj [
     ("version", file.getObjValD "version"),
     ("target", file.getObjValD "target"),
-    ("types", .arr (← types.mapM (resolve typeIds funcIds))),
-    ("funcs", .arr (← funcs.mapM (resolve typeIds funcIds))),
+    ("types", .arr ((← resolveLib libTypes) ++ (← resolveOwn ownTypes))),
+    ("funcs", .arr ((← resolveLib libFuncs) ++ (← resolveOwn ownFuncs))),
     ("contract", ← resolve typeIds funcIds (← file.getObjVal? "contract"))]
   let program : Program ← fromJson? resolved
   pure {
@@ -186,12 +208,21 @@ def hexBytes (text : String) : Except String ByteArray := do
     | [_], _ => throw s!"odd number of hex digits in {text}"
   go digits .empty
 
-/-- Read a file's `provenance`. -/
+/-- The source hashes of `sources`, a map from path to hex hash, each path after `prefix`. -/
+def sourceHashes (pathPrefix : String) (sources : Json) : Except String (Array SourceHash) := do
+  (← sources.getObj?).toArray.mapM fun (path, hash) => do
+    pure { path := pathPrefix ++ path, keccak256 := ← hexBytes (← hash.getStr?) : SourceHash }
+
+/-- Read a file's `provenance`: a contract file's sources, or each of a library's ingots'
+    sources, the path after the ingot's name (`core/src/abi.fe`). -/
 def Provenance.ofJson (json : Json) : Except String Provenance := do
   let compiler ← json.getObjVal? "compiler"
-  let sources ← (← json.getObjVal? "sources").getObj?
-  let sources ← sources.toArray.mapM fun (path, hash) => do
-    pure { path, keccak256 := ← hexBytes (← hash.getStr?) : SourceHash }
+  let sources ← match json.getObjValD "ingots" with
+    | .null => sourceHashes "" (← json.getObjVal? "sources")
+    | ingots => do
+      let ingots ← ingots.getObj?
+      pure (← ingots.toArray.mapM fun (name, ingot) => do
+        sourceHashes s!"{name}/" (← ingot.getObjVal? "sources")).flatten
   let bytecode := json.getObjValD "bytecode"
   let hash := fun (field : String) => match bytecode.getObjValD field with
     | .null => pure none
