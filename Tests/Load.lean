@@ -72,7 +72,18 @@ def loadChecks : IO (List (String × Bool)) := do
     ("link takes a contract entry equal to the library's as the library's", sameLinked),
     ("link refuses a contract entry that differs from the library's",
       !(Program.link libText differs).toBool)]
-  let refused := shared ++ [
+  -- A missing compiler is refused, even if both lack it.
+  let noCompiler := fun (text : String) (path : List String) =>
+    match Lean.Json.parse text with
+    | .ok json =>
+      let rec clear : Lean.Json → List String → Lean.Json
+        | json, [] => json.setObjVal! "compiler" .null
+        | json, field :: rest => json.setObjVal! field (clear (json.getObjValD field) rest)
+      (clear json path).compress
+    | .error _ => ""
+  let compilerless := !(Program.link (noCompiler libText ["provenance"])
+    (noCompiler contract ["provenance", "library"])).toBool
+  let refused := shared ++ [("link refuses a provenance without a compiler", compilerless)] ++ [
     (s!"link refuses a library with another ingot", (Program.link libText contract).toBool &&
       !(Program.link other contract).toBool),
     (s!"link refuses a library entry that refers to the contract's", unclosed != libText &&

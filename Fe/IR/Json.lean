@@ -138,15 +138,22 @@ def checkLibraryProvenance (recorded library : Json) : Except String Unit := do
   | .null, _ | _, .null =>
     throw "one of the contract and the library records its provenance, the other none"
   | _, _ =>
-    unless recorded.getObjValD "compiler" == library.getObjValD "compiler" do
-      throw s!"the contract was serialized by the compiler \
-        {(recorded.getObjValD "compiler").compress}, the library by \
-        {(library.getObjValD "compiler").compress}"
+    let compiler ← recorded.getObjVal? "compiler"
+    let libCompiler ← library.getObjVal? "compiler"
+    discard <| compiler.getObj?
+    discard <| libCompiler.getObj?
+    unless compiler == libCompiler do
+      throw s!"the contract was serialized by the compiler {compiler.compress}, the library by \
+        {libCompiler.compress}"
     let ingots ← (← recorded.getObjVal? "ingots").getObj?
-    let libIngots ← library.getObjVal? "ingots"
+    let libIngots ← (← library.getObjVal? "ingots").getObj?
     for (name, ingot) in ingots.toList do
-      unless libIngots.getObjValD name == ingot do
-        throw s!"the contract was serialized with an ingot `{name}` the library does not have"
+      match libIngots.get? name with
+      | none => throw s!"the contract was serialized with an ingot `{name}` the library lacks"
+      | some libIngot =>
+        unless libIngot == ingot do
+          throw s!"the contract was serialized with an ingot `{name}` that differs from the \
+            library's"
 
 /-- Link the contract file `contract` against the library file `library`: the program's tables
     are the library's entries, in the library file's order, followed by the contract's that the

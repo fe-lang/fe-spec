@@ -100,13 +100,19 @@ run_cmd do
 
 namespace Load
 
-/-- The package root: the nearest directory at or above `dir` with a Lake configuration. -/
-partial def packageRoot (dir : System.FilePath) : IO (Option System.FilePath) := do
+/-- The nearest directory at or above the absolute directory `dir` with a Lake configuration. -/
+partial def packageRootOf (dir : System.FilePath) : IO (Option System.FilePath) := do
   if (← (dir / "lakefile.toml").pathExists) || (← (dir / "lakefile.lean").pathExists) then
     return some dir
   match dir.parent with
-  | some parent => if parent == dir then return none else packageRoot parent
+  | some parent => if parent == dir then return none else packageRootOf parent
   | none => return none
+
+/-- The package root: the nearest directory at or above `dir` with a Lake configuration.  `dir`
+    is made absolute first, so that a relative one (a file elaborated from a subdirectory) does
+    not stop below the root. -/
+def packageRoot (dir : System.FilePath) : IO (Option System.FilePath) := do
+  packageRootOf (← IO.FS.realPath dir)
 
 /-- An array literal of the named constants. -/
 def arrayOf (ty : Lean.Expr) (elems : Array Name) : Lean.Expr :=
