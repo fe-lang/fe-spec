@@ -19,6 +19,17 @@ if [ -n "$(git -C "$fe" status --porcelain)" ]; then
 fi
 (cd "$fe" && cargo build --release -p fe)
 bin=${CARGO_TARGET_DIR:-$fe/target}/release/fe
+# The commit `fe` records is the one it was built with, which a target directory shared with
+# another checkout can leave stale.
+head=$(git -C "$fe" rev-parse HEAD)
+built=$("$bin" --version | sed -n 's/.*(\(.*\)).*/\1/p')
+case "$head" in
+  "${built:-none}"*) ;;
+  *)
+    echo "sync-fixtures: $bin reports the commit '$built', $fe is at $head" >&2
+    exit 1
+    ;;
+esac
 work=$(mktemp -d)
 library=$root/fixtures/library.json
 rm -f "$library"
