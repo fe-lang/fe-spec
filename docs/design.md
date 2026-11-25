@@ -125,7 +125,8 @@ the serializer, and the golden files have none:
 
 * `compiler`: `version` and `commit` (`FE_GIT_HASH`, as `--emit metadata` records them);
 * library files: `ingots`, each ingot the library's entries come from (`core`, `std`, the
-  dependencies, named as `--emit metadata` names them) with what determines its entries: its
+  dependencies, by the name keys give them, which does not depend on the build's root; a build
+  with two ingots of one name is refused) with what determines its entries: its
   `sources` (the keccak256 of each source file, by path), its effective `arithmetic` (which sets
   the overflow of its operations), and the ingots its `dependencies` name.  Of the rest of
   `--emit metadata`'s `settings`, the optimizer level and the EVM version do not change the
