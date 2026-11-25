@@ -33,7 +33,7 @@ open Fe.IR Fe.Sem Fe.Host
 
 variable {ρ σ : Type}
 
-/-- The constructor arguments' span (`MemSlice<u8>`, type 1): its pointer and length.
+/-- The constructor arguments' span (`core::ptr::MemSlice<u8>`): its pointer and length.
     `spanValue` matches on an array literal, so it is reduced by `dsimp` and evaluation. -/
 theorem spanValue_memSlice (addr len : Nat) :
     (spanValue scalarStore lib.ty.«core::ptr::MemSlice<u8>».id addr len : InterpM ρ σ Value) = pure (.agg #[.ptr addr, .int len]) := by

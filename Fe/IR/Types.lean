@@ -4,7 +4,7 @@
 Every type a serialized program mentions is an entry of `Program.types`, named by its index.
 An entry gives the type's shape and the layout facts the compiler computes for it: its bytes in
 memory and where its parts lie there, and how it lies in storage.  These are compiler facts
-(`crates/lean-export/src/ir.rs`, `IrExport::type_entry`); what a load or store does with them
+(`crates/spec-ir/src/ir.rs`, `IrExport::type_entry`); what a load or store does with them
 is the interpreter's (`Fe/Sem/Layout.lean`).
 -/
 

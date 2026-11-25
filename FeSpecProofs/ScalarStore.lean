@@ -151,10 +151,15 @@ theorem getPlan_eq : getPlan =
 
 set_option maxRecDepth 100000 in
 /-- The root object `Evm`: a struct of the empty `Private` seal. -/
-theorem emptyValue_evm :
-    (emptyValue scalarStore 111 lib.ty.«std::evm::effects::Evm».id : InterpM ρ σ Value) = pure (.agg #[.agg #[]]) := by
-  simp only [emptyValue, typeInfo, fe_prog, expectSome_some, pure_bind, List.mapM_toArray,
-    List.mapM_cons, List.mapM_nil, map_pure, bind_pure_comp]
+theorem emptyValue_evm (fuel : Nat) :
+    (emptyValue scalarStore (fuel + 2) lib.ty.«std::evm::effects::Evm».id : InterpM ρ σ Value) =
+      pure (.agg #[.agg #[]]) := by
+  rw [emptyValue]
+  simp only [typeInfo, fe_prog, expectSome_some, pure_bind, List.mapM_toArray, List.mapM_cons,
+    List.mapM_nil, map_pure, bind_pure_comp]
+  rw [emptyValue]
+  simp only [typeInfo, fe_prog, expectSome_some, pure_bind, List.mapM_toArray, List.mapM_nil,
+    map_pure]
 
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 100000 in

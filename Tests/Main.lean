@@ -195,7 +195,7 @@ A hand-made type table, and the reference host.  The rules are the compiler's
 `Fe/EVM/Storage.lean`). -/
 
 def codecProgram : Program := {
-  version := 1
+  version := irVersion
   target := ⟨"evm", 256⟩
   types := #[
     { name := "u8", kind := .int 8 false, memory := some ⟨1, none⟩,
@@ -625,7 +625,7 @@ def miniBody (blocks : Array Block) (values : Nat) (inputs : Array Input)
 /-- A program of one function whose body is `blocks` over the values `values` (all `u256`). -/
 def mini (blocks : Array Block) (values : Nat) (inputs : Array Input := #[])
     (roots : Array RootInfo := #[]) : Program where
-  version := 1
+  version := irVersion
   target := ⟨"evm", 256⟩
   types := #[u256Info, stringInfo]
   funcs := #[⟨"f", true, .body .func false false 0 (miniBody blocks values inputs roots)⟩]

@@ -35,7 +35,7 @@ This document is the hand-off for later phases. It is kept current with the code
 | `Fe/Host/Keccak.lean`, `Fe/Host/Sha256.lean` | Keccak-256 and SHA-256 in plain Lean. |
 | `Fe/Sem/Typing.lean` | `hasType` and `Machine.violation`: the runtime typing invariant. |
 | `Fe/Sem/Theory/` | Theorems (no `sorry`, no axioms beyond Lean's): `Int` (every integer operation in range), `Value` (cell read-after-write), `Codec` (scalar round-trips at the word), `HostCodec` (`StorageLaws`/`MemoryLaws`; the reference host satisfies both), `StateCodec` (scalars, lanes and newtypes in storage and transient storage), `MemCodec`, `MemAggregate` (memory: scalars, and every value through `storeRef`/`loadRef`), `Run` (shared run and typing lemmas), `Store` (store monotonicity, one copy), `Preservation`, `ExprPreservation` (`evalExpr` forms), `StmtPreservation/` (statements and work items), `FramePreservation/` (terminators and frame transitions), `Progress`, `Progress/` (no `malformed`), `Shaped`, `YieldShape`, `Compose`; `All` imports every one of them so a clash of names fails the build. See "Metatheory". |
-| `Tools/Probe.lean` | `lake exe fe-spec-probe FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
+| `Tools/Probe.lean` | `lake exe fe-spec-probe LIBRARY.json FILE.json…`: runs each contract's entries with zero-filled arguments and prints the outcome class of each. |
 | `scripts/sync-fixtures.sh`, `scripts/probe-corpus.sh` | Regenerate `fixtures/` with a Fe checkout's `fe build --emit spec-ir`; serialize and probe the corpus. |
 | `Tests/` | `lake test`: entry tests on the reference host, codec and arithmetic unit tests, Keccak vectors. |
 | `fixtures/*.json` | `fe build --emit spec-ir` output, checked in: `library.json`, the library of all fixtures, and one contract file per fixture (their content is that of `crates/lean-export/tests/golden/ir/*.json`, with the provenance of the build), with the sources `fixtures/*.fe`. |
@@ -67,58 +67,73 @@ entry-locate callees, constant `ref`s.  Body-local indices (values, blocks, root
 statements, contract fields) stay indices.
 
 **Keys** (`crates/spec-ir/src/key.rs`) are deterministic and readable: an item by its path from
-its ingot (`core::ptr::MemSlice`, `scalar_store::FeScalarStoreMsg::Get`); a type as Fe writes it
-with every item by path and every capability shown (`u256`, `view u256`, `(u256,)`,
-`[u8; 32]`, `*u8`, `StorPtr<u256>`, `core::option::Option<mut u8>`; a type argument the
-compiler has not evaluated to a value marked as what it is, `String<{unevaluated 7}>`, since it
-makes a type of its own beside `String<7>`); an instance by the function
-or constant it instantiates, by the type its impl is for and the trait it implements at the
-instance's types, with its own type arguments
+its ingot (`core::ptr::MemSlice`, `scalar_store::FeScalarStoreMsg::Get`; an ingot by `core`,
+`std`, a standalone file's module name, or its declared name, and a serialization that meets two
+ingots of one name is refused); a type as Fe writes it with every item by path and every
+capability shown (`u256`, `view u256`, `(u256,)`, `[u8; 32]`, `*u8`, `StorPtr<u256>`,
+`core::option::Option<mut u8>`; a type argument the compiler has not evaluated to a value marked
+as what it is and where its body is, `String<{unevaluated 7 in payable_return}>`, since it makes
+a type of its own beside `String<7>`); an instance by the function or constant it instantiates,
+by the type its impl is for and the trait it implements at the instance's types, with its own
+type arguments
 (`<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>(mut self)`),
-`(mut self)` for a method that takes `mut self` (an impl can implement a `mut?` trait method
-by two functions of one name, one per receiver), the body mode of a `mut?` function (`#mut`,
-`#ref`), the providers its effects are bound to
+its receiver unless it is `self` (`(mut self)`, `(own self)`; `#mut`, `#own` for a closure body:
+an impl can implement a `mut?` trait method by two functions of one name, one per receiver), the
+body mode of a `mut?` function (`#mut`, `#ref`), the providers its effects are bound to
 (` uses (…)`) and the spaces of the places its parameters name (` at (0: Storage)`); `init` and
-the recv arms by position (`scalar_store::FeScalarStore::recv0::arm1`).  The environment an
-instance was resolved in (`ImplEnv`: its normalization scope and assumptions) and the proofs its
-caller supplied (`EvidenceList`, empty for the closed instances serialized) are not part of the
-key: a closed instance means the same wherever it is resolved.  Version 1 had such instances
-several times (`core::num::sign_extend` normalized at the contract's root and at `core`'s, nine
-`<u256 as AbiSize>::HEAD_SIZE` under different assumptions); version 2 has each once.  The
-serializer checks that every instance or type under one key serializes the same, and fails
-naming the key otherwise.  An entry is the contract's when its key names an item of the
-contract's ingot (the contract's own types, an instance at one of them, an effect provider bound
-to a contract field or the contract's root provider).
+the recv arms by position (`scalar_store::FeScalarStore::recv0::arm1`).  A constant body is keyed
+by the constant it is the value of: a body reaches one only through a constant reference, which
+names a `const` item or an associated constant, and the serializer refuses one that is neither.
+The environment an instance was resolved in (`ImplEnv`: its normalization scope and assumptions)
+and the proofs its caller supplied (`EvidenceList`, empty for the closed instances serialized)
+are not part of the key: a closed instance means the same wherever it is resolved.  Version 1 had
+such instances several times (`core::num::sign_extend` normalized at the contract's root and at
+`core`'s, nine `<u256 as AbiSize>::HEAD_SIZE` under different assumptions); version 2 has each
+once.  The serializer checks that every instance under one key serializes the same, and that
+every type's entry is the same in every instance that names it (its fields, layouts, pinned
+space and `dropImpl` are resolved in that instance), and fails naming the key otherwise.  An entry
+is the contract's when anything its key names is defined in the contract's ingot: an item (the
+contract's own types, an instance at one of them, an effect provider bound to a contract field or
+the contract's root provider), the scope of a method or a body, or the body of a constant.
 
 **Linking** (`Program.link`, used by the runtime reader `Program.ofJson library contract` and
 by the loader): the program's tables are the library's entries, in the library file's order,
-followed by the contract's; each tagged key is replaced by the index of the entry with that key
-(an unresolved or duplicated key is an error naming it), and the result is read with the derived
-`FromJson` below.  The two files must have version 2 and the same target, and the contract's
-`provenance.library` must equal the library's `provenance`.  `Library.ofJson` reads a library
-file alone.
+followed by the contract's; each tagged key is replaced by the index of the entry with that key,
+a library entry's among the library's alone (an unresolved or duplicated key is an error naming
+it), and the result is read with the derived `FromJson` below.  The two files must have version 2
+and the same target, and the library must have the compiler and each library ingot the contract
+file's `provenance.library` records (`checkLibraryProvenance`).  `Library.ofJson` reads a
+library file alone.
 
 **Libraries merge** (`spec_ir::merge_library`): entries under one key must be equal, and the
-files' other fields (version, target, provenance) too; the result is sorted by key, so it does not
-depend on the order of the merges.  The golden tests check one library for all golden fixtures
-(`tests/golden/ir/library.json`), the corpus drivers write one for the corpus, and
-`fe build --spec-ir-library <path>` merges a build's library into the file at `<path>`.
+version and target too; the provenances merge (`spec_ir::merge_provenance`): equal compilers,
+and the union of the ingots, an ingot both have equal in both.  The result is sorted by key, so
+it does not depend on the order of the merges.  The golden tests check one library for all golden
+fixtures (`tests/golden/ir/library.json`), the corpus drivers write one for the corpus, one
+`fe build` writes one for all the contracts it builds (also across a workspace's members), and
+`fe build --spec-ir-library <path>` merges a build's library into the file at `<path>`; the
+build writes no spec IR file if a library does not merge.
 
-**Provenance** is written by the command line (`crates/fe/src/build.rs`,
-`write_spec_ir_artifacts`), not by the serializer, and the golden files have none:
+**Provenance** is written by the command line (`crates/fe/src/build.rs`, `SpecIrOutput`), not by
+the serializer, and the golden files have none:
 
 * `compiler`: `version` and `commit` (`FE_GIT_HASH`, as `--emit metadata` records them);
-* `sources`: the keccak256 of each source file, by path: the ingot's for a contract file; those
-  of `core`, `std` and the other dependencies (`core/src/…`, `std/src/…`) for the library;
-* contract files only: `settings` (`--emit metadata`'s: compilation target, optimizer level,
-  arithmetic, EVM version, ingots, and `backend`), `bytecode` (`creation`, `runtime`: the
-  keccak256 of the code the same `fe build` run compiled, also when no bytecode artifact is
-  requested; `--emit spec-ir` requires the Sonatina backend, the one that produces EVM code),
-  and `library` (the library's provenance).
+* library files: `ingots`, each ingot the library's entries come from (`core`, `std`, the
+  dependencies, named as `--emit metadata` names them) with what determines its entries: its
+  `sources` (the keccak256 of each source file, by path), its effective `arithmetic` (which sets
+  the overflow of its operations), and the ingots its `dependencies` name.  Of the rest of
+  `--emit metadata`'s `settings`, the optimizer level and the EVM version do not change the
+  normalized IR, and an ingot's `dependencyArithmetic` acts through its dependencies' effective
+  arithmetic;
+* contract files: `sources` (the ingot's), `settings` (`--emit metadata`'s: compilation target,
+  optimizer level, arithmetic, EVM version, ingots, and `backend`), `bytecode` (`creation`,
+  `runtime`: the keccak256 of the code the same `fe build` run compiled, also when no bytecode
+  artifact is requested; `--emit spec-ir` requires the Sonatina backend, the one that produces EVM
+  code), and `library` (the compiler and the library ingots of its build).
 
-The loader exposes it as `lib.provenance` and `p.provenance : Provenance` (`Fe/IR/Json.lean`):
-not part of `Program`, which has no use for it, with each hash a `ByteArray` comparable with
-`Fe.Host.Keccak.keccak256`.
+The loader exposes it as `lib.provenance` and `p.provenance : Provenance` (`Fe/IR/Json.lean`;
+a library's sources by `<ingot>/<path>`): not part of `Program`, which has no use for it, with
+each hash a `ByteArray` comparable with `Fe.Host.Keccak.keccak256`.
 
 Every enum is written as Lean's derived `FromJson` reads it: a constructor with arguments is
 `{"ctor": {"arg": …}}` with the argument names of the Lean constructor, one without is
@@ -144,10 +159,10 @@ exactly their field names. The files put each type and each function on a line o
   * `storage`: `{slots, fields, laneBytes, fieldLanes}` from `storage_slot_span`,
     `storage_field_placements` (each `{slot, lane {offset, width}, shared, narrowed, partial}`),
     `storage_lane_bytes` and `storage_field_lanes`.
-  * `pinned`: `pinned_space`, in the instance that first names the type (`ir.rs`'s `scope`).
-    The type's other facts (fields, layouts, `dropImpl`) are resolved there too, so a type's entry
-    could in principle depend on which contract reached it first; merging the libraries of all
-    fixtures (and of the audit corpus) finds no such type.
+  * `pinned`: `pinned_space`, in each instance that names the type (`ir.rs`'s `scope`).  The
+    type's other facts (fields, layouts, `dropImpl`) are resolved there too; the serializer
+    checks that they are the same in every such instance, and merging libraries that they are the
+    same in every contract.  Neither check has failed on the fixtures or the audit corpus.
   * `dynString`, `dropGlue` (`ty_has_drop_glue`), `needsDrop` (`runtime_needs_drop`, which
     `core::mem::needs_drop` is), `dropImpl` (the `Drop::drop` instance if the type implements
     `Drop`).
@@ -523,13 +538,12 @@ zero-filled arguments, 1,041 runs) gives 930 returned, 77 reverted, 17 panicked,
 
 ## Proofs
 
-**What the capstone holds for.**  fe-spec branch `proofs` at the commit that carries this text
-(the merge of `main` `3451bc9` and of `proofs-entries` `dd7a593`); proofs repository branch
-`spec-capstone` at `d6c0f51` (`~/code/fe-equivm-proofs-capstone`, fe-spec as the path
-dependency `../fe-spec-proofs`); the fixtures serialized by Fe `ir-export` `6d058b7d6f`; the
-bytecode compiled by Fe `fae8daa033` with Sonatina `1f042432` (`FeScalarStore.build.json`,
-`fe.pin`).  Since format version 2 the fixtures record the commit that serialized them in their
-provenance (`compiler.commit`).
+**What the capstone holds for.**  fe-spec branch `format-v2` at the commit that carries this
+text; the proofs repository's branch `fe-spec-v2` (`~/code/fe-equivm-proofs-final`, fe-spec as
+the path dependency `../fe-spec`), whose default build checks the capstone; the fixtures
+serialized by the Fe commit their provenance records (`compiler.commit`, branch `spec-ir-v2`);
+the bytecode compiled by Fe `fae8daa033` with Sonatina `1f042432` (`FeScalarStore.build.json`,
+`fe.pin`), byte for byte the bytecode the fixture's provenance records.
 
 ### Programs as constants
 
@@ -539,7 +553,9 @@ type (`lib.ty.«key»`), per function (`lib.fn.«key»`), per body (`lib.fn.«ke
 block (`lib.fn.«key».blk_j`), each named by its key, and `lib : Library` assembled from them.
 `fe_program scalarStore from "fixtures/scalar_store.json" using lib` (`FeSpecProofs/Programs/*.lean`)
 links the contract file against that library (`Program.link`, which refuses a contract whose
-recorded library provenance is not `lib`'s) and adds the contract's own entries the same way
+recorded library ingots `lib`'s file does not have; the file is found from `lib.file`, relative
+to the root of the package that loaded `lib`, and must have the text `lib` was loaded from,
+`lib.digest`) and adds the contract's own entries the same way
 (`scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0»`), the contract plan, and
 `scalarStore : Program`, whose tables list the library's constants followed by its own: two
 programs loaded against one library share the library's constants.  Each constant `c` of a type
@@ -684,9 +700,8 @@ condition `scalarTy?`/`intTy?` decided by `simp`).  `intrinsic` is still unfolde
 
 ### On the EVM host: the bytecode refines the interpreter
 
-The capstone, in the proofs repository (branch `spec-capstone`, worktree
-`~/code/fe-equivm-proofs-capstone`, whose fe-spec path dependency is this branch,
-`../fe-spec-proofs`):
+The capstone, in the proofs repository (branch `fe-spec-v2`, worktree
+`~/code/fe-equivm-proofs-final`, whose fe-spec path dependency is this checkout, `../fe-spec`):
 
 ```
 -- FeProofs/ScalarStore/SpecCorrect.lean
@@ -759,11 +774,12 @@ The certificate is about `fixtures/scalar_store.json` and the bytes of the proof
 `fe build --emit spec-ir` (`scripts/sync-fixtures.sh`, which refuses a dirty Fe checkout), and
 records the commit of the compiler that serialized it, the keccak256 of its source and the
 keccak256 of the creation and runtime code the same run compiled (`scalarStore.provenance`).
-In the proofs repository, `FeProofs/ScalarStore/SpecSource.lean` (imported by `SpecDeploy.lean`)
-proves by `decide +kernel` that the certified `feScalarStoreBytecode` and
+In the proofs repository, `FeProofs/ScalarStore/SpecSource.lean` (imported by `SpecDeploy.lean`,
+in the default build) proves by `decide +kernel` that the certified `feScalarStoreBytecode` and
 `feScalarStoreCreationBytecode` hash to the recorded runtime and creation hashes
 (`runtime_provenance`, `creation_provenance`), and fails the build unless its `FeScalarStore.fe`
-hashes to the recorded source hash (a compiled check: a file is not a kernel term).  The
+hashes to the recorded source hash (a compiled check, reading the file from the package root: a
+file is not a kernel term).  The
 certified bytes were compiled by Fe `fae8daa033` (`FeScalarStore.build.json`, `fe.pin`), the
 fixture by the commit its provenance names; the checks say that both runs produce the same
 bytes from the same source.
