@@ -25,5 +25,14 @@ name = "Tools"
 name = "fe-spec-probe"
 root = "Tools.Probe"
 
+# The serialized programs `fe_library` and `fe_program` read at elaboration time: Lake does not
+# see a file a command reads, so the library that loads them needs them, and a change to a
+# fixture rebuilds its modules.
+[[input_dir]]
+name = "fixtures"
+path = "fixtures"
+text = true
+
 [[lean_lib]]
 name = "FeSpecProofs"
+needs = ["fixtures"]

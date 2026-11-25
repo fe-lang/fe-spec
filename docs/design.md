@@ -69,11 +69,15 @@ statements, contract fields) stay indices.
 **Keys** (`crates/spec-ir/src/key.rs`) are deterministic and readable: an item by its path from
 its ingot (`core::ptr::MemSlice`, `scalar_store::FeScalarStoreMsg::Get`); a type as Fe writes it
 with every item by path and every capability shown (`u256`, `view u256`, `(u256,)`,
-`[u8; 32]`, `*u8`, `StorPtr<u256>`, `core::option::Option<mut u8>`); an instance by the function
+`[u8; 32]`, `*u8`, `StorPtr<u256>`, `core::option::Option<mut u8>`; a type argument the
+compiler has not evaluated to a value marked as what it is, `String<{unevaluated 7}>`, since it
+makes a type of its own beside `String<7>`); an instance by the function
 or constant it instantiates, by the type its impl is for and the trait it implements at the
 instance's types, with its own type arguments
-(`<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>`),
-the body mode of a `mut?` function (`#mut`, `#ref`), the providers its effects are bound to
+(`<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>(mut self)`),
+`(mut self)` for a method that takes `mut self` (an impl can implement a `mut?` trait method
+by two functions of one name, one per receiver), the body mode of a `mut?` function (`#mut`,
+`#ref`), the providers its effects are bound to
 (` uses (…)`) and the spaces of the places its parameters name (` at (0: Storage)`); `init` and
 the recv arms by position (`scalar_store::FeScalarStore::recv0::arm1`).  The environment an
 instance was resolved in (`ImplEnv`: its normalization scope and assumptions) and the proofs its
