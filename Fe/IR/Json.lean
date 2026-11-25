@@ -176,8 +176,12 @@ def Program.link (library contract : String) : Except String Linked := do
   -- come first, so that their indices are the program's.
   let (_, libTypeIds) ← index libTypes
   let (_, libFuncIds) ← index libFuncs
-  let ownTypes ← shared "type" libTypes libTypeIds (← table file "types")
-  let ownFuncs ← shared "function" libFuncs libFuncIds (← table file "funcs")
+  -- A key twice in the contract's own tables is an error, also when the library has it.
+  let (fileTypes, fileFuncs) := (← table file "types", ← table file "funcs")
+  discard <| index fileTypes
+  discard <| index fileFuncs
+  let ownTypes ← shared "type" libTypes libTypeIds fileTypes
+  let ownFuncs ← shared "function" libFuncs libFuncIds fileFuncs
   let (typeKeys, typeIds) ← index (libTypes ++ ownTypes)
   let (funcKeys, funcIds) ← index (libFuncs ++ ownFuncs)
   let resolveLib := fun (entries : Array Json) => entries.mapM (resolve libTypeIds libFuncIds)

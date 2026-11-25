@@ -64,6 +64,11 @@ def loadChecks : IO (List (String × Bool)) := do
       (file.setObjVal! "funcs" (.arr (funcs.push (change entry)))).compress
     | _, _ => ""
   let same := withEntry id
+  let twice := match Lean.Json.parse same with
+    | .ok file =>
+      let funcs := (file.getObjValD "funcs").getArr?.toOption.getD #[]
+      (file.setObjVal! "funcs" (.arr (funcs.push funcs.back!))).compress
+    | .error _ => ""
   let differs := withEntry fun entry => entry.setObjVal! "mayReturn" (.bool false)
   let sameLinked := match Program.link libText same, Program.link libText contract with
     | .ok linked, .ok plain => linked.program == plain.program && linked.funcKeys == plain.funcKeys
@@ -71,7 +76,9 @@ def loadChecks : IO (List (String × Bool)) := do
   let shared := [
     ("link takes a contract entry equal to the library's as the library's", sameLinked),
     ("link refuses a contract entry that differs from the library's",
-      !(Program.link libText differs).toBool)]
+      !(Program.link libText differs).toBool),
+    ("link refuses a library entry twice in the contract file",
+      !(Program.link libText twice).toBool)]
   -- A missing compiler is refused, even if both lack it.
   let noCompiler := fun (text : String) (path : List String) =>
     match Lean.Json.parse text with
