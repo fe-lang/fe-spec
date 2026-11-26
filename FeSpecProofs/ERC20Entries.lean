@@ -31,7 +31,7 @@ theorem totalSupplyPlan_eq : totalSupplyPlan =
       payable := false, fallback := false, selector := some 404098525,
       signature := some "totalSupply()", argsTy := erc20.ty.«erc20::Erc20Msg::TotalSupply».id,
       argFields := #[], decode := some erc20.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, erc20::Erc20Msg::TotalSupply>».id,
-      retTy := some lib.ty.«u256».id, returnValue := some lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>(mut self)».id,
+      retTy := some lib.ty.«u256».id, returnValue := some lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>».id,
       effects := #[{
         provider := 0, ty := erc20.ty.«erc20::TokenStore».id,
         source := ProviderSource.contractField 0 }] } := rfl

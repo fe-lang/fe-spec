@@ -83,7 +83,7 @@ theorem balanceOf_spec (host : Host ρ σ) (s : InterpState) (owner : Int) :
   apply bind_congr; intro u2
   apply bind_congr; intro d
   apply bind_congr; intro h
-  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop(own self)», List.range_succ, List.range_zero,
+  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop», List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
     List.filter_nil, bne_self_eq_false, loadState_int erc20 host _ .storage _ lib.ty.«u256».id lib.ty.«u256» 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
@@ -114,12 +114,12 @@ theorem allowance_spec (host : Host ρ σ) (s : InterpState) (owner spender : In
   apply bind_congr; intro u2
   apply bind_congr; intro d
   apply bind_congr; intro h
-  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop(own self)», List.range_succ, List.range_zero,
+  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop», List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
     List.filter_nil, bne_self_eq_false]
   try simp only [map_bind]
   apply bind_congr; intro p2
-  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop(own self)», List.range_succ, List.range_zero,
+  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop», List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
     List.filter_nil, bne_self_eq_false]
   try simp only [map_bind]
@@ -127,7 +127,7 @@ theorem allowance_spec (host : Host ρ σ) (s : InterpState) (owner spender : In
   apply bind_congr; intro u4
   apply bind_congr; intro d2
   apply bind_congr; intro h2
-  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop(own self)», List.range_succ, List.range_zero,
+  fe_run [readForDrop, afterDropRead, lib.fn.«<core::ptr::MemBuffer as core::ops::Drop>::drop», List.range_succ, List.range_zero,
     List.singleton_append, List.append_assoc, List.filter_toArray', List.filter_cons,
     List.filter_nil, bne_self_eq_false, loadState_int erc20 host _ .storage _ lib.ty.«u256».id lib.ty.«u256» 256 false
     (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]

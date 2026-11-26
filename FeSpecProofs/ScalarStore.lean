@@ -146,7 +146,7 @@ theorem getPlan_eq : getPlan =
       payable := false, fallback := false, selector := some 1833756220,
       signature := some "get()", argsTy := scalarStore.ty.«scalar_store::FeScalarStoreMsg::Get».id,
       argFields := #[], decode := some scalarStore.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, scalar_store::FeScalarStoreMsg::Get>».id,
-      retTy := some lib.ty.«u256».id, returnValue := some lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>(mut self)».id,
+      retTy := some lib.ty.«u256».id, returnValue := some lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>».id,
       effects := #[{ provider := 0, ty := lib.ty.«u256».id, source := ProviderSource.contractField 0 }] } := rfl
 
 set_option maxRecDepth 100000 in

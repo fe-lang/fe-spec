@@ -72,14 +72,15 @@ its ingot (`core::ptr::MemSlice`, `scalar_store::FeScalarStoreMsg::Get`; an ingo
 ingots of one name is refused); a type as Fe writes it with every item by path and every
 capability shown (`u256`, `view u256`, `(u256,)`, `[u8; 32]`, `*u8`, `StorPtr<u256>`,
 `core::option::Option<mut u8>`; a type argument the compiler has not evaluated to a value marked
-as what it is and where its body is, `String<{unevaluated 7 in payable_return}>`, since it makes
-a type of its own beside `String<7>`); an instance by the function or constant it instantiates,
-by the type its impl is for and the trait it implements at the instance's types, with its own
-type arguments
-(`<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>(mut self)`),
-its receiver unless it is `self` (`(mut self)`, `(own self)`; `#mut`, `#own` for a closure body:
-an impl can implement a `mut?` trait method by two functions of one name, one per receiver), the
-body mode of a `mut?` function (`#mut`, `#ref`), the providers its effects are bound to
+as what it is and where its body is, since it makes a type of its own beside the evaluated one:
+the default of a constant parameter, `Tagged<1, {unevaluated 2 in m::Tagged::{anonymous_body}}>`
+for `struct Tagged<const N: usize, const L: usize = { N + 1 }>` used as `Tagged<1>`); an
+instance by the function or constant it instantiates, by the type its impl is for and the trait
+it implements at the instance's types, with its own type arguments
+(`<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>`),
+the body mode of a `mut?` function (`#mut`, `#ref`; an impl can implement a `mut?` trait method
+by two functions of one name, one per mode, and the `mut` one is marked `#mut`), a closure
+body's receiver unless it is `self` (`#mut`, `#own`), the providers its effects are bound to
 (` uses (…)`) and the spaces of the places its parameters name (` at (0: Storage)`); `init` and
 the recv arms by position (`scalar_store::FeScalarStore::recv0::arm1`).  A constant body is keyed
 by the constant it is the value of: a body reaches one only through a constant reference, which

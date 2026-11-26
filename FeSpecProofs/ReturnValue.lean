@@ -19,7 +19,7 @@ variable {ρ σ : Type}
 
 /-- The index of `<Evm as ContractHost>::return_value<Sol, u256>`. -/
 abbrev returnValueU256 : FuncId :=
-  lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>(mut self)».id
+  lib.fn.«<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>».id
 
 /-- A call of any function but `returnValueU256` unfolds to its run, so that `fe_simp` with this
     lemma leaves the calls of `returnValueU256` to `returnValue_u256_spec`. -/
