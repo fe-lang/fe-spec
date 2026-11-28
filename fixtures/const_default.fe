@@ -1,0 +1,76 @@
+// Defaulted constant parameters. A body has a type as its source wrote it, so `Tagged<1>`
+// keeps the default `{ N + 1 }` as a constant the compiler has not evaluated, beside
+// `Tagged<1, 2>`: they are one type, with one key.
+struct Tagged<const N: usize, const L: usize = { N + 1 }> {
+    x: u256,
+}
+
+trait Weigh {
+    const BASE: u256
+
+    fn weigh(self, _ k: u256) -> u256
+}
+
+// The impl's header leaves the default to the compiler.
+impl Weigh for Tagged<1> {
+    const BASE: u256 = 5
+
+    fn weigh(self, _ k: u256) -> u256 {
+        self.x + k + Self::BASE
+    }
+}
+
+fn pass<T: Weigh>(_ t: T, _ k: u256) -> u256 {
+    t.weigh(k)
+}
+
+// Fields that take the default: an array's length and a string's capacity.
+struct Padded<const N: usize, const L: usize = { N + 1 }> {
+    bytes: [u8; L],
+    name: String<L>,
+}
+
+// A default that reads an associated constant through a bound.
+trait Width {
+    const W: usize
+}
+
+struct Narrow {}
+
+impl Width for Narrow {
+    const W: usize = 3
+}
+
+const fn width<T: Width>() -> usize {
+    T::W
+}
+
+struct Row<T: Width, const L: usize = { width<T>() }> {
+    of: T,
+    cells: [u8; L],
+}
+
+msg DefaultsMsg {
+    #[selector = 1]
+    Weigh { v: u256 } -> u256,
+    #[selector = 2]
+    Last -> u8,
+}
+
+pub contract ConstDefaults {
+    recv DefaultsMsg {
+        Weigh { v } -> u256 {
+            let a: Tagged<1> = Tagged { x: v }
+            let b: Tagged<1, 2> = Tagged { x: v }
+            a.weigh(v) + pass(b, v)
+        }
+
+        Last -> u8 {
+            let padded: Padded<1> = Padded { bytes: [3; 2], name: "ab" }
+            let same: Padded<1, 2> = padded
+            let row: Row<Narrow> = Row { of: Narrow {}, cells: [7; 3] }
+            let wide: Row<Narrow, 3> = row
+            same.bytes[1] + wide.cells[2]
+        }
+    }
+}

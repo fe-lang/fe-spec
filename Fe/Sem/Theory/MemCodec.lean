@@ -112,7 +112,7 @@ theorem storeBytes_loadBytes_ptr (fuel addr : Nat) (ty : TypeId) (info : TypeInf
 include laws in
 /-- A fixed string's word that fits its bytes stored in memory is read back. -/
 theorem storeBytes_loadBytes_string (fuel addr : Nat) (ty : TypeId) (info : TypeInfo)
-    (layout : MemLayout) (capacity : Option Nat) (hty : prog.types[ty]? = some info)
+    (layout : MemLayout) (capacity : Nat) (hty : prog.types[ty]? = some info)
     (hk : info.kind = .string capacity) (hmem : info.memory = some layout)
     (hfit : addr + layout.size ≤ 2 ^ 256) (w : Nat) (hw : w < 256 ^ layout.size)
     (st st' : InterpState) (r : ρ) (s s' : σ) (hval : valid r s)

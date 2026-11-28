@@ -71,10 +71,11 @@ its ingot (`core::ptr::MemSlice`, `scalar_store::FeScalarStoreMsg::Get`; an ingo
 `std`, a standalone file's module name, or its declared name, and a serialization that meets two
 ingots of one name is refused); a type as Fe writes it with every item by path and every
 capability shown (`u256`, `view u256`, `(u256,)`, `[u8; 32]`, `*u8`, `StorPtr<u256>`,
-`core::option::Option<mut u8>`; a type argument the compiler has not evaluated to a value marked
-as what it is and where its body is, since it makes a type of its own beside the evaluated one:
-the default of a constant parameter, `Tagged<1, {unevaluated 2 in m::Tagged::{anonymous_body}}>`
-for `struct Tagged<const N: usize, const L: usize = { N + 1 }>` used as `Tagged<1>`); an
+`core::option::Option<mut u8>`; in its canonical form, every constant argument evaluated, an
+omitted default among them: a body has a type as its source wrote it, and for
+`struct Tagged<const N: usize, const L: usize = { N + 1 }>` both `Tagged<1>` and `Tagged<1, 2>`
+are the entry `Tagged<1, 2>`; a type that has no such form, a default whose evaluation faults
+in a type whose layout never asks for it, is refused); an
 instance by the function or constant it instantiates, by the type its impl is for and the trait
 it implements at the instance's types, with its own type arguments
 (`<std::evm::effects::Evm as core::contracts::ContractHost>::return_value<std::abi::sol::Sol, u256>`),
@@ -153,8 +154,7 @@ exactly their field names. The files put each type and each function on a line o
 
 * `TypeInfo`: `key`, `name` (the compiler's pretty print, a display name only: it prints a
   `view T` as `T`),
-  `kind` (`never`, `bool`, `string {capacity}` (fixed `String<N>`, `N` where the compiler has
-  evaluated it), `item` (a zero-sized function or
+  `kind` (`never`, `bool`, `string {capacity}` (fixed `String<N>`), `item` (a zero-sized function or
   contract item), `constArg` (a type argument that is a value), `int {bits, signed}` (with
   `usize`/`isize` at the target's width), `capability {kind, target}`, `ptr {pointee, space}`,
   `array {elem, len}`, `tuple {fields}`, `closure {captures}`, `struct {fields: [{name, ty}]}`,

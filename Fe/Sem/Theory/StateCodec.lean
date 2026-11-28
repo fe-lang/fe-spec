@@ -254,7 +254,7 @@ theorem storeState_loadState_ptr (fuel : Nat) {space : AddressSpace} (hsp : Stat
 include laws in
 /-- A fixed string's word below `2 ^ 256` stored at a whole slot is read back. -/
 theorem storeState_loadState_string (fuel : Nat) {space : AddressSpace} (hsp : StateSpace space)
-    (slot : Nat) (ty : TypeId) (info : TypeInfo) (capacity : Option Nat)
+    (slot : Nat) (ty : TypeId) (info : TypeInfo) (capacity : Nat)
     (hty : prog.types[ty]? = some info) (hk : info.kind = .string capacity) (w : Nat)
     (hw' : w < 2 ^ 256) (st st' : InterpState) (r : ρ) (s s' : σ) (hval : valid r s)
     (h : runI (storeState prog host (fuel + 1) space slot none ty (.word w)) st r s =

@@ -601,7 +601,7 @@ def u256Info : TypeInfo where
   needsDrop := false
   dropImpl := none
 
-def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string (some 3) }
+def stringInfo : TypeInfo := { u256Info with name := "String<3>", kind := .string 3 }
 
 def miniValue : ValueInfo where
   ty := 0
@@ -933,6 +933,28 @@ def initPatternTests : TestM Unit := do
     check "a destructured init parameter" (stopsWith o (word 34)) (describe o)
   | o => check "a destructured init parameter deploys" false (describe o)
 
+/-! ## Defaulted constant parameters (`tests/fixtures/const_default.fe`)
+
+A body names `Tagged<1>`, which leaves the default `{ N + 1 }` of its second parameter to the
+compiler, and `Tagged<1, 2>`.  The type table has the one type `Tagged<1, 2>`, so a value written
+as the first is an argument for a parameter written as the second, and a field whose length or
+capacity is the default has it.  By hand: `Weigh(7)` is `(7 + 7 + 5) + (7 + 7 + 5)`; `Last` is
+`3 + 7`. -/
+
+def constDefaultTests : TestM Unit := do
+  let p ← loadFixture "const_default"
+  check "const_default passes the checker" (p.check matches .ok ()) (match p.check with
+    | .error e => e
+    | .ok _ => "")
+  let checked := fun (selector : Nat) (args : List Nat) =>
+    exec (runtime p Reference.host (runChecked p Reference.host 100000))
+      { calldata := calldata selector args } {}
+  let weigh := checked 1 [7]
+  check "a defaulted and a written constant argument are one type" (stopsWith weigh (word 38))
+    (describe weigh)
+  let last := checked 2 []
+  check "fields that take a defaulted constant" (stopsWith last (word 10)) (describe last)
+
 /-! ## Host and constant corners
 
 By hand: an empty write leaves memory as it is, even past its end; a `DynString` literal is
@@ -998,8 +1020,8 @@ def cornerTests : TestM Unit := do
     (`MemWF`, decided by `memWF?`, which `memWF?_sound` proves sound), so those theorems apply to
     them. -/
 def layoutTests : TestM Unit := do
-  for file in ["enums", "erc20", "immutables", "init_pattern", "ints", "lane_holds", "loops",
-      "review", "review2", "review3", "review4", "scalar_store", "trust"] do
+  for file in ["const_default", "enums", "erc20", "immutables", "init_pattern", "ints", "lane_holds",
+      "loops", "review", "review2", "review3", "review4", "scalar_store", "trust"] do
     let p ← loadFixture file
     check s!"{file}: memory layouts have MemWF" (memWF? p)
 
@@ -1022,6 +1044,7 @@ def main : IO UInt32 := do
     review3Tests
     review4Tests
     initPatternTests
+    constDefaultTests
     cornerTests
     immutablesTests
     callTests

@@ -56,4 +56,5 @@ ir/review2 Review2
 ir/review3 Review3
 ir/review4 Review4
 ir/init_pattern InitPattern
+const_default ConstDefaults
 EOF
