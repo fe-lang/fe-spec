@@ -82,8 +82,14 @@ it implements at the instance's types, with its own type arguments
 the body mode of a `mut?` function (`#mut`, `#ref`; an impl can implement a `mut?` trait method
 by two functions of one name, one per mode, and the `mut` one is marked `#mut`), a closure
 body's receiver unless it is `self` (`#mut`, `#own`), the providers its effects are bound to
-(` uses (…)`) and the spaces of the places its parameters name (` at (0: Storage)`); `init` and
-the recv arms by position (`scalar_store::FeScalarStore::recv0::arm1`).  A constant body is keyed
+(` uses (…)`, a contract field by its name, `erc20::FeERC20.store as place storage`) and the
+spaces of the places its parameters name (` at (0: storage)`); `init` as
+`scalar_store::FeScalarStore::init` and a recv arm by the msg variant it handles
+(`scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Set>`, and `C::recv<_>` for
+the arm that takes any other call); a closure, which has no name, by its place among the
+closures of the body it is written in (`{closure 0 in <body>}`).  A key names what an entry is
+and not where its source is, so adding a recv arm, a contract field or a statement renames no
+other key.  A constant body is keyed
 by the constant it is the value of: a body reaches one only through a constant reference, which
 names a `const` item or an associated constant, and the serializer refuses one that is neither.
 The environment an instance was resolved in (`ImplEnv`: its normalization scope and assumptions)
@@ -564,7 +570,7 @@ links the contract file against that library (`Program.link`, which refuses a co
 recorded library ingots `lib`'s file does not have; the file is found from `lib.file`, relative
 to the root of the package that loaded `lib`, and must have the text `lib` was loaded from,
 `lib.digest`) and adds the contract's own entries the same way
-(`scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0»`), the contract plan, and
+(`scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Get>»`), the contract plan, and
 `scalarStore : Program`, whose tables list the library's constants followed by its own: two
 programs loaded against one library share the library's constants.  Each constant `c` of a type
 or function also has `c.id`, its index (reducible; the same in every program for a library

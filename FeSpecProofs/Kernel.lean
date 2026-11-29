@@ -23,13 +23,13 @@ def callOut (m : InterpM Reference.Env Reference.World Value) : Option Value :=
   | _ => none
 
 /-- `narrow(10, 3)` of `ints` is 4. -/
-example : (match callOut (callFunc ints Reference.host ints.fn.«ints::Ints::recv0::arm0».id #[.int 10, .int 3]
+example : (match callOut (callFunc ints Reference.host ints.fn.«ints::Ints::recv<ints::IntsMsg::Narrow>».id #[.int 10, .int 3]
     (runner := runBounded 1000 ints Reference.host)) with
   | some (.int 4) => true
   | _ => false) = true := by decide +kernel
 
 /-- `triangle(10)` of `loops` is 55. -/
-example : (match callOut (callFunc loops Reference.host loops.fn.«loops::Loops::recv0::arm0».id #[.int 10]
+example : (match callOut (callFunc loops Reference.host loops.fn.«loops::Loops::recv<loops::LoopsMsg::Triangle>».id #[.int 10]
     (runner := runBounded 1000 loops Reference.host)) with
   | some (.int 55) => true
   | _ => false) = true := by decide +kernel

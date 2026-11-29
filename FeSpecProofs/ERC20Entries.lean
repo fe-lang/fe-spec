@@ -27,7 +27,7 @@ variable {ρ σ : Type}
 def totalSupplyPlan : ArmPlan := erc20.contract.runtime.arms[5]!
 
 theorem totalSupplyPlan_eq : totalSupplyPlan =
-    { name := "recv_TotalSupply", func := erc20.fn.«erc20::FeERC20::recv0::arm5».id,
+    { name := "recv_TotalSupply", func := erc20.fn.«erc20::FeERC20::recv<erc20::Erc20Msg::TotalSupply>».id,
       payable := false, fallback := false, selector := some 404098525,
       signature := some "totalSupply()", argsTy := erc20.ty.«erc20::Erc20Msg::TotalSupply».id,
       argFields := #[], decode := some erc20.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, erc20::Erc20Msg::TotalSupply>».id,

@@ -51,8 +51,8 @@ partial_fixpoint
 /-- The arm's frame at the loop head (block 1), with the local slots `total` and `i` the cells
     `c` and `c + 1`. -/
 def headFrame (c : Nat) (env : Array (Option Value)) : Frame where
-  func := loops.fn.«loops::Loops::recv0::arm0».id
-  body := loops.fn.«loops::Loops::recv0::arm0».body
+  func := loops.fn.«loops::Loops::recv<loops::LoopsMsg::Triangle>».id
+  body := loops.fn.«loops::Loops::recv<loops::LoopsMsg::Triangle>».body
   block := 1
   stmt := 0
   env := env
@@ -107,9 +107,9 @@ theorem loop_spec (host : Host ρ σ) (n : Int) (base : Array (Option Value)) (t
       simp only [u256, ite_of_neg h1, Fe.M.panic_bind, Fe.M.map_panic]
 
 set_option maxHeartbeats 4000000 in
-/-- `Triangle { n }` (`recv0::arm0`) on any host: `triLoop n 0 0`'s total. -/
+/-- `Triangle { n }` on any host: `triLoop n 0 0`'s total. -/
 theorem triangle_spec (host : Host ρ σ) (n : Int) (s : InterpState) :
-    (callFunc loops host loops.fn.«loops::Loops::recv0::arm0».id #[.int n]).result s = (fun p : Int × Int => .ok (Value.int p.1)) <$> triLoop n 0 0 := by
+    (callFunc loops host loops.fn.«loops::Loops::recv<loops::LoopsMsg::Triangle>».id #[.int n]).result s = (fun p : Int × Int => .ok (Value.int p.1)) <$> triLoop n 0 0 := by
   fe_simp [InterpM.result, callFunc]
   fe_run_to 1
   have hl := fun tys => loop_spec host n s.cells tys _ 0 0
@@ -142,8 +142,8 @@ partial_fixpoint
 
 /-- `Collatz`'s frame at the loop head (block 1). -/
 def colHead (c : Nat) (env : Array (Option Value)) : Frame where
-  func := loops.fn.«loops::Loops::recv0::arm1».id
-  body := loops.fn.«loops::Loops::recv0::arm1».body
+  func := loops.fn.«loops::Loops::recv<loops::LoopsMsg::Collatz>».id
+  body := loops.fn.«loops::Loops::recv<loops::LoopsMsg::Collatz>».body
   block := 1
   stmt := 0
   env := env
@@ -221,10 +221,10 @@ theorem collatz_loop (host : Host ρ σ) (limit : Int) (hl : limit ≤ wmax) (ba
             Fe.M.panic_bind, Fe.M.map_panic]
 
 set_option maxHeartbeats 4000000 in
-/-- `Collatz { start, limit }` (`recv0::arm1`) on any host, for `u256` arguments. -/
+/-- `Collatz { start, limit }` on any host, for `u256` arguments. -/
 theorem collatz_spec (host : Host ρ σ) (start limit : Int) (hst : 0 ≤ start ∧ start ≤ wmax)
     (hlim : 0 ≤ limit ∧ limit ≤ wmax) (s : InterpState) :
-    (callFunc loops host loops.fn.«loops::Loops::recv0::arm1».id #[.int start, .int limit]).result s =
+    (callFunc loops host loops.fn.«loops::Loops::recv<loops::LoopsMsg::Collatz>».id #[.int start, .int limit]).result s =
       (fun p : Int × Int × Int => .ok (Value.int p.1)) <$> collatzLoop limit start 0 := by
   fe_simp [InterpM.result, callFunc]
   fe_run_to 1

@@ -20,7 +20,7 @@ it over `Int` with each check written out: a `u8` result out of range is `Panic(
 divisor `Panic(0x12)`; for values in `u8`'s range `>> 1` is `/ 2` and `& 0x0f` is `% 16`.
 
 `narrow_spec`: on any host, from any interpreter state, the body of the
-arm (`recv0::arm0`) on any `a` and a `u8` `b` returns what `Shallow.narrow` does.
+`Narrow` arm on any `a` and a `u8` `b` returns what `Shallow.narrow` does.
 -/
 
 namespace Fe.Proofs.Ints
@@ -45,12 +45,12 @@ end Shallow
 
 open Shallow
 
-example : ints.fn.«ints::Ints::recv0::arm0».name = "recv arm 0 of recv block 0 of contract `Ints`" := rfl
+example : ints.fn.«ints::Ints::recv<ints::IntsMsg::Narrow>».name = "recv arm `Narrow` of contract `Ints`" := rfl
 
 set_option maxHeartbeats 4000000 in
 theorem narrow_spec (host : Host ρ σ) (a b : Int) (hb : 0 ≤ b ∧ b ≤ 255)
     (s : InterpState) :
-    (callFunc ints host ints.fn.«ints::Ints::recv0::arm0».id #[.int a, .int b]).result s =
+    (callFunc ints host ints.fn.«ints::Ints::recv<ints::IntsMsg::Narrow>».id #[.int a, .int b]).result s =
       (fun x => .ok (Value.int x)) <$> narrow a b := by
   fe_simp [InterpM.result, callFunc]
   have hlow : ∀ x : Int, 0 ≤ x → x ≤ 255 →

@@ -48,9 +48,9 @@ end Shallow
 open Shallow
 
 set_option maxHeartbeats 4000000 in
-/-- `Area { width, height }` (`recv0::arm0`), through its call of `enums::shape`. -/
+/-- `Area { width, height }`, through its call of `enums::shape`. -/
 theorem area_spec (host : Host ρ σ) (w h : Int) (s : InterpState) :
-    (callFunc enums host enums.fn.«enums::Enums::recv0::arm0».id #[.int w, .int h]).result s = (fun x => .ok (Value.int x)) <$> area w h := by
+    (callFunc enums host enums.fn.«enums::Enums::recv<enums::EnumsMsg::Area>».id #[.int w, .int h]).result s = (fun x => .ok (Value.int x)) <$> area w h := by
   fe_simp [InterpM.result, callFunc]
   by_cases hw : w = 0
   · fe_run [hw]
@@ -77,10 +77,10 @@ theorem area_spec (host : Host ρ σ) (w h : Int) (s : InterpState) :
         simp only [area, shape, u256, ite_of_neg hw, ite_of_neg hwh, ite_of_neg hm, Fe.M.map_panic]
 
 set_option maxHeartbeats 4000000 in
-/-- `Grow { side }` (`recv0::arm2`): `current` is a local slot (a cell), `mut inner` a borrow of
+/-- `Grow { side }`: `current` is a local slot (a cell), `mut inner` a borrow of
     its payload, which the increment writes through. -/
 theorem grow_spec (host : Host ρ σ) (side : Int) (s : InterpState) :
-    (callFunc enums host enums.fn.«enums::Enums::recv0::arm2».id #[.int side]).result s = (fun x => .ok (Value.int x)) <$> grow side := by
+    (callFunc enums host enums.fn.«enums::Enums::recv<enums::EnumsMsg::Grow>».id #[.int side]).result s = (fun x => .ok (Value.int x)) <$> grow side := by
   fe_simp [InterpM.result, callFunc]
   by_cases hm : 0 ≤ side + 1 ∧ side + 1 ≤ 2 ^ 256 - 1
   · have hm' := hm

@@ -46,12 +46,12 @@ variable {ρ σ : Type}
 /-- Where the entry code puts the contract field `stored`: slot 0 of storage. -/
 def storedRef : Ref := .host .storage 0 none
 
-example : scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».name = "recv arm 0 of recv block 0 of contract `FeScalarStore`" := rfl
+example : scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Get>».name = "recv arm `Get` of contract `FeScalarStore`" := rfl
 
 set_option maxHeartbeats 4000000 in
-/-- `Get -> u256 uses (stored)` (`recv0::arm0`): one `sload` of the field's slot, read as a `u256`. -/
+/-- `Get -> u256 uses (stored)`: one `sload` of the field's slot, read as a `u256`. -/
 theorem get_spec (host : Host ρ σ) (s : InterpState) :
-    (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».id #[] #[(0, storedRef)]).result s =
+    (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Get>».id #[] #[(0, storedRef)]).result s =
       (fun w => .ok (Value.int ((w % 2 ^ 256 : Nat) : Int))) <$> host.sload 0 := by
   fe_simp [InterpM.result, callFunc, storedRef]
   fe_run [loadState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false
@@ -62,9 +62,9 @@ theorem get_spec (host : Host ρ σ) (s : InterpState) :
   simp only [map_pure, Except.map]
 
 set_option maxHeartbeats 4000000 in
-/-- `Set { value } uses (mut stored)` (`recv0::arm1`): one `sstore` of the value's bit pattern. -/
+/-- `Set { value } uses (mut stored)`: one `sstore` of the value's bit pattern. -/
 theorem set_spec (host : Host ρ σ) (s : InterpState) (v : Int) :
-    (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm1».id #[.int v] #[(0, storedRef)]).result s =
+    (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Set>».id #[.int v] #[(0, storedRef)]).result s =
       (fun _ => .ok (Value.agg #[])) <$> host.sstore 0 (v % 2 ^ 256).toNat := by
   fe_simp [InterpM.result, callFunc, storedRef]
   fe_run [storeState_int scalarStore host _ .storage 0 lib.ty.«u256».id lib.ty.«u256» 256 false v
@@ -76,8 +76,8 @@ theorem set_spec (host : Host ρ σ) (s : InterpState) (v : Int) :
 theorem set_then_get (host : Host ρ σ) {valid : ρ → σ → Prop} (hl : StorageLaws host valid)
     (st st' : InterpState) (v : Int) (r : ρ) (s s' : σ) (hv : valid r s)
     (hset : runM (host.sstore 0 (v % 2 ^ 256).toNat) r s = some (.ok ((), s'))) :
-    runM ((callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm1».id #[.int v] #[(0, storedRef)]).result st >>= fun _ =>
-      (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».id #[] #[(0, storedRef)]).result st') r s =
+    runM ((callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Set>».id #[.int v] #[(0, storedRef)]).result st >>= fun _ =>
+      (callFunc scalarStore host scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Get>».id #[] #[(0, storedRef)]).result st') r s =
       some (.ok (.ok (Value.int ((v % 2 ^ 256).toNat % 2 ^ 256 : Nat)), s')) := by
   have hget := hl.sload_sstore 0 _ r s s' hv hset
   rw [set_spec, get_spec]
@@ -142,7 +142,7 @@ def getEntry (host : Host ρ σ) {α : Type} : Fe.M ρ σ α := do
 end Shallow
 
 theorem getPlan_eq : getPlan =
-    { name := "recv_Get", func := scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm0».id,
+    { name := "recv_Get", func := scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Get>».id,
       payable := false, fallback := false, selector := some 1833756220,
       signature := some "get()", argsTy := scalarStore.ty.«scalar_store::FeScalarStoreMsg::Get».id,
       argFields := #[], decode := some scalarStore.fn.«core::contracts::decode_runtime_args<std::evm::effects::Evm, std::abi::sol::Sol, scalar_store::FeScalarStoreMsg::Get>».id,
@@ -214,7 +214,7 @@ def setEntry (host : Host ρ σ) {α : Type} : Fe.M ρ σ α := do
 end Shallow
 
 theorem setPlan_eq : setPlan =
-    { name := "recv_Set", func := scalarStore.fn.«scalar_store::FeScalarStore::recv0::arm1».id,
+    { name := "recv_Set", func := scalarStore.fn.«scalar_store::FeScalarStore::recv<scalar_store::FeScalarStoreMsg::Set>».id,
       payable := false, fallback := false, selector := some 1627277233,
       signature := some "set(uint256)",
       argsTy := scalarStore.ty.«scalar_store::FeScalarStoreMsg::Set».id, argFields := #[0],
