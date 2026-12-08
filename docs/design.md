@@ -369,9 +369,10 @@ lemmas for that); one-field products go through `oneField` and `Value.single?`.
   starts, after statements and before terminators. A part whose flags are not all set reads
   nothing and locates nothing. A variant check, and the destruction of an enum without a
   destructor, read the tag alone (`EnumGetTag`; `Panic(0x21)` if it is no variant).
-* **Halts** (`ReturnData`, `Stop`, `SelfDestruct`), as `halts.rs` `unwind_halts` does: the
-  frame that halts stores back the copies it holds, in creation order; then the return data is
-  read; then each caller in turn stores back the copies it holds (`Item.unwind`); then the
+* **Halts** (`ReturnData`, `ReturnWord`, `Stop`, `SelfDestruct`), as `halts.rs` `unwind_halts`
+  does: the frame that halts stores back the copies it holds, in creation order; then the return
+  data is read (`ReturnWord`'s is its word's 32 bytes, big-endian, read from no memory); then
+  each caller in turn stores back the copies it holds (`Item.unwind`); then the
   self-destruct and `Fe.M.stop`. A frame holds a copy from its making until its store-back is
   done (`HoldLane`/`ReleaseLane`): the copies of the effect arguments located so far, of the call
   it waits on, of its sessions and borrows, and those being stored back. A halt while one is under

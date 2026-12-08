@@ -24,7 +24,7 @@ inductive Builtin where
   | PrevRandao | GasLimit | ChainId | BaseFee | SelfBalance | BlockHash | BlobHash | BlobBaseFee
   | Gas | Call | StaticCall | StaticCallPrecompile | DelegateCall | Create | Create2
   | Log0 | Log1 | Log2 | Log3 | Log4
-  | Revert | RevertEmpty | ReturnData | SelfDestruct | Stop
+  | Revert | RevertEmpty | ReturnData | ReturnWord | SelfDestruct | Stop
   | Panic | PanicWithValue | PanicCode | Todo
   | IntrinsicKeccak256 | IntrinsicKeccakWords | Clear
   deriving Repr, BEq, DecidableEq, Inhabited

@@ -791,6 +791,18 @@ def haltTests : TestM Unit := do
     (match exec (callFunc p Reference.host 0 #[]) {} {} with
       | .exit (.stop data _) => data == expected
       | _ => false)
+  -- `return_word` halts with the word's 32 bytes, big-endian: 258 is `[.., 1, 2]`.
+  let statements : Array Statement := #[
+    ⟨0, .define 0 (.const (.value (.int 0 ⟨258⟩)))⟩,
+    ⟨1, .define 1 (.call "" 1 #[⟨0, .copy⟩] #[])⟩]
+  let p : Program := { mini #[] 0 with
+    funcs := #[⟨"f", true, .body .func false false 0
+        (miniBody #[⟨#[], statements, .return none⟩] 2 #[] #[])⟩,
+      ⟨"return_word", false, .intrinsic (.builtin .ReturnWord) #[0] 0 #[]⟩] }
+  check "return_word halts with the word's bytes"
+    (match exec (callFunc p Reference.host 0 #[]) {} {} with
+      | .exit (.stop data _) => data == ⟨Array.replicate 30 0 ++ #[1, 2]⟩
+      | _ => false)
 
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 

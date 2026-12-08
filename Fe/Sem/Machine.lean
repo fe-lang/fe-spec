@@ -811,7 +811,8 @@ def intrinsic (prog : Program) (host : Host ρ σ) (kind : IntrinsicKind)
     | .PtrEq => pure (.bool ((← word 0) == (← word 1)))
     | .Revert => liftHost (Fe.M.revert (← mem (← word 0) (← word 1)))
     | .RevertEmpty => liftHost (Fe.M.revert ByteArray.empty)
-    | .ReturnData | .Stop | .SelfDestruct => malformed "a successful halt outside its statement"
+    | .ReturnData | .ReturnWord | .Stop | .SelfDestruct =>
+      malformed "a successful halt outside its statement"
     | .Panic | .Todo => liftHost (Fe.M.fail .trap)
     | .Call | .StaticCall | .StaticCallPrecompile | .DelegateCall => do
       let kind : CallKind := match name with
@@ -1323,6 +1324,7 @@ def statementWork (prog : Program) (host : Host ρ σ) (m : Machine) (fr : Frame
           (← expectSome "builtin argument" args[i]?)
       let stop ← match name with
         | .ReturnData => do pure (some (Sum.inl (← word 0, ← word 1), none))
+        | .ReturnWord => do pure (some (.inr (natBytes (← word 0) 32), none))
         | .Stop => pure (some (.inr ByteArray.empty, none))
         | .SelfDestruct => do pure (some (.inr ByteArray.empty, some (← word 0)))
         | _ => pure none

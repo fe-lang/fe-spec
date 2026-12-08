@@ -108,7 +108,7 @@ their call sites; the table lists those call sites with the site that raises.
 | 752, 756, 759, 762, 788, 790, 850, 853, 854 | `intrinsic` | swap/bits/keccak/sha256 of a value of another shape | (b)+(c) | the arguments are of the declared parameter types (`Verify.expr .call`: `callArgCompatible`; `hasType`); the declarations' types are C9 |
 | 746, 748, 752, … | `expectSome "argument" args[0]?` | (c) | C9 (declared arity) |
 | 795 | `intrinsic` | `needs_drop` without a type argument | (c) | C9 |
-| 801 | `intrinsic` | a successful halt outside its statement | (c) | `statementWork` handles `ReturnData`/`Stop`/`SelfDestruct` called by a statement; `intrinsic` sees them only from an `Item.call` (an entry's `locate`, a codec's `get`/`set`, a destructor), which nothing keeps from being those builtins: C5 |
+| 801 | `intrinsic` | a successful halt outside its statement | (c) | `statementWork` handles `ReturnData`/`ReturnWord`/`Stop`/`SelfDestruct` called by a statement; `intrinsic` sees them only from an `Item.call` (an entry's `locate`, a codec's `get`/`set`, a destructor), which nothing keeps from being those builtins: C5 |
 | 827 | `intrinsic` | clear of no access | (c) | `callArgCompatible` lets a *value* of the target be passed for a capability parameter (`_, some (.capability _ et) => actual == et`), which `materialize` turns into a reference for a body but not for an intrinsic; `Clear` then sees no `.ref`: C12 |
 | 838 | `intrinsic` | clear of a place in calldata/code | (c) | as 466: C6 |
 | 868 | `evalExpr` | a place expression as a value | (k) | `statementWork` matches `.load`/`.borrow`/`.makeView` before `.define result expr` |
