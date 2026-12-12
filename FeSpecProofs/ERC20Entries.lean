@@ -56,11 +56,7 @@ def totalSupplyEntry (host : Host ρ σ) {α : Type} : Fe.M ρ σ α := do
   if callValue ≠ 0 then Fe.M.revert .empty else
   let _callDataSize ← host.ctx .callDataSize
   let supply ← host.sload 2
-  let buffer ← host.alloc 32
-  host.memWrite (buffer % 2 ^ 256) ⟨Array.replicate 32 0⟩
-  host.memWrite (buffer % 2 ^ 256) (natBytes (supply % 2 ^ 256) 32)
-  let data ← host.memRead (buffer % 2 ^ 256) 32
-  Fe.M.stop data
+  Fe.M.stop (natBytes (supply % 2 ^ 256) 32)
 
 end Shallow
 
@@ -82,7 +78,7 @@ theorem totalSupply_entry_spec (host : Host ρ σ) (s : InterpState) :
       (by simp only [fe_prog]) (by simp only [fe_prog]), stateRead]
     apply bind_congr; intro w
     fe_run [Nat.mod_mod]
-    simp only [returnValue_u256_spec erc20 erc20.extends, bind_assoc, Fe.M.stop_bind,
+    simp only [returnValue_u256_spec erc20 erc20.extends, Fe.M.stop_bind,
       Nat.reducePow, Nat.mod_mod]
   · fe_simp [hcv]
 

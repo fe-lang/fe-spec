@@ -32,29 +32,14 @@ theorem callFunc_ne_returnValue {prog : Program} {host : Host ρ σ} {func : Fun
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 100000 in
 /-- Returning a `u256` word `x`, with the root object `Evm` the entry code passes by reference
-    (cell `c`, which the call does not read), in any program that extends the library: a 32-byte
-    buffer, zeroed, then `x` big-endian, read back and returned. -/
+    (cell `c`, which the call does not read), in any program that extends the library: halts with
+    `x` as a 32-byte big-endian word (`return_word`). -/
 theorem returnValue_u256_spec (prog : Program) (h : lib.Extends prog) (host : Host ρ σ)
     (c x : Nat) (s : InterpState) :
     ((callFunc prog host returnValueU256 #[.ref (.cell c []), .int (x : Int)]).run s).run =
-      ((do
-        let buffer ← host.alloc 32
-        host.memWrite (buffer % 2 ^ 256) ⟨Array.replicate 32 0⟩
-        host.memWrite (buffer % 2 ^ 256) (natBytes (x % 2 ^ 256) 32)
-        let data ← host.memRead (buffer % 2 ^ 256) 32
-        Fe.M.stop data) : Fe.M ρ σ (Except SpecError (Value × InterpState))) := by
+      (Fe.M.stop (natBytes (x % 2 ^ 256) 32) :
+        Fe.M ρ σ (Except SpecError (Value × InterpState))) := by
   fe_simp [callFunc, h]
-  fe_run [h]
-  apply bind_congr; intro p
-  fe_run [h, Nat.mod_mod]
-  apply bind_congr; intro u
-  fe_run [h, Nat.mod_mod, storeBytes_int prog host _ lib.ty.«u256».id lib.ty.«u256» 256 false
-    ⟨32, none⟩ (by simp only [fe_prog, h]) rfl rfl]
-  have e1 : ∀ p : Nat, (p % 2 ^ 256 + 0) % 2 ^ 256 = p % 2 ^ 256 := by intro p; omega
-  simp only [e1]
-  apply bind_congr; intro u2
-  fe_run [h, Nat.mod_mod]
-  apply bind_congr; intro d
-  fe_run [h, Nat.mod_mod, halt]
+  fe_run [h, halt]
 
 end Fe.Proofs
