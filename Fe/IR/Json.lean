@@ -38,7 +38,7 @@ deriving instance FromJson for Builtin, SaturatingOp, NumericOp, MetadataKind, I
   Contract, Target, Program
 
 /-- The version of the serialized format this reader reads (`IR_VERSION` of the serializer). -/
-def irVersion : Nat := 2
+def irVersion : Nat := 3
 
 namespace Link
 

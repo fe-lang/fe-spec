@@ -15,9 +15,10 @@ serialized program.
   of the message its bindings take, and returns its result through the host's
   `ContractHost::return_value`, or halts with no data.
 * `initEntry`: rejects call value unless `init` is payable; if `init` takes arguments, reverts
-  with no data if the running code is shorter than the creation code's region, copies the bytes
-  after it (the constructor arguments) into fresh memory and decodes them with
-  `Decode::decode_payload`; runs `init` on the decoded fields.
+  with no data if the running code is shorter than the creation code's region, and decodes the
+  bytes after it (the constructor arguments) with `decode_from_bounded` from a
+  `std::evm::CodeArgs` view of them, which reads them from the code where they lie; runs
+  `init` on the decoded fields.
 -/
 
 namespace Fe.Sem
@@ -80,15 +81,16 @@ def runtime (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run p
     | some arm => armEntry prog host arm runner
     | none => otherwise
 
-/-- A `core::ptr::MemSpan` of `len` bytes at `addr`. -/
-def spanValue (prog : Program) (ty : TypeId) (addr len : Nat) : InterpM ρ σ Value := do
+/-- A `std::evm::CodeArgs` from `base`: a view of the running code from that offset on, which
+    reads it through `.code` places, with no copy. -/
+def codeArgsValue (prog : Program) (ty : TypeId) (base : Nat) : InterpM ρ σ Value := do
   let info ← typeInfo prog ty
-  match (fieldTys info).map (·.toList) with
-  | some [ptrTy, lenTy] =>
-    match (← typeInfo prog ptrTy).kind, (← typeInfo prog lenTy).kind with
-    | .ptr .., .int .. => pure (.agg #[.ptr addr, .int len])
-    | _, _ => unsupported s!"span of type {info.name}"
-  | _ => unsupported s!"span of type {info.name}"
+  match oneField info with
+  | some field =>
+    match (← typeInfo prog field).kind with
+    | .int .. => pure (.agg #[.int base])
+    | _ => unsupported s!"code arguments of type {info.name}"
+  | none => unsupported s!"code arguments of type {info.name}"
 
 /-- The deployment entry: `init` on the constructor arguments, the bytes of the running code
     after its own region.  Returns the words of the immutable fields, which the deployed code
@@ -104,13 +106,8 @@ def initEntry (prog : Program) (host : Host ρ σ) (runner : Runner ρ σ := run
       let own ← liftHost (host.ctx .currentCodeRegionLen)
       let size ← liftHost (host.ctx .codeSize)
       if size < own then liftHost (Fe.M.revert ByteArray.empty)
-      let len := size - own
-      let tail ← liftHost (host.alloc len)
-      liftHost (host.memWrite tail (← liftHost (host.codeRead own len)))
-      let decoder ← callFunc prog host decode.decoderNew #[] (runner := runner)
-      let span ← spanValue prog decode.spanTy tail len
-      -- `decode_payload` takes the decoder by `mut` access and the input by view.
-      let .agg fields ← callFunc prog host decode.decodePayload #[decoder, span] (runner := runner)
+      let input ← codeArgsValue prog decode.inputTy own
+      let .agg fields ← callFunc prog host decode.decode #[input, .int 0, .int (size - own)] (runner := runner)
         | malformed "decoded constructor arguments are no tuple"
       plan.argFields.mapM fun field =>
         expectSome s!"init: no field {field} of the decoded arguments" fields[field]?

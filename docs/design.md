@@ -45,7 +45,7 @@ This document is the hand-off for later phases. It is kept current with the code
 
 No dependencies beyond Lean's own library.
 
-## The JSON format (version 2)
+## The JSON format (version 3)
 
 A serialization (`fe build --emit spec-ir`) writes two kinds of file. A **library** file holds
 the types and functions whose keys name no item of the contract's own ingot (those of `core`,
@@ -54,9 +54,9 @@ entries refers to an entry of a contract. A **contract** file holds the contract
 and functions, sorted by key, and the contract plan:
 
 ```
-library:  { "version": 2, "target": { "name": "evm", "usizeBits": 256 },
+library:  { "version": 3, "target": { "name": "evm", "usizeBits": 256 },
             "types": [TypeInfo …], "funcs": [Func …], "provenance": … }
-contract: { "version": 2, "target": …, "types": [TypeInfo …], "funcs": [Func …],
+contract: { "version": 3, "target": …, "types": [TypeInfo …], "funcs": [Func …],
             "contract": Contract, "provenance": … }
 ```
 
@@ -114,7 +114,7 @@ of another contract, such as a workspace member's function another member calls)
 library's entry as serialized, and is the library's; a differing one (the other member built
 with another arithmetic) is refused, and any other key twice is an error.  So whether such an
 entry is a constant `lib.…` or `p.…` of a loaded program depends on the library it is loaded
-against.  The two files must have version 2
+against.  The two files must have version 3
 and the same target, and the library must have the compiler and each library ingot the contract
 file's `provenance.library` records (`checkLibraryProvenance`).  `Library.ofJson` reads a
 library file alone.
@@ -202,7 +202,7 @@ exactly their field names. The files put each type and each function on a line o
   `kind`, `space`, `target`), `capabilityRepresentation`, `temporary`.
 * `Contract`: `fields` (each `FieldStorageLayout`: name, type, space, mutability, first slot or
   word, slot count, lane), `codeSlotCount`, `init {func, payable, argsTy, argFields, decode,
-  effects}` with `decode {decoderNew, decodePayload, spanTy}`, `runtime {rootProvider, arms}`
+  effects}` with `decode {decode, inputTy}`, `runtime {rootProvider, arms}`
   with each arm `{name, func, payable, fallback, selector, signature, argsTy, argFields,
   decode, retTy, returnValue, effects}`. `argFields[p]` is the field of the decoded message the
   body's argument `p` takes (`ArgBinding::tuple_index`; for `init`, the parameter's place).
@@ -419,8 +419,9 @@ store-back.
   bounded one (`Fe/Sem/Bounded.lean`: `runBounded`, and `runChecked`, which checks typing after
   every step); a bounded run that does not finish counts as diverging.
 * `initEntry`: non-payable check; if `init` takes arguments: revert with no data if
-  `codesize < current_code_region_len`, copy the bytes after the region into fresh memory,
-  `decoder_new()`, `decode_payload(mut decoder, view span)`, and take `argFields` of the tuple.
+  `codesize < current_code_region_len`, `decode_from_bounded(args, 0, codesize - current_code_region_len)`
+  where `args = CodeArgs { base: current_code_region_len }`, a view of the bytes after the region
+  that reads them from the code (`.code` places), and take `argFields` of the tuple.
   Then a buffer for the immutable fields' words is allocated; while `init` runs each immutable
   field is a cell starting at the zero of its type; afterwards each is written at its word of
   the buffer as it lies in memory (`serialize_init_immutables_into_buffer`). `initEntry`

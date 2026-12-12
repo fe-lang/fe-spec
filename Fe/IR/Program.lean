@@ -113,9 +113,8 @@ structure EntryEffect where
   deriving Repr, BEq, Inhabited
 
 structure InitDecode where
-  decoderNew : FuncId
-  decodePayload : FuncId
-  spanTy : TypeId
+  decode : FuncId
+  inputTy : TypeId
   deriving Repr, BEq, Inhabited
 
 structure InitPlan where

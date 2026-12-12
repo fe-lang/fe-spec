@@ -803,6 +803,67 @@ def haltTests : TestM Unit := do
     (match exec (callFunc p Reference.host 0 #[]) {} {} with
       | .exit (.stop data _) => data == ⟨Array.replicate 30 0 ++ #[1, 2]⟩
       | _ => false)
+  -- The constructor arguments' view (`std::evm::CodeArgs`) holds the code offset they start at.
+  let argsInfo : TypeInfo := { u256Info with name := "CodeArgs", kind := .struct #[⟨some "base", 0⟩] }
+  let tupInfo : TypeInfo := { u256Info with name := "(u256, u256, u256)", kind := .tuple #[0, 0, 0] }
+  let unitInfo : TypeInfo := { u256Info with name := "()", kind := .tuple #[] }
+  let p : Program := { mini #[] 0 with types := #[u256Info, stringInfo, argsInfo] }
+  check "constructor arguments are a view of the code at their offset"
+    (match exec (codeArgsValue p 2 7) {} {} with
+      | .ok v _ => v == .agg #[.int 7]
+      | _ => false)
+  -- Synthetic `initEntry`: `size < own` reverts empty, and `size >= own` calls `decode.decode`
+  -- with `#[.agg #[.int own], .int 0, .int (size - own)]` without allocating memory.
+  let decodeInputs : Array Input := #[
+    ⟨.param 0 .memory false, .value 0⟩,
+    ⟨.param 1 .memory false, .value 1⟩,
+    ⟨.param 2 .memory false, .value 2⟩]
+  let decodeBody := miniBody #[⟨#[], #[
+    ⟨0, .define 3 (.projectValue ⟨0, .copy⟩ #[.field 0])⟩,
+    ⟨1, .define 4 (.aggregateMake 3 #[⟨3, .copy⟩, ⟨1, .copy⟩, ⟨2, .copy⟩])⟩],
+    .return (some ⟨4, .copy⟩)⟩] 5 decodeInputs #[]
+  let initBody := miniBody #[⟨#[], #[
+    ⟨0, .define 3 (.const (.value (.int 0 ⟨0⟩)))⟩,
+    ⟨1, .define 6 (.call "" 2 #[⟨3, .copy⟩, ⟨0, .copy⟩] #[])⟩,
+    ⟨2, .define 4 (.const (.value (.int 0 ⟨1⟩)))⟩,
+    ⟨3, .define 7 (.call "" 2 #[⟨4, .copy⟩, ⟨1, .copy⟩] #[])⟩,
+    ⟨4, .define 5 (.const (.value (.int 0 ⟨2⟩)))⟩,
+    ⟨5, .define 8 (.call "" 2 #[⟨5, .copy⟩, ⟨2, .copy⟩] #[])⟩],
+    .return none⟩] 9 decodeInputs #[]
+  let initProg : Program := {
+    version := irVersion
+    target := ⟨"evm", 256⟩
+    types := #[u256Info, stringInfo, argsInfo, tupInfo, unitInfo]
+    funcs := #[
+      ⟨"decode", true, .body .func false false 3 decodeBody⟩,
+      ⟨"init", true, .body .init false false 4 initBody⟩,
+      ⟨"sstore", true, .intrinsic (.builtin .Sstore) #[0, 0] 4 #[]⟩]
+    contract := {
+      name := none
+      fields := #[]
+      codeSlotCount := 0
+      init := {
+        func := 1
+        payable := true
+        argsTy := 3
+        argFields := #[0, 1, 2]
+        decode := some { decode := 0, inputTy := 2 }
+        effects := #[] }
+      runtime := { rootProvider := none, arms := #[] } } }
+  check "initEntry reverts empty when codeSize < currentCodeRegionLen"
+    (match exec (initEntry initProg Reference.host)
+        { code := ⟨#[1, 2, 3, 4, 5]⟩, codeRegionLen := 6 } {} with
+      | .exit (.revert data) => data.isEmpty
+      | _ => false)
+  check "initEntry calls decode_from_bounded with CodeArgs and allocates no memory"
+    (match exec (initEntry initProg Reference.host)
+        { code := ⟨#[1, 2, 3, 4, 5, 6, 7]⟩, codeRegionLen := 4 } {} with
+      | .ok out w =>
+        out.isEmpty && w.memory.isEmpty &&
+        Reference.lookup w.storage 0 == 4 &&
+        Reference.lookup w.storage 1 == 0 &&
+        Reference.lookup w.storage 2 == 3
+      | _ => false)
 
 /-! ## Immutables (`tests/fixtures/immutables.fe`)
 

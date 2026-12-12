@@ -356,8 +356,8 @@ def Program.check (prog : Program) : CheckM Unit := do
     "init: an argument field its arguments' type lacks"
   entryEffects "init" c.init.effects
   if let some d := c.init.decode then
-    checkFunc prog "init" d.decoderNew; checkFunc prog "init" d.decodePayload
-    checkTy prog "init" d.spanTy
+    checkFunc prog "init" d.decode
+    checkTy prog "init" d.inputTy
   if let some ty := c.runtime.rootProvider then checkTy prog "runtime" ty
   for arm in c.runtime.arms do
     checkThat (prog.isBody arm.func .recv) fun _ => s!"{arm.name} is no recv arm body"
